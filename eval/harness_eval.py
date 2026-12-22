@@ -8,6 +8,7 @@ held-out prefix of a real session). Results are saved after every item, and a re
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
 import re
@@ -80,6 +81,8 @@ def run_task(chat: Chat, task: dict[str, Any]) -> dict[str, Any]:
             messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
     if "starts" in task:
         passed = run_tool(files, "start_service", {"config": task["starts"]}).startswith("OK")
+    elif task["answer"].startswith("="):
+        passed = text.strip(" *`.\n") == task["answer"][1:]
     else:
         passed = task["answer"].lower() in re.sub(r"(?<=\d),(?=\d{3})", "", text).lower()
     if task["kind"] == "direct":
@@ -99,11 +102,12 @@ def run_reasoning(chat: Chat, p: dict[str, str]) -> dict[str, Any]:
 def replay_points(path: Path, limit: int, seed: int = 7) -> list[dict[str, Any]]:
     """One trained turn from each held-out example, spread over the examples."""
     rng, points = random.Random(seed), []
-    for n, line in enumerate(path.open(encoding="utf-8")):
-        e = json.loads(line)
+    for e in map(json.loads, path.open(encoding="utf-8")):
         turns = [i for i, m in enumerate(e["messages"]) if m.get("train")]
         if e["tools"] and turns:
-            points.append({"id": f"replay-{n}", "example": e, "turn": rng.choice(turns)})
+            turn = rng.choice(turns)
+            key = hashlib.sha256(json.dumps([e["messages"], turn], sort_keys=True).encode()).hexdigest()[:12]
+            points.append({"id": f"replay-{key}", "example": e, "turn": turn})
     rng.shuffle(points)
     return points[:limit]
 
@@ -120,7 +124,7 @@ def run_replay(chat: Chat, p: dict[str, Any]) -> dict[str, Any]:
     known = {t["function"]["name"]: set(t["function"]["parameters"]["properties"]) for t in e["tools"]}
     calls = [(c["function"]["name"], _args(c)) for c in reply["tool_calls"]]
     bad = sum(not isinstance(a, dict) or n not in known or not set(a) <= known[n] for n, a in calls)
-    return {"id": p["id"], "kind": "replay", "passed": bool(calls) == bool(teacher.get("tool_calls")), "teacher_acts": bool(teacher.get("tool_calls")),
+    return {"id": p["id"], "kind": "replay", "passed": bool(calls) == bool(teacher.get("tool_calls")) and reply["finish_reason"] != "length", "teacher_acts": bool(teacher.get("tool_calls")),
             "acts": bool(calls), "calls": len(calls), "bad_calls": bad, "batched": len(calls) > 1, "teacher_batched": len(teacher.get("tool_calls") or []) > 1,
             **_seen(reply), "effort": e["reasoning_effort"], "source": e["metadata"]["source"]}
 
@@ -134,7 +138,7 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
             if key in group[0]:
                 out[kind][key] = sum(bool(r[key]) for r in group)
         if kind in ("reasoning", "replay"):
-            out[kind]["median_thinking_chars"] = statistics.median(r["thinking_chars"] for r in group)
+            out[kind]["median_thinking_chars"] = statistics.median([r["thinking_chars"] for r in group if r.get("effort") != "off"] or [0])
             out[kind]["cut_off"] = sum(r["cut_off"] for r in group)
     calls = sum(r.get("calls", 0) for r in rows)
     out.update(cut_off=sum(r["cut_off"] for r in rows), cjk=sum(r["cjk"] for r in rows),
@@ -152,9 +156,8 @@ def main() -> None:
     ap.add_argument("--replay-limit", type=int, default=60)
     args = ap.parse_args()
     chat = client(args.url.rstrip("/"), json.loads(args.key_file.read_text(encoding="utf-8"))["api_key"])
-    jobs = [(run_task, t) for t in build_tasks()] + [(run_reasoning, p) for p in problems(EVAL, 8, seed=2026)]
-    if args.replay:
-        jobs += [(run_replay, p) for p in replay_points(args.replay, args.replay_limit)]
+    jobs = [(run_replay, p) for p in replay_points(args.replay, args.replay_limit)] if args.replay else []
+    jobs += [(run_task, t) for t in build_tasks()] + [(run_reasoning, p) for p in problems(EVAL, 8, seed=2026)]
     log = args.out.with_suffix(".jsonl")
     rows = [json.loads(line) for line in log.open(encoding="utf-8")] if log.exists() else []
     done = {r["id"] for r in rows}

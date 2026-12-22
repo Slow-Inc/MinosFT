@@ -100,13 +100,14 @@ ANCHOR = (_prices, _tank, _count, _order, _paths, _bug)
 
 def problems(families: tuple, per_family: int, seed: int) -> list[Problem]:
     r = random.Random(seed)
-    return [{"id": f"{f.__name__[1:]}-{i}", **f(r)} for f in families for i in range(per_family)]
+    out = [{"id": f"{f.__name__[1:]}-{i}", **f(r)} for f in families for i in range(per_family)]
+    return [p | {"prompt": p["prompt"] + "\n\nEnd with a line in the form \"Answer: <value>\"."} for p in out]
 
 
 def is_right(text: str, answer: str) -> bool:
-    """The last number (or the given word) in the final answer decides."""
-    if re.fullmatch(r"-?\d+", answer):
-        numbers = re.findall(r"-?\d+(?:\.\d+)?", re.sub(r"(?<=\d),(?=\d{3})", "", text))
-        return bool(numbers) and float(numbers[-1]) == float(answer)
-    tail = [s for s in re.split(r"\n+", text.strip()) if s][-1:] or [""]
-    return answer.lower() in tail[0].lower()
+    """Only the line that starts with "Answer:" counts, so a remark after or before it changes nothing."""
+    lines = re.findall(r"^\W*answer\W*:\s*(.*)$", text, re.IGNORECASE | re.MULTILINE)
+    if not lines:
+        return False
+    given = re.sub(r"(?<=\d),(?=\d{3})", "", lines[-1])
+    return re.search(rf"(?<![\w.-]){re.escape(answer)}(?![\w-]|\.\d)", given, re.IGNORECASE) is not None

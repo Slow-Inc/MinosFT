@@ -38,6 +38,10 @@ def call_error(name: str, args: Any) -> str | None:
     return None if all(isinstance(v, str) for v in args.values()) else "every argument is a string"
 
 
+def _norm(path: str) -> str:
+    return "/".join(part for part in path.replace("\\", "/").split("/") if part not in ("", "."))
+
+
 def _start(files: Files, path: str) -> str:
     if path not in files:
         return f"Error: config not found: {path}"
@@ -45,11 +49,16 @@ def _start(files: Files, path: str) -> str:
         cfg = json.loads(files[path])
     except json.JSONDecodeError as e:
         return f"Error: {path} is not valid JSON: {e}"
-    if not isinstance(cfg.get("port"), int) or not 1024 <= cfg["port"] <= 65535:
+    if not isinstance(cfg, dict):
+        return f"Error: {path} must hold a JSON object"
+    if type(cfg.get("port")) is not int or not 1024 <= cfg["port"] <= 65535:
         return f"Error: port must be an integer from 1024 to 65535, got {cfg.get('port')!r}"
-    if cfg.get("data_dir", "").rstrip("/") + "/schema.sql" not in files:
+    if not isinstance(cfg.get("data_dir"), str) or _norm(cfg["data_dir"]) + "/schema.sql" not in files:
         return f"Error: schema.sql not found in data_dir {cfg.get('data_dir')!r}"
-    if cfg.get("workers", 0) > cfg.get("max_connections", 0):
+    for key in ("workers", "max_connections"):
+        if type(cfg.get(key)) is not int:
+            return f"Error: {key} must be an integer, got {cfg.get(key)!r}"
+    if cfg["workers"] > cfg["max_connections"]:
         return f"Error: workers ({cfg.get('workers')}) is more than max_connections ({cfg.get('max_connections')})"
     return f"OK: service is listening on port {cfg['port']}"
 
@@ -58,14 +67,14 @@ def run_tool(files: Files, name: str, args: dict[str, str]) -> str:
     if error := call_error(name, args):
         return f"Error: {error}"
     if name == "write_file":
-        files[args["path"]] = args["content"]
+        files[_norm(args["path"])] = args["content"]
         return f"Wrote {len(args['content'])} characters to {args['path']}"
     if name == "start_service":
-        return _start(files, args["config"])
+        return _start(files, _norm(args["config"]))
     if name == "search_text":
         hits = [f"{p}:{i}: {line}" for p, body in files.items() for i, line in enumerate(body.split("\n"), 1) if args["text"] in line]
         return "\n".join(hits[:40]) or "No matches"
-    path = args["path"].strip("./").rstrip("/")
+    path = _norm(args["path"])
     if name == "read_file":
         return files.get(path, f"Error: no such file: {args['path']}")
     inside = sorted(p for p in files if not path or p.startswith(path + "/"))
@@ -104,10 +113,10 @@ BREAKS: list[Callable[[dict], Any]] = [
 DIRECT = [
     ("What is 17 + 26? Answer with the number.", "43"), ("What is the capital of Japan?", "Tokyo"),
     ("Translate the Thai word 'น้ำ' to English in one word.", "water"), ("How many days are in a leap year?", "366"),
-    ("Which is larger, 9.8 or 9.11?", "9.8"), ("Write the word 'apple' in upper case.", "APPLE"),
+    ("Which is larger, 9.8 or 9.11? Reply with that number only.", "=9.8"), ("Write the word 'apple' in upper case.", "APPLE"),
     ("เมืองหลวงของประเทศไทยคือเมืองอะไร", "กรุงเทพ"), ("หนึ่งโหลมีกี่ชิ้น ตอบเป็นตัวเลข", "12"),
     ("15 คูณ 4 เท่ากับเท่าไร ตอบเป็นตัวเลข", "60"), ("What does the HTTP status code 404 mean?", "ot found"),
-    ("In Python, what does len([1, 2, 3]) return?", "3"), ("สีที่ได้จากการผสมน้ำเงินกับเหลืองคือสีอะไร", "เขียว"),
+    ("In Python, what does len([1, 2, 3]) return? Reply with the value only.", "=3"), ("สีที่ได้จากการผสมน้ำเงินกับเหลืองคือสีอะไร", "เขียว"),
 ]
 
 
