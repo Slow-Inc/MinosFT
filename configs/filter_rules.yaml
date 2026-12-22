@@ -1,0 +1,144 @@
+# MinosFT Multi-Source Log Filtering, Quality & Rebalance Rules
+# Issue #2: Read-only multi-source audit & teacher selection contract.
+
+version: 1
+
+# Models globally excluded across ALL sources (never use as teacher data)
+global_model_denylist:
+  - "deepseek*"
+  - "glm*"
+  - "*glm*"
+  - "qwen3.8*"
+  - "qwen38*"
+  - "space-bunny*"
+  - "muse-spark*"
+  - "kimi*"
+  - "gemini-1*"
+  - "gemini-2*"
+  - "gemini-3*"
+  - "<synthetic>"
+  - "<unknown>"
+
+# Verified local teacher log sources
+sources:
+  antigravity:
+    enabled: true
+    path: "~/.gemini/antigravity/brain"
+    format: "antigravity_jsonl"
+    description: "Gold-standard progressive thinking and parallel tool-use trajectories (Gemini 4 family: Neon > Helium > Hydrogen)"
+    model_allowlist:
+      - "gemini-4-*"
+      - "gemini-helium-*"
+    model_weights:
+      "gemini-4-neon-*": 1.5
+      "gemini-helium-*": 1.0
+      "gemini-4-helium-*": 1.0
+      "gemini-4-hydrogen-*": 0.6
+    rebalance_weight: 2.0
+
+  claude:
+    enabled: true
+    path: "~/.claude/projects"
+    format: "claude_jsonl"
+    description: "Claude Code main and subagent session logs (high recovery signal)"
+    model_allowlist:
+      - "claude-opus-*"
+      - "claude-sonnet-*"
+    rebalance_weight: 1.5
+    project_rebalance_weights:
+      # Downweight heavy C++/CUDA research skew (81.0% of raw Claude bytes)
+      mip-research: 0.45
+      Dynamic-KVCache: 0.45
+      # Upweight underrepresented engineering/tooling domains
+      OrionFX: 1.4
+      Lynos: 1.4
+      Agentic-Management: 1.5
+      xeno-skills: 1.6
+      default: 1.0
+
+  codex:
+    enabled: true
+    path: "~/.codex/sessions"
+    format: "codex_jsonl_zst"
+    description: "Codex CLI rollout sessions (.jsonl / .jsonl.zst)"
+    model_allowlist:
+      - "gpt-6*"
+      - "gpt-5.6-*"
+    rebalance_weight: 1.0
+
+  opencode:
+    enabled: true
+    path: "~/.local/share/opencode/opencode.db"
+    format: "opencode_sqlite"
+    description: "OpenCode SQLite database (strictly filtered to GPT-5.6 teacher models)"
+    model_allowlist:
+      - "gpt-5.6-sol"
+      - "gpt-5.6-luna"
+    rebalance_weight: 1.0
+
+  gemini_cli:
+    enabled: false
+    path: "~/.gemini/tmp"
+    format: "gemini_cli_json"
+    description: "Disabled: all 5,102 files are a2a-serv metadata with 0 chat sessions"
+    model_allowlist: []
+    rebalance_weight: 0.0
+
+# Reasoning quality rules:
+# Keep long, progressive planning chains (no flat character cap).
+# Flag only repetitive self-check loops via marker density and n-gram collapse.
+reasoning_quality:
+  max_thinking_chars: null
+  max_self_check_markers_per_1k_chars: 2.5
+  min_unique_4gram_ratio: 0.55
+  min_chars_for_loop_check: 300
+  self_check_patterns:
+    - '\bwait\b'
+    - '\bactually\b'
+    - '\bhold on\b'
+    - '\bdouble[- ]?check\b'
+    - '\bre[- ]?check\b'
+    - '\bcheck again\b'
+    - '\bwait a (?:second|moment)\b'
+
+# Truncation and bloat control for downstream normalization (02/03 scripts)
+truncation:
+  max_tool_result_chars: 20000
+  strategy: "head_tail_errors"
+  head_chars: 8000
+  tail_chars: 8000
+  preserve_error_lines: true
+  drop_base64_images: true
+  drop_record_types:
+    - "progress"
+    - "file-history-snapshot"
+    - "api-request-blob"
+    - "api-request-shape"
+
+# Language & prose quality policy:
+# Natural Thai prose comes ONLY from Gemini 4 (antigravity).
+# Drop stiff translation-like Thai prose from Claude/Codex/OpenCode (keep them for tool calls & English technical/recovery turns).
+language_policy:
+  thai_prose_allowed_sources:
+    - "antigravity"
+  drop_thai_prose_from_sources:
+    - "claude"
+    - "codex"
+    - "opencode"
+  thai_script_regex: '[\u0E00-\u0E7F]'
+  cjk_leakage:
+    enabled: true
+    reject_in_non_chinese_prompts: true
+    cjk_regex: '[\u4E00-\u9FFF]'
+
+# Safety & privacy guardrails
+safety:
+  never_commit_paths:
+    - "data/"
+    - "*.jsonl"
+    - "*.jsonl.zst"
+    - "*.db"
+  redact_local_user_paths: true
+  redact_secrets: true
+  audit_report_no_raw_logs: true
+  audit_report_no_local_paths: true
