@@ -157,3 +157,22 @@ safety:
   redact_secrets: true
   audit_report_no_raw_logs: true
   audit_report_no_local_paths: true
+
+# Training examples (scripts/03_filter_rebalance.py)
+examples:
+  max_tokens: 8192
+  # A later user turn shorter than this ("go on", "do it") needs the turns before it, so no example starts there
+  min_anchor_chars: 300
+  # Tighter than truncation.max_tool_result_chars, so that an example holds more assistant turns
+  max_tool_result_chars: 6000
+  planning_min_chars: 600
+  target_tokens: 10000000
+  slice_shares:
+    tool: 0.40
+    recovery: 0.20
+    planning: 0.15
+    reasoning: 0.15
+    trivial: 0.05
+    language: 0.05
+  validation_share: 0.10
+  seed: 3407
