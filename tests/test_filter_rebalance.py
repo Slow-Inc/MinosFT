@@ -171,3 +171,77 @@ def test_freeform_tool_input_is_kept_as_one_argument(rules):
     [ex] = build(record(user(), call(0, args="*** Begin Patch"), result(0), say("done", "t")), rules)
     assert ex["messages"][1]["tool_calls"][0]["function"]["arguments"] == {"input": "*** Begin Patch"}
     assert ex["tools"][0]["function"]["parameters"]["properties"] == {"input": {"type": "string"}}
+
+
+def wrapped(text):
+    return user(f"<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: now.\n</ADDITIONAL_METADATA>")
+
+
+def test_harness_wrapper_around_a_request_is_removed(rules):
+    [ex] = build(record(wrapped("please fix the broken test"), say("done", "t"), source="antigravity"), rules)
+    assert ex["messages"][0]["content"] == "please fix the broken test"
+
+
+def test_short_request_brings_the_request_and_reply_it_refers_to(rules):
+    rec = record(user(), call(0), result(0), say("Plan: 1. edit a.py 2. run it", "t"), wrapped("do it all"), call(1), result(1), say("done", "t"))
+    rules["examples"]["max_tokens"] = 60
+    last = build(rec, rules)[-1]["messages"]
+    assert [m["content"] for m in last[:3]] == ["please fix the broken test", "Plan: 1. edit a.py 2. run it", "do it all"]
+    assert last[1]["train"] is False
+
+
+def test_short_request_without_a_reply_to_refer_to_starts_nothing(rules):
+    rec = record(user("<system-reminder>x"), call(0), result(0), wrapped("do it all"), call(1), result(1), say("done", "t"))
+    assert build(rec, rules) == []
+
+
+def test_harness_notice_is_not_a_request(rules):
+    rec = record(user("<task-notification>\n<task-id>b1</task-id> the job has finished"), call(0), result(0), say("done", "t"))
+    assert build(rec, rules) == []
+
+
+def test_thai_thinking_from_other_sources_is_not_trained(rules):
+    rules["examples"]["max_tokens"] = 200
+    msgs = (user(), call(0, think="ตรวจไฟล์ก่อน"), result(0), say("done", "it passed"))
+    [ex] = build(record(*msgs), rules)
+    assert [(m["train"], m.get("reasoning_content")) for m in ex["messages"] if m["role"] == "assistant"] == [(False, ""), (True, "it passed")]
+    [ex] = build(record(*msgs, source="antigravity"), rules)
+    assert all(m["train"] for m in ex["messages"] if m["role"] == "assistant")
+
+
+def test_result_without_its_call_is_removed(rules):
+    [ex] = build(record(user(), result(9), call(0), result(0), say("done", "t")), rules)
+    assert [m["tool_call_id"] for m in ex["messages"] if m["role"] == "tool"] == ["c0"]
+
+
+def test_mail_address_and_machine_name_are_masked(rules):
+    [ex] = build(record(user("ask someone.x@gmail.com on DESKTOP-AB12CD3 about it"), say("done", "t")), rules)
+    assert ex["messages"][0]["content"] == "ask <EMAIL> on <HOST> about it"
+
+
+def test_wrapper_with_an_empty_request_keeps_its_text(rules):
+    rules["examples"]["max_tokens"] = 200
+    [ex] = build(record(user(), say("the plan"), wrapped(""), call(0), result(0), say("done", "t"), source="antigravity"), rules)
+    assert "ADDITIONAL_METADATA" in ex["messages"][2]["content"]
+
+
+def test_message_from_another_agent_is_not_a_request(rules):
+    rec = record(user('Another Claude session sent a message: <agent-message from="a1"> report'), call(0), result(0), say("done", "t"))
+    assert build(rec, rules) == []
+
+
+def test_headline_only_thinking_counts_as_missing(rules):
+    [ex] = build(record(user(), call(0, think="**Checking links**\n\n**Running tests**"), result(0), say("done"), source="codex"), rules)
+    assert ex["reasoning_effort"] == "off" and ex["messages"][1]["reasoning_content"] == ""
+
+
+def test_long_answer_without_tools_or_thinking_is_not_trivial(rules):
+    rules["examples"].update(max_tokens=500, trivial_max_tokens=50)
+    assert build(record(user(), say("word " * 100)), rules) == []
+
+
+def test_late_result_of_a_call_before_the_window_is_removed(rules):
+    rules["examples"]["max_tokens"] = 40
+    rec = record(user(), say("ok", "t"), call(1, think=""), user("now write the release notes"), result(1), say("notes", "t"))
+    last = build(rec, rules)[-1]["messages"]
+    assert [m["role"] for m in last] == ["user", "assistant"]

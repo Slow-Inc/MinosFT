@@ -166,6 +166,8 @@ examples:
   # Tighter than truncation.max_tool_result_chars, so that an example holds more assistant turns
   max_tool_result_chars: 3000
   planning_min_chars: 600
+  # A longer answer without tools or thinking is not a trivial request, and its missing thinking matters
+  trivial_max_tokens: 1500
   target_tokens: 10000000
   slice_shares:
     tool: 0.40

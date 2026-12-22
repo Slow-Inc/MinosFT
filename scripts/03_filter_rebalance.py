@@ -36,15 +36,30 @@ FAILURE_RE = re.compile(
     r"^\s*(?:<tool_use_error>|(?:\w+)?(?:Error|Exception)\b\s*:|error(?:\[\w+\])?:|fatal:|Traceback \(most recent call last\)"
     r"|(?:Process exited with |The command failed with )?exit code:? *[1-9]|FAILED\b)|command not found|is not recognized as",
     re.MULTILINE | re.IGNORECASE)
+REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)  # Antigravity's wrapper
+NOTICE_RE = re.compile(
+    r"\s*(?:<(?:task-notification|system-reminder|local-command|command-|bash-|environment_context|recommended_plugins"
+    r"|subagent_notification|hook_prompt|in-app-browser-context|turn_aborted)|This session is being continued|Another Claude session sent a message|\[Request interrupted)")
+PERSONAL_RES = ((re.compile(r"[\w.+-]+@(?:gmail|hotmail|outlook|yahoo|icloud)\.[A-Za-z.]*[A-Za-z]"), "<EMAIL>"),
+                (re.compile(r"(?<![A-Za-z0-9])DESKTOP-[A-Z0-9]{7}(?![A-Za-z0-9])", re.IGNORECASE), "<HOST>"))
+HEADLINES_RE = re.compile(r"(?:\s*\*\*[^*\n]+\*\*\s*)+")  # Codex logs only the titles of its thinking
 JSON_TYPES = {bool: "boolean", int: "integer", float: "number", str: "string", list: "array", dict: "object"}
 Count = Callable[..., int]
 
 
-def _clean(m: dict[str, Any], rules: dict[str, Any]) -> dict[str, Any] | None:
+def _clean(m: dict[str, Any], source: str, rules: dict[str, Any]) -> dict[str, Any] | None:
     """One message in the form the Qwen4 template takes; None when it cannot be used."""
-    if CONTROL_RE.search(json.dumps(m, ensure_ascii=False)):
+    text = json.dumps(m, ensure_ascii=False)
+    if CONTROL_RE.search(text):
         return None  # it would be tokenized as a real turn boundary
-    m = dict(m)
+    for pattern, mask in PERSONAL_RES:
+        text = pattern.sub(mask, text)
+    m = json.loads(text)
+    if m["role"] == "user":
+        m["content"] = _request(m["content"])
+    thinking = m.get("reasoning_content") or ""
+    if m["role"] == "assistant" and (HEADLINES_RE.fullmatch(thinking) or norm.should_drop_thai_prose(source, thinking, rules)):
+        m["reasoning_content"] = ""
     if m["role"] == "tool":
         limit = rules["examples"]["max_tool_result_chars"]
         cut = {"truncation": {**rules["truncation"], "max_tool_result_chars": limit,
@@ -63,6 +78,29 @@ def _clean(m: dict[str, Any], rules: dict[str, Any]) -> dict[str, Any] | None:
             calls.append({**c, "function": {"name": c["function"]["name"], "arguments": args}})
         m["tool_calls"] = calls
     return m
+
+
+def _request(text: str) -> str:
+    match = REQUEST_RE.search(text)
+    return match[1] if match and match[1] else text  # an approval button sends an empty request
+
+
+def _with_known_results(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop tool results whose call the normalizer removed."""
+    called, kept = set(), []
+    for m in messages:
+        called.update(c["id"] for c in m.get("tool_calls") or [])
+        if m["role"] != "tool" or m["tool_call_id"] in called:
+            kept.append(m)
+    return kept
+
+
+def _lead(messages: list[dict[str, Any]], anchor: int | None, i: int) -> list[dict[str, Any]] | None:
+    """What a short request ("do it all") refers to: the last full request and the reply that came right before."""
+    if anchor is None or i == 0 or messages[i - 1]["role"] != "assistant":
+        return None
+    reply = messages[i - 1]
+    return None if reply.get("tool_calls") or not reply["content"] else [messages[anchor], reply]
 
 
 def _tools(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -109,18 +147,29 @@ def _breaks_policy(messages: list[dict[str, Any]], source: str, rules: dict[str,
 
 
 def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count) -> list[dict[str, Any]]:
-    cfg, meta, source_msgs = rules["examples"], record["metadata"], record["messages"]
+    cfg, meta, source_msgs = rules["examples"], record["metadata"], _with_known_results(record["messages"])
     session = hashlib.sha256(source_msgs[0]["content"].encode()).hexdigest()[:16]
     use = meta.get("training_use", "full")
-    examples, i = [], 0
+    examples, i, anchor = [], 0, None
     while i < len(source_msgs):
         first = source_msgs[i]
-        if first["role"] != "user" or (i and len(first["content"]) < cfg["min_anchor_chars"]):
+        if first["role"] != "user" or NOTICE_RE.match(first["content"]):
             i += 1
             continue
-        window, size, end = [], 0, i
+        lead: list[dict[str, Any]] | None = []
+        if i == 0 or len(_request(first["content"])) >= cfg["min_anchor_chars"]:
+            anchor = i
+        else:
+            lead = _lead(source_msgs, anchor, i)
+        lead = None if lead is None else [_clean(m, meta["source"], rules) for m in lead]
+        if lead is None or None in lead or (lead and count(lead) > cfg["max_tokens"] // 2):
+            i += 1
+            continue
+        for m in lead:
+            m["context_only"] = True
+        window, size, end = list(lead), count(lead) if lead else 0, i
         while end < len(source_msgs):
-            m = _clean(source_msgs[end], rules)
+            m = _clean(source_msgs[end], meta["source"], rules)
             if m is None:
                 break
             size += count([m])
@@ -128,28 +177,34 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count) 
                 break
             window.append(m)
             end += 1
-        start = i
+        start, led = i, len(lead)
 
         while window:
             # Without recorded thinking a turn is not trained in a "high" example, so such a tail is dead weight
-            effort = "high" if any(m.get("reasoning_content") for m in window) else "off"
-            while window and (window[-1]["role"] != "assistant" or (effort == "high" and not window[-1].get("reasoning_content"))):
+            effort = "high" if any(m.get("reasoning_content") for m in window[led:]) else "off"
+            while len(window) > led and (window[-1]["role"] != "assistant" or (effort == "high" and not window[-1].get("reasoning_content"))):
                 window.pop()
-            if not window or count(window, _tools(window), effort) <= cfg["max_tokens"]:
+            if len(window) <= led or count(window, _tools(window), effort) <= cfg["max_tokens"]:
                 break
             window.pop()
-        i = start + len(window) if window else max(end, start + 1)
-        if not window or _breaks_policy(window, meta["source"], rules):
+        found = len(window) - led
+        i = start + found if found > 0 else max(end, start + 1)
+        if found <= 0 or _breaks_policy(window, meta["source"], rules):
             continue
         for m in window:
             if m["role"] == "assistant":
-                m["train"] = effort == "off" or bool(m.get("reasoning_content"))
+                m["train"] = not m.get("context_only") and (effort == "off" or bool(m.get("reasoning_content")))
+            m.pop("context_only", None)
+        window = _with_known_results(window)
         tools = _tools(window)
+        kind, tokens = _slice(window, use, rules), count(window, tools, effort)
+        if kind == "trivial" and tokens > cfg["trivial_max_tokens"]:
+            continue
         examples.append({
             "messages": window, "tools": tools, "reasoning_effort": effort,
             "metadata": {"source": meta["source"], "model": meta["model"], "session": session,
-                         "weight": meta["model_weight"], "slice": _slice(window, use, rules),
-                         "tokens": count(window, tools, effort)},
+                         "weight": meta["model_weight"], "slice": kind,
+                         "tokens": tokens},
         })
     return examples
 
