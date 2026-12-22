@@ -284,3 +284,41 @@ def test_example_never_ends_with_a_failed_action(rules):
     rules["examples"]["max_tokens"] = 300
     [ex] = build(record(user(), call(0), result(0), call(1), result(1, "Error: no such file")), rules)
     assert len(ex["messages"]) == 2
+
+
+def edit(i, old, think="fix it"):
+    return call(i, think, json.dumps({"path": "a.py", "old_string": old, "new_string": "y"}))
+
+
+def test_edit_of_text_the_window_never_showed_is_not_trained(rules):
+    rules["examples"]["max_tokens"] = 300
+    seen = record(user(), call(0), result(0, "x = 1\nz = 2"), edit(1, "x = 1"), result(1), say("done", "t"))
+    blind = record(user(), call(0), result(0, "z = 2"), edit(1, "x = 1"), result(1), say("done", "t"))
+    flags = lambda rec: [m["train"] for m in build(rec, rules)[0]["messages"] if m["role"] == "assistant"]
+    assert flags(seen) == [True, True, True] and flags(blind) == [True, False, True]
+
+
+def test_announcement_and_the_call_after_it_are_one_turn(rules):
+    [ex] = build(record(user(), say("I will read it.", "need the file"), call(0, think=""), result(0), say("done", "t")), rules)
+    first = ex["messages"][1]
+    assert (first["content"], first["reasoning_content"], len(first["tool_calls"]), first["train"]) == ("I will read it.", "need the file", 1, True)
+    assert len(ex["messages"]) == 4
+
+
+def test_turn_with_neither_text_nor_call_is_not_trained(rules):
+    assert build(record(user(), say("", "hmm")), rules) == []
+
+
+def test_template_tags_in_the_text_cannot_become_control_tokens(rules):
+    [ex] = build(record(user("why does <think> stay open?"), say("add </think>", "t"), user("now write the release notes"), say("ok", "t")), rules)
+    assert not any(tag in json.dumps(ex["messages"]) for tag in ("<think>", "</think>"))
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [False, True]
+
+
+def test_tools_come_from_the_catalog_and_do_not_reveal_the_answer(rules):
+    rules["examples"]["max_tokens"] = 400
+    catalog = {"claude": {"read": {"path": {"type": "string"}, "limit": {"type": "integer"}}, "bash": {"command": {"type": "string"}}}}
+    acts = fr.build_examples(record(user(), call(0), result(0), say("done", "t")), rules, count, catalog)[0]
+    talks = fr.build_examples(record(user(), say("4", "two and two")), rules, count, catalog)[0]
+    assert [t["function"]["name"] for t in acts["tools"]] == ["bash", "read"] == [t["function"]["name"] for t in talks["tools"]]
+    assert set(acts["tools"][1]["function"]["parameters"]["properties"]) == {"path", "limit"}
