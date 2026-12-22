@@ -80,9 +80,10 @@ def test_arguments_become_an_object_and_tools_are_declared(rules):
 
 
 def test_missing_thinking_is_not_taught_as_a_decision_not_to_think(rules):
-    [mixed] = build(record(user(), call(0), result(0), say(think="")), rules)
+    rules["examples"]["max_tokens"] = 200
+    [mixed] = build(record(user(), call(0, think=""), result(0), say(think="it passed")), rules)
     assert mixed["reasoning_effort"] == "high"
-    assert [m["train"] for m in mixed["messages"] if m["role"] == "assistant"] == [True, False]
+    assert [m["train"] for m in mixed["messages"] if m["role"] == "assistant"] == [False, True]
     [none] = build(record(user(), call(0, think=""), result(0), say(think="")), rules)
     assert none["reasoning_effort"] == "off"
     assert all(m["train"] for m in none["messages"] if m["role"] == "assistant")
@@ -95,7 +96,10 @@ def test_control_token_text_ends_the_example(rules):
 
 @pytest.mark.parametrize("rec, name", [
     (record(user(), call(0), result(0), say()), "tool"),
-    (record(user(), call(0), result(0, "Error: no such file"), call(1), result(1), say()), "recovery"),
+    (record(user(), call(0), result(0, "Error: no such file"), call(1), result(1), say("done", "t")), "recovery"),
+    (record(user(), call(0), result(0, "def on_error(exception): return 0 errors"), say("done", "t")), "tool"),
+    (record(user(), call(0), result(0, "ran\nExit code: 0"), say("done", "t")), "tool"),
+    (record(user(), call(0), result(0, "ran\nExit code: 2"), say("done", "t")), "recovery"),
     (record(user(), call(0, think="step " * 5 + "x" * 700), result(0), say()), "planning"),
     (record(user(), say("4")), "trivial"),
     (record(user(), say("4", "two and two")), "reasoning"),
@@ -113,13 +117,13 @@ def test_thai_prose_from_other_sources_and_cjk_are_rejected(rules):
 
 
 def _pool(n, slice_, tokens=10, session=None):
-    return [{"messages": [user(f"{slice_} {i}")], "metadata": {"slice": slice_, "weight": 1.0, "tokens": tokens,
+    return [{"messages": [user(f"{slice_} {i}")], "reasoning_effort": "high", "metadata": {"slice": slice_, "weight": 1.0, "tokens": tokens,
              "source": "claude", "session": session or f"{slice_}{i}"}} for i in range(n)]
 
 
 def test_a_short_slice_is_reported_and_never_repeated(rules):
-    rules["examples"].update(target_tokens=1000, slice_shares={"tool": 0.5, "recovery": 0.5}, validation_share=0.0)
-    train, val, manifest = fr.assemble(_pool(100, "tool") + _pool(3, "recovery"), rules)
+    rules["examples"].update(target_tokens=1000, slice_shares={"tool": 0.5, "recovery": 0.5}, validation_share=0.0, max_off_share=0.99)
+    train, val, manifest = fr.assemble(_with_effort(_pool(100, "tool"), "off") + _pool(3, "recovery"), rules)
     assert manifest["slices"]["tool"]["tokens"] == 500
     assert manifest["slices"]["recovery"] == {"examples": 3, "tokens": 30, "target_tokens": 500, "short_by": 470}
     assert len(train) == 53 and val == []
@@ -131,3 +135,39 @@ def test_one_session_never_reaches_both_splits(rules):
     train, val, _ = fr.assemble(pool, rules)
     a, b = ({e["metadata"]["session"] for e in part} for part in (train, val))
     assert a and b and not a & b
+
+
+def test_untrained_tail_is_dropped_and_its_task_gets_its_own_example(rules):
+    rec = record(user(), call(0), result(0), say("one"), user("now write the release notes"), say("two"))
+    first, second = build(rec, rules | {"examples": rules["examples"] | {"max_tokens": 500}})
+    assert [m["role"] for m in first["messages"]] == ["user", "assistant"]
+    assert first["reasoning_effort"] == "high" and second["reasoning_effort"] == "off"
+    assert second["messages"][0]["content"] == "now write the release notes"
+
+
+def _with_effort(pool, effort):
+    return [e | {"reasoning_effort": effort} for e in pool]
+
+
+def test_examples_without_thinking_stay_under_their_share(rules):
+    rules["examples"].update(target_tokens=10_000, slice_shares={"tool": 0.9, "trivial": 0.1}, validation_share=0.0, max_off_share=0.3)
+    pool = (_with_effort(_pool(70, "tool", session="a"), "high") + _with_effort(_pool(500, "tool", session="b"), "off")
+            + _with_effort(_pool(10, "trivial"), "off"))
+    train, _, manifest = fr.assemble(pool, rules)
+    off = [e for e in train if e["reasoning_effort"] == "off"]
+    assert len(train) == 100 and len(off) == 30
+    assert sum(e["metadata"]["slice"] == "trivial" for e in off) == 10   # the slice with no other source goes first
+    assert manifest["off_share"] == 0.3
+
+
+def test_every_example_with_thinking_is_kept_even_above_its_slice_target(rules):
+    rules["examples"].update(target_tokens=100, slice_shares={"recovery": 1.0}, validation_share=0.0, max_off_share=0.3)
+    pool = _with_effort(_pool(50, "recovery", session="a"), "high") + _with_effort(_pool(50, "recovery", session="b"), "off")
+    train, _, _ = fr.assemble(pool, rules)
+    assert [e["reasoning_effort"] for e in train] == ["high"] * 50
+
+
+def test_freeform_tool_input_is_kept_as_one_argument(rules):
+    [ex] = build(record(user(), call(0, args="*** Begin Patch"), result(0), say("done", "t")), rules)
+    assert ex["messages"][1]["tool_calls"][0]["function"]["arguments"] == {"input": "*** Begin Patch"}
+    assert ex["tools"][0]["function"]["parameters"]["properties"] == {"input": {"type": "string"}}

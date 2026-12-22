@@ -160,11 +160,11 @@ safety:
 
 # Training examples (scripts/03_filter_rebalance.py)
 examples:
-  max_tokens: 8192
+  max_tokens: 16384
   # A later user turn shorter than this ("go on", "do it") needs the turns before it, so no example starts there
-  min_anchor_chars: 300
+  min_anchor_chars: 80
   # Tighter than truncation.max_tool_result_chars, so that an example holds more assistant turns
-  max_tool_result_chars: 6000
+  max_tool_result_chars: 3000
   planning_min_chars: 600
   target_tokens: 10000000
   slice_shares:
@@ -174,5 +174,7 @@ examples:
     reasoning: 0.15
     trivial: 0.05
     language: 0.05
+  # Largest share of tokens from examples with no recorded thinking (trained as reasoning effort "off")
+  max_off_share: 0.30
   validation_share: 0.10
   seed: 3407

@@ -20,6 +20,7 @@ import random
 import re
 import sys
 from collections import Counter, defaultdict
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
@@ -30,6 +31,11 @@ _spec.loader.exec_module(norm)
 load_rules = norm.load_rules
 
 CONTROL_RE = re.compile(r"<\|[a-z_]+\|>")
+# A failure the tool reports, not the word "error" in a file it printed
+FAILURE_RE = re.compile(
+    r"^\s*(?:<tool_use_error>|(?:\w+)?(?:Error|Exception)\b\s*:|error(?:\[\w+\])?:|fatal:|Traceback \(most recent call last\)"
+    r"|(?:Process exited with |The command failed with )?exit code:? *[1-9]|FAILED\b)|command not found|is not recognized as",
+    re.MULTILINE | re.IGNORECASE)
 JSON_TYPES = {bool: "boolean", int: "integer", float: "number", str: "string", list: "array", dict: "object"}
 Count = Callable[..., int]
 
@@ -47,13 +53,13 @@ def _clean(m: dict[str, Any], rules: dict[str, Any]) -> dict[str, Any] | None:
     if m.get("tool_calls"):
         calls = []
         for c in m["tool_calls"]:
-            args = c["function"]["arguments"]
+            raw = args = c["function"]["arguments"]
             try:
-                args = json.loads(args) if isinstance(args, str) else args
+                args = json.loads(raw) if isinstance(raw, str) else raw
             except json.JSONDecodeError:
-                return None
+                pass
             if not isinstance(args, dict):
-                return None
+                args = {"input": raw}  # Codex sends exec and apply_patch input as plain text
             calls.append({**c, "function": {"name": c["function"]["name"], "arguments": args}})
         m["tool_calls"] = calls
     return m
@@ -72,7 +78,7 @@ def _tools(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _is_error(m: dict[str, Any]) -> bool:
-    return m["role"] == "tool" and bool(norm.ERROR_LINE_RE.search(m["content"]))
+    return m["role"] == "tool" and bool(FAILURE_RE.search(m["content"]))
 
 
 def _slice(messages: list[dict[str, Any]], use: str, rules: dict[str, Any]) -> str:
@@ -122,15 +128,17 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count) 
                 break
             window.append(m)
             end += 1
-        i = max(end, i + 1)
+        start = i
 
         while window:
-            while window and window[-1]["role"] != "assistant":
-                window.pop()
+            # Without recorded thinking a turn is not trained in a "high" example, so such a tail is dead weight
             effort = "high" if any(m.get("reasoning_content") for m in window) else "off"
+            while window and (window[-1]["role"] != "assistant" or (effort == "high" and not window[-1].get("reasoning_content"))):
+                window.pop()
             if not window or count(window, _tools(window), effort) <= cfg["max_tokens"]:
                 break
             window.pop()
+        i = start + len(window) if window else max(end, start + 1)
         if not window or _breaks_policy(window, meta["source"], rules):
             continue
         for m in window:
@@ -147,22 +155,44 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count) 
 
 
 def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, list, dict[str, Any]]:
-    """Weighted sampling without replacement up to each slice's token target, then a split by session."""
+    """Weighted sampling without replacement up to each slice's token target, then a split by session.
+
+    Examples with thinking are all kept, because they are the scarce kind. Examples without it then fill what is left of
+    each target, up to `max_off_share` of all tokens, starting with the emptiest slice.
+    """
     cfg = rules["examples"]
     rng = random.Random(cfg["seed"])
-    picked, slices = [], {}
-    for name, share in cfg["slice_shares"].items():
-        target = int(cfg["target_tokens"] * share)
-        members = [e for e in pool if e["metadata"]["slice"] == name]
-        members.sort(key=lambda e: rng.random() ** (1 / max(e["metadata"]["weight"], 1e-6)), reverse=True)
-        tokens = n = 0
-        for e in members:
-            if tokens >= target:
+    shuffled = sorted(pool, key=lambda e: rng.random() ** (1 / max(e["metadata"]["weight"], 1e-6)), reverse=True)
+    targets = {name: int(cfg["target_tokens"] * share) for name, share in cfg["slice_shares"].items()}
+    taken: dict[str, list] = {name: [] for name in targets}
+
+    def tokens(examples: list) -> int:
+        return sum(e["metadata"]["tokens"] for e in examples)
+
+    for e in shuffled:
+        if e["reasoning_effort"] != "off" and e["metadata"]["slice"] in taken:
+            taken[e["metadata"]["slice"]].append(e)
+
+    def fill_off(name: str, budget: float) -> int:
+        size, added = tokens(taken[name]), 0
+        for e in shuffled:
+            if e["metadata"]["slice"] != name or e["reasoning_effort"] != "off":
+                continue
+            if size + added >= targets[name] or added + e["metadata"]["tokens"] > budget:
                 break
-            picked.append(e)
-            tokens += e["metadata"]["tokens"]
-            n += 1
-        slices[name] = {"examples": n, "tokens": tokens, "target_tokens": target, "short_by": max(0, target - tokens)}
+            taken[name].append(e)
+            added += e["metadata"]["tokens"]
+        return added
+
+    high = sum(map(tokens, taken.values()))
+    share = cfg["max_off_share"]
+    off_budget = high * share / (1 - share)
+    off = 0
+    for name in sorted(targets, key=lambda n: tokens(taken[n]) / max(targets[n], 1)):
+        off += fill_off(name, off_budget - off)
+    slices = {name: {"examples": len(ex), "tokens": tokens(ex), "target_tokens": targets[name],
+                     "short_by": max(0, targets[name] - tokens(ex))} for name, ex in taken.items()}
+    picked = [e for ex in taken.values() for e in ex]
 
     def held_out(e: dict[str, Any]) -> bool:
         digest = hashlib.sha256(f"{cfg['seed']}:{e['metadata']['session']}".encode()).hexdigest()
@@ -173,7 +203,8 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
     by_source = Counter()
     for e in picked:
         by_source[e["metadata"]["source"]] += e["metadata"]["tokens"]
-    return train, val, {"slices": slices, "tokens_by_source": dict(by_source), "train": len(train), "validation": len(val)}
+    return train, val, {"slices": slices, "tokens_by_source": dict(by_source), "off_share": round(off / max(high + off, 1), 3),
+                        "train": len(train), "validation": len(val)}
 
 
 def qwen4_counter(folder: Path) -> Count:
@@ -189,24 +220,37 @@ def qwen4_counter(folder: Path) -> Count:
     return count
 
 
+_worker: dict[str, Any] = {}
+
+
+def _start_worker(config: Path, tokenizer: Path) -> None:
+    _worker.update(rules=load_rules(config), count=qwen4_counter(tokenizer))
+
+
+def _build_line(line: str) -> list[dict[str, Any]]:
+    return build_examples(json.loads(line), _worker["rules"], _worker["count"])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("inputs", type=Path, nargs="+")
     ap.add_argument("--tokenizer", type=Path, required=True, help="folder with tokenizer.json and chat_template.jinja")
     ap.add_argument("--config", type=Path, default=norm.DEFAULT_CONFIG_PATH)
     ap.add_argument("--out", type=Path, default=ROOT / "data" / "processed")
+    ap.add_argument("--workers", type=int, default=6)
     args = ap.parse_args()
-    rules, count = load_rules(args.config), qwen4_counter(args.tokenizer)
+    rules = load_rules(args.config)
 
     pool, seen = [], set()
-    for path in args.inputs:
-        with path.open(encoding="utf-8") as f:
-            for line in f:
-                for e in build_examples(json.loads(line), rules, count):
-                    key = hashlib.sha256(json.dumps(e["messages"], sort_keys=True).encode()).digest()
-                    if key not in seen:
-                        seen.add(key)
-                        pool.append(e)
+    with ProcessPoolExecutor(args.workers, initializer=_start_worker, initargs=(args.config, args.tokenizer)) as workers:
+        for path in args.inputs:
+            with path.open(encoding="utf-8") as f:
+                for examples in workers.map(_build_line, f, chunksize=8):
+                    for e in examples:
+                        key = hashlib.sha256(json.dumps(e["messages"], sort_keys=True).encode()).digest()
+                        if key not in seen:
+                            seen.add(key)
+                            pool.append(e)
     train, val, manifest = assemble(pool, rules)
     available = defaultdict(lambda: {"examples": 0, "tokens": 0})
     for e in pool:
