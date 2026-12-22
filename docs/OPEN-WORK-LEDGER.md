@@ -16,8 +16,8 @@ decision) · 🔴 **UNTRACKED** (MD-only, no GitHub issue — highest miss-risk)
 
 | Item | Status | Gate | Next action |
 |---|---|---|---|
-| Run `scripts/01_audit_logs.py` (read-only audit of text, `thinking`, `signature`, base64, `is_error`, `compact` markers, `tool_result` > 20k chars, MCP tools) | 🔴 | No GitHub issue yet | File issue (`data-pipeline`, `Feature`), implement read-only streaming auditor, emit `docs/audit_report.md` (`README.md:141`) |
-| Define sanitize, truncation, MCP mapping, and domain rebalance weights in `configs/filter_rules.yaml` | 🔴 | Audit report numbers from `01_audit_logs.py` | File issue (`data-pipeline`, `Feature`); rebalance against `mip-research` + `Dynamic-KVCache` skew (81.0% of bytes) (`README.md:142`) |
+| Run `scripts/01_audit_logs.py` (read-only audit of text, `thinking`, `signature`, base64, `is_error`, `compact` markers, `tool_result` > 20k chars, MCP tools) (#2) | ✅ | Pending review & merge (`feat/2-multi-source-audit`) | Verify `docs/audit_report.md` and merge #2 (`README.md:141`) |
+| Define sanitize, truncation, MCP mapping, and domain rebalance weights in `configs/filter_rules.yaml` (#2) | ✅ | Pending review & merge (`feat/2-multi-source-audit`) | Verify `configs/filter_rules.yaml` against `docs/audit_report.md` and merge #2 (`README.md:142`) |
 | Build `scripts/02_redact_normalize.py` (`Qwen4-35B-A3B` chat template + secret/path redaction) and visually inspect real samples | 🔴 | `configs/filter_rules.yaml` | File issue (`data-pipeline`, `Feature`, `security` review on redaction) (`README.md:143`) |
 | Build `scripts/03_filter_rebalance.py` (segment main sessions, truncate long `tool_result`, upweight Recovery trajectories, session-level train/val split) | 🔴 | `02_redact_normalize.py` | File issue (`data-pipeline`, `Feature`) (`README.md:124`) |
 | Benchmark LoRA/QLoRA memory & throughput on local dual-GPU hardware (28GB VRAM / 48GB DDR5) | 🔴 | Target training framework & `Qwen4-35B-A3B` config | File issue (`training`, `Optimization`); lock batch size, sequence length, offloading config (`README.md:144`) |

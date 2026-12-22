@@ -7,7 +7,7 @@ codebase** (unless marked *pending*), so a new maintainer — human or agent —
 
 | # | Title | Area | Status |
 |---|-------|------|--------|
-| _(none yet — add `0001-<kebab-title>.md` when the first architectural decision lands)_ | — | — | — |
+| [0001](0001-teacher-selection-and-adaptive-reasoning.md) | Teacher Selection, Progressive Reasoning Filter, and Two-Stage Training Strategy | Data Curation, Training & Eval | Accepted |
 
 ## Conventions
 
