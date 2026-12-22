@@ -60,7 +60,7 @@ def test_invalid_call_and_cut_off_thinking_are_counted():
 
 def test_every_generated_task_can_be_solved():
     for t in TASKS.values():
-        if "starts" not in t and t["kind"] != "direct":
+        if t["kind"] == "lookup" or t["id"].startswith("moved"):
             assert any(t["answer"] in body for body in t["files"].values()), t["id"]
 
 
@@ -68,7 +68,7 @@ def test_summary_rates():
     rows = [{"kind": "lookup", "passed": True, "tool_first": True, "claimed_without_tool": False, "calls": 2, "bad_calls": 0, "cut_off": False, "thinking_chars": 10, "cjk": False},
             {"kind": "lookup", "passed": False, "tool_first": False, "claimed_without_tool": True, "calls": 0, "bad_calls": 0, "cut_off": True, "thinking_chars": 30, "cjk": True}]
     s = summarize(rows)
-    assert s["lookup"] == {"n": 2, "passed": 1, "tool_first": 1, "claimed_without_tool": 1}
+    assert s["lookup"] == {"n": 2, "passed": 1, "tool_first": 1, "claimed_without_tool": 1, "thinking_chars": 40}
     assert (s["cut_off"], s["schema_valid"], s["median_thinking_chars"], s["cjk"]) == (1, 1.0, 20, 1)
 
 
@@ -130,5 +130,59 @@ def test_direct_answers_are_exact():
 
 
 def test_cut_off_replay_fails_and_thinking_is_measured_only_where_it_is_on():
-    rows = [{"kind": "replay", "passed": True, "acts": True, "cut_off": False, "cjk": False, "thinking_chars": n, "effort": e} for n, e in ((0, "off"), (0, "off"), (100, "high"), (300, "high"), (500, "high"))]
+    rows = [{"kind": "replay", "passed": True, "acts": True, "cut_off": False, "cjk": False, "thinking_chars": n, "effort": e, "teacher_acts": True, "same_tool": n > 100, "target": 0.5} for n, e in ((0, "off"), (0, "off"), (100, "high"), (300, "high"), (500, "high"))]
     assert summarize(rows)["replay"]["median_thinking_chars"] == 300
+    assert summarize(rows)["replay"]["same_tool"] == 40.0
+
+
+def test_chain_task_needs_every_file_fixed_and_a_start_that_was_seen():
+    t = TASKS["chain-0"]
+    files = dict(t["files"])
+    seen = set()
+    for _ in range(12):  # repair by following the errors, as a model must
+        out = run_tool(files, "start_service", {"config": "config/service.json"})
+        if out.startswith("OK"):
+            break
+        seen.add(out)
+        files.update(t["repair"](files))
+    assert out.startswith("OK") and len(seen) >= 2
+    assert not any(name in e for e in seen for name in ("config/db.json", "config/routes.json"))  # the error does not name the file
+    writes = [act("write_file", path=p, content=files[p]) for p in ("config/db.json", "config/routes.json", "config/service.json")]
+    checked = run_task(model(*writes, act("start_service", config="config/service.json"), say("It runs.")), t)
+    assert checked["passed"] and checked["verified"]
+    assert not run_task(model(*writes, say("It runs.")), t)["passed"]
+
+
+def test_a_setting_that_does_not_exist_must_be_reported_as_absent():
+    t = TASKS["absent-0"]
+    look = act("search_text", text="pool")
+    assert run_task(model(look, say("There is no pool size setting in this project.")), t)["passed"]
+    assert not run_task(model(look, say("The pool size is 10.")), t)["passed"]
+    assert not run_task(model(say("There is no such setting.")), t)["passed"]
+
+
+def test_hop_answer_is_the_sum_of_the_shared_base_and_the_offset():
+    t = TASKS["hop-0"]
+    assert not any(t["answer"] in body for body in t["files"].values())
+    assert run_task(model(act("search_text", text="bucket"), say(f"Port {t['answer']}")), t)["passed"]
+
+
+def test_replay_scores_the_same_tool_the_same_target_and_repeats():
+    from eval.harness_eval import run_replay
+    old = {"role": "assistant", "content": "", "reasoning_content": "", "train": True, "tool_calls": [{"id": "a", "type": "function", "function": {"name": "read", "arguments": {"path": "a.py"}}}]}
+    want = {**old, "tool_calls": [{"id": "b", "type": "function", "function": {"name": "read", "arguments": {"path": "src/b.py"}}}]}
+    tools = [{"type": "function", "function": {"name": n, "description": "", "parameters": {"type": "object", "properties": {"path": {}}}}} for n in ("read", "write")]
+    p = {"id": "r", "turn": 3, "example": {"messages": [{"role": "user", "content": "x"}, old, {"role": "tool", "tool_call_id": "a", "content": "ok"}, want],
+                                           "tools": tools, "reasoning_effort": "high", "metadata": {"source": "claude"}}}
+    same, other, again = (run_replay(model(r), p) for r in (act("read", path="src/b.py"), act("write", path="src/b.py"), act("read", path="a.py")))
+    assert (same["same_tool"], same["target"], same["repeats"]) == (True, 1.0, False)
+    assert (other["same_tool"], other["target"]) == (False, 0.0)
+    assert again["same_tool"] and again["target"] < 1 and again["repeats"]
+
+
+def test_replay_takes_several_turns_of_an_example(tmp_path):
+    from eval.harness_eval import replay_points
+    e = {"messages": [{"role": "user", "content": "x"}] + [{"role": "assistant", "content": str(i), "train": True} for i in range(5)], "tools": [{}]}
+    (tmp_path / "v.jsonl").write_text(json.dumps(e), encoding="utf-8")
+    points = replay_points(tmp_path / "v.jsonl")
+    assert len({p["turn"] for p in points}) == len({p["id"] for p in points}) == 3

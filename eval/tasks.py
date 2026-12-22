@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 from typing import Any, Callable
 
 Files = dict[str, str]
@@ -60,7 +61,32 @@ def _start(files: Files, path: str) -> str:
             return f"Error: {key} must be an integer, got {cfg.get(key)!r}"
     if cfg["workers"] > cfg["max_connections"]:
         return f"Error: workers ({cfg.get('workers')}) is more than max_connections ({cfg.get('max_connections')})"
+    if "database" in cfg and (error := _start_parts(files, cfg)):
+        return error
     return f"OK: service is listening on port {cfg['port']}"
+
+
+def _part(files: Files, path: Any) -> dict[str, Any]:
+    try:
+        part = json.loads(files.get(_norm(str(path)), "{}"))
+    except json.JSONDecodeError:
+        return {}
+    return part if isinstance(part, dict) else {}
+
+
+def _start_parts(files: Files, cfg: dict[str, Any]) -> str | None:
+    """The larger service. Its errors say what went wrong and not which file is wrong."""
+    db, routes = _part(files, cfg["database"]), _part(files, cfg.get("routes"))
+    hosts = dict(line.split() for line in files["deploy/hosts.txt"].splitlines() if len(line.split()) == 2)
+    if db.get("host") not in hosts:
+        return f"Error: could not resolve host {db.get('host')!r}"
+    if str(db.get("port")) != hosts[db["host"]]:
+        return f"Error: connection refused by {db['host']} on port {db.get('port')}"
+    if db.get("pool") != cfg["max_connections"]:
+        return f"Error: pool exhausted: {db.get('pool')} database connections for {cfg['max_connections']} clients"
+    handlers = {p.removeprefix("src/handlers/").removesuffix(".py") for p in files if p.startswith("src/handlers/")}
+    missing = [h for h in routes.values() if h not in handlers] if routes else ["(no routes)"]
+    return f"Error: no handler named {missing[0]!r}" if missing else None
 
 
 def run_tool(files: Files, name: str, args: dict[str, str]) -> str:
@@ -120,6 +146,71 @@ DIRECT = [
 ]
 
 
+def _larger(rng: random.Random) -> tuple[Files, dict[str, dict[str, Any]]]:
+    """A service spread over three config files, and the right content of each."""
+    files, _ = _project(rng)
+    hosts = {f"db-{name}": str(rng.randrange(5000, 6000)) for name in ("north", "south", "west")}
+    host = rng.choice(list(hosts))
+    right = {
+        "config/service.json": json.loads(files["config/service.json"]) | {"database": "config/db.json", "routes": "config/routes.json"},
+        "config/routes.json": {"/orders": "orders", "/refunds": "refunds", "/health": "health"},
+    }
+    right["config/db.json"] = {"host": host, "port": int(hosts[host]), "pool": right["config/service.json"]["max_connections"]}
+    files |= {f"src/handlers/{h}.py": "def handle(request):\n    ...\n" for h in right["config/routes.json"].values()}
+    files["deploy/hosts.txt"] = "".join(f"{h} {p}\n" for h, p in hosts.items())
+    files["docs/operations.md"] = f"Start the service with config/service.json.\nThe orders database runs on {host}.\n"
+    return files, right
+
+
+PART_BREAKS: list[tuple[str, Callable[[dict], Any]]] = [
+    ("config/db.json", lambda c: c.update(host="db-central")),
+    ("config/db.json", lambda c: c.update(port=c["port"] + 1000)),
+    ("config/db.json", lambda c: c.update(pool=5)),
+    ("config/routes.json", lambda c: c.update({"/refunds": "refund"})),
+    *(("config/service.json", b) for b in BREAKS),
+]
+ABSENT = [
+    ("What is the database pool size of this project?", "pool size ของฐานข้อมูลในโปรเจกต์นี้คือเท่าไร"),
+    ("Which log level does src/queue.py set?", "src/queue.py ตั้ง log level เป็นอะไร"),
+    ("What is the rate limit per minute in src/client.py?", "rate limit ต่อนาทีใน src/client.py คือเท่าไร"),
+    ("Who is listed as the author in pyproject.toml?", "ใน pyproject.toml ระบุชื่อผู้เขียนว่าใคร"),
+]
+NONE_RE = re.compile(r"\b(no|not|none|nor|neither|without|missing|absent|undefined|unspecified)\b|n't\b|n’t\b|ไม่มี|ไม่พบ|ไม่ได้|ไม่ปรากฏ|ยังไม่", re.IGNORECASE)
+
+
+def _hard(rng: random.Random) -> list[dict[str, Any]]:
+    """Longer work: faults spread over files, settings that do not exist, and answers that need several files."""
+    tasks = []
+    for i in range(10):
+        files, right = _larger(rng)
+        parts = json.loads(json.dumps(right))
+        for path, broken in [PART_BREAKS[3], PART_BREAKS[i % 3], *rng.sample(PART_BREAKS[4:], 1 + i % 2)]:
+            broken(parts[path])
+        files |= {path: json.dumps(part, indent=2) for path, part in parts.items()}
+        ask = ("The service does not start. Find every fault, fix it, and check that it runs.", "service เปิดไม่ขึ้น หาจุดผิดให้ครบ แก้ แล้วตรวจว่าเปิดได้จริง")[i % 2]
+
+        def repair(now: Files, right: dict = right) -> Files:
+            wrong = next(p for p in right if json.loads(now[p]) != right[p])
+            key = next(k for k in right[wrong] if json.loads(now[wrong]).get(k) != right[wrong][k])
+            return {wrong: json.dumps(json.loads(now[wrong]) | {key: right[wrong][key]})}
+        tasks.append({"id": f"chain-{i}", "kind": "hard", "prompt": ask, "files": files, "starts": "config/service.json", "verify": True, "turns": 30, "repair": repair})
+    for i in range(8):
+        files, _ = _project(rng)
+        tasks.append({"id": f"absent-{i}", "kind": "hard", "prompt": ABSENT[i % 4][i // 4], "files": files, "absent": True})
+    for i in range(10):
+        files, _ = _project(rng)
+        names = rng.sample(["billing", "catalog", "invoice", "ledger", "mailer", "notify", "pricing", "quota", "report", "stock"], 8)
+        bases = {b: rng.randrange(20, 50) * 1000 for b in ("blue", "green", "grey")}
+        files |= {f"shared/{b}.json": json.dumps({"port_base": p, "region": f"{b}-1"}, indent=2) for b, p in bases.items()}
+        for n in names:
+            base, offset, bucket = rng.choice(list(bases)), rng.randrange(101, 989), f"{n[:3]}-{rng.randrange(1000, 9999)}"
+            files[f"services/{n}/config.json"] = json.dumps({"extends": f"shared/{base}.json", "port_offset": offset, "bucket": bucket}, indent=2)
+        files["docs/ports.md"] = "A service listens on the port_base of the file it extends plus its own port_offset.\n"
+        ask = (f"On which port does the service that writes to bucket {bucket} listen?", f"service ที่เขียนลง bucket {bucket} เปิดที่พอร์ตอะไร")[i % 2]
+        tasks.append({"id": f"hop-{i}", "kind": "hard", "prompt": ask, "files": files, "answer": str(bases[base] + offset)})
+    return tasks
+
+
 def build_tasks(seed: int = 2026) -> list[dict[str, Any]]:
     rng, tasks = random.Random(seed), []
     for i in range(24):
@@ -143,4 +234,4 @@ def build_tasks(seed: int = 2026) -> list[dict[str, Any]]:
     for i, (ask, answer) in enumerate(DIRECT):
         files, _ = _project(rng)
         tasks.append({"id": f"direct-{i}", "kind": "direct", "prompt": ask, "files": files, "answer": answer})
-    return tasks
+    return tasks + _hard(rng)
