@@ -229,6 +229,44 @@ def test_claude_streaming_dedup_by_message_id(tmp_path: Path):
     assert stats["claude_deduped_chunks"] >= 2
 
 
+def test_claude_one_block_per_record_keeps_thinking_text_and_parallel_calls(tmp_path: Path):
+    """Real Claude Code logs write one content block per record under a shared message.id."""
+    mod = load_norm_module()
+    fp = tmp_path / "claude_split.jsonl"
+
+    def assistant(block):
+        return {"type": "assistant", "message": {"id": "msg_001", "model": "claude-opus-5-5", "content": [block]}}
+
+    def result(call_id, text):
+        return {
+            "type": "user",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": call_id, "content": text}]},
+        }
+
+    records = [
+        {"type": "user", "message": {"content": "Inspect README and run tests."}},
+        assistant({"type": "thinking", "thinking": "Both calls are independent."}),
+        assistant({"type": "text", "text": "Checking both now."}),
+        assistant({"type": "tool_use", "id": "tc_1", "name": "Read", "input": {"file_path": "README.md"}}),
+        # A result can land between two calls of the same message
+        result("tc_1", "# MinosFT"),
+        assistant({"type": "tool_use", "id": "tc_2", "name": "Bash", "input": {"command": "pytest"}}),
+        result("tc_2", "9 passed"),
+    ]
+    fp.write_text("\n".join(json.dumps(r) for r in records), encoding="utf-8")
+
+    out = mod.normalize_claude_file(fp, load_rules(), mod.new_manifest_stats())
+
+    assert len(out) == 1
+    messages = out[0]["messages"]
+    assert [m["role"] for m in messages] == ["user", "assistant", "tool", "tool"]
+    assert messages[1]["reasoning_content"] == "Both calls are independent."
+    assert messages[1]["content"] == "Checking both now."
+    assert [tc["id"] for tc in messages[1]["tool_calls"]] == ["tc_1", "tc_2"]
+    assert [(m["tool_call_id"], m["content"]) for m in messages[2:]] == [("tc_1", "# MinosFT"), ("tc_2", "9 passed")]
+    assert out[0]["metadata"]["parallel_tool_calls"] == 1
+
+
 def test_model_allowlist_denylist_and_gemini4_tier_weights():
     mod = load_norm_module()
     rules = load_rules()

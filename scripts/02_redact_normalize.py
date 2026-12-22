@@ -566,13 +566,13 @@ def normalize_claude_file(fp: Path, rules: dict[str, Any], stats: dict[str, Any]
                 mid_s = str(mid)
                 if mid_s in asst_by_id:
                     stats["claude_deduped_chunks"] += 1
-                    # Keep the richer/latest chunk content while merging unique blocks
+                    # Claude Code writes one block per record, so append unseen blocks instead of replacing
                     existing = asst_by_id[mid_s]
                     if msg.get("model") and not existing.get("model"):
                         existing["model"] = msg["model"]
                     new_blocks = msg.get("content")
-                    if isinstance(new_blocks, list) and len(new_blocks) >= len(existing.get("content") or []):
-                        existing["content"] = new_blocks
+                    if isinstance(new_blocks, list):
+                        existing["content"].extend(b for b in new_blocks if b not in existing["content"])
                     continue
                 copied = {
                     "id": mid_s,

@@ -6,6 +6,14 @@
 
 ---
 
+## Claude dedup keeps every content block (2026-12-22, #6, `fix/6-claude-dedup-merge-blocks`)
+
+**Shipped:** `normalize_claude_file` merges unseen blocks per `message.id` instead of replacing them, with a one-block-per-record regression test.
+
+**Validation:** `python -m pytest -q` → 17 passed. All 647 local Claude files: parallel turns 0 → 3,521, thinking turns 2 → 2,226, 0 records with unpaired tool calls. Details: `docs/reports/bug-case-catalog.md` case 1.
+
+---
+
 ## Active-tier T4 Project Bootstrap (2026-12-22, `t4-project-bootstrap`, working tree on `main`)
 
 **Goal:** Install the complete T4 Active-tier operating layer for `Slow-Inc/MinosFT` (public) populated with MinosFT's real specification (`Qwen4-35B-A3B` LoRA SFT / Distillation Tool-first pipeline) so fresh agent sessions recover context from durable memory, follow consistent workflow/tracker conventions, and run under hooks, guards, and CI definitions.
