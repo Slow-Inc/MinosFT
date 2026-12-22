@@ -1,0 +1,43 @@
+# Domain Docs
+
+How engineering skills should consume this repo's domain documentation when exploring.
+
+## Layout: Single-context
+
+One `CONTEXT.md` at the root covers the whole codebase.
+
+```
+/
+├── CONTEXT.md              ← system context for the whole pipeline
+├── UBIQUITOUS_LANGUAGE.md  ← canonical term glossary
+├── docs/adr/               ← architectural decision records
+├── configs/                ← (planned) filter and LoRA YAML configs
+├── scripts/                ← (planned) data preparation pipeline
+├── train/                  ← (planned) LoRA training entry point
+└── eval/                   ← (planned) harness evaluation suite
+```
+
+(Revisit as multi-context — a root `CONTEXT-MAP.md` pointing at one `CONTEXT.md` per
+context, plus context-scoped `docs/adr/` — only if a second independent package/context is added.)
+
+## Before exploring, read these
+
+- **`CONTEXT.md`** at the repo root — the system-context doc; the **canonical term glossary is `UBIQUITOUS_LANGUAGE.md`** (`CONTEXT.md` points at it and defers to it on any conflict).
+- **`docs/adr/`** — read ADRs touching the area you're about to work in before proposing alternatives.
+
+If any of these files don't exist, **proceed silently**. Don't flag their absence; don't
+suggest creating them upfront. The producer skill (`/grill-with-docs` → `/domain-modeling`)
+creates them lazily when terms or decisions actually get resolved.
+
+## Use the glossary's vocabulary
+
+When your output names a domain concept (issue title, refactor proposal, hypothesis, test
+name), use the term exactly as defined in `UBIQUITOUS_LANGUAGE.md` / `CONTEXT.md`. Don't drift to synonyms the glossary
+avoids. If a concept isn't in the glossary yet, that's a signal — either you're inventing
+language the project doesn't use (reconsider) or there's a real gap (note it for `/domain-modeling`).
+
+## Flag ADR conflicts
+
+If your output contradicts an existing ADR, surface it explicitly instead of silently overriding:
+
+> _Contradicts ADR-NNNN (one-line decision) — but worth reopening because…_

@@ -1,0 +1,30 @@
+# DONE — Agent Session Log
+
+> Newest entry on top. One dated `##` heading per shipped unit so an agent can jump to one.
+> When this crosses ~a few hundred lines or a phase closes, move older entries to
+> `DONE-archive-period.md` and leave a redirect line here.
+
+---
+
+## Active-tier T4 Project Bootstrap (2026-12-22, `t4-project-bootstrap`, working tree on `main`)
+
+**Goal:** Install the complete T4 Active-tier operating layer for `Slow-Inc/MinosFT` (public) populated with MinosFT's real specification (`Qwen4-35B-A3B` LoRA SFT / Distillation Tool-first pipeline) so fresh agent sessions recover context from durable memory, follow consistent workflow/tracker conventions, and run under hooks, guards, and CI definitions.
+
+**Shipped (uncommitted for developer inspection):**
+- `README.md` — populated from the developer's MinosFT specification (`c:\Users\xenod\Downloads\code.md`).
+- `.gitignore` — ignores `data/`, raw `*.jsonl`, model checkpoints/adapters, `.venv/`, `.env`, and Python/OS artifacts (per `README.md` §8).
+- `CLAUDE.md` — updated visibility `(private)` → `(public)` and description to the real MinosFT pipeline; updated repo layout with planned `configs/`, `data/`, `scripts/`, `train/`, `eval/`; added `## data safety`, `## Agent skills`, and companion ecosystem verification (`matt pocock`, `superpowers`, `9arm`); kept `clink` marked not wired.
+- `Obsidian-MinosFT/Home.md`, `docs/OPEN-WORK-LEDGER.md`, `DONE.md`, `docs/reports/survey-manifest/README.md` — initialized the T4 memory layer, including Track 1 (`README.md` §7 roadmap items as `🔴 UNTRACKED`) and Track 2 (bootstrap/CI follow-ups).
+- `docs/agents/issue-tracker.md`, `docs/agents/triage-labels.md`, `docs/agents/workflow.md`, `docs/agents/domain.md` — installed workflow/tracker/label/domain rules (including Component labels `data-pipeline`, `training`, `eval`, `infra`) and created the T4 GitHub label set on `Slow-Inc/MinosFT`.
+- `docs/adr/README.md`, `docs/reports/README.md`, `docs/reports/system-impact-report.md`, `docs/reports/bug-case-catalog.md`, `docs/superpowers/plans/README.md`, `docs/superpowers/specs/README.md` — installed engineering records indexes and templates.
+- `CONTEXT.md`, `UBIQUITOUS_LANGUAGE.md`, `PRODUCT.md`, `DESIGN.md` — created bilingual (`en` + full `th` mirror) domain/product docs grounded in the real MinosFT specification (recording no frontend UI in `DESIGN.md`).
+- `.github/workflows/t4-verify.yml`, `.github/workflows/t4-e2e.yml` — cleared placeholders for `Slow-Inc/MinosFT`, `dist/`, and advisory start date `2026-12-22` (note: still Bun/Playwright template pending Python tooling selection).
+- Local git config: enabled `git config core.hooksPath .githooks`.
+
+**Validation:** Verified `.claude/hooks/`, `.claude/t4.json`, `.claude/settings.json` (`hooks` key), `core.hooksPath = .githooks`, GitHub labels on `Slow-Inc/MinosFT`, and zero leftover placeholder or sibling-project words across the repo. No Python code/tests exist yet.
+
+**Report:** See `docs/OPEN-WORK-LEDGER.md` for deferred bootstrap follow-ups and untracked roadmap items.
+
+**Next:** Developer reviews working tree; commit bootstrap, file bilingual GitHub issues for Track 1 roadmap items, swap CI workflows to Python once tooling is chosen, arm `"verify"`, and create `T4 main gate` ruleset after the first CI run.
+
+---
