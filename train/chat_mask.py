@@ -33,6 +33,11 @@ def assistant_labels(ids: list[int], header: list[int], end_id: int, trained: li
     return labels
 
 
+def epochs_that_fit(minutes: float, seconds_per_token: float, tokens: int, most: float) -> float:
+    """How many epochs fit in the time, so that the learning rate schedule reaches its end before the deadline."""
+    return min(most, round(60 * minutes / (seconds_per_token * tokens), 2))
+
+
 def encode(example: dict, tok) -> dict[str, list[int]]:
     """Token ids and labels of one line written by scripts/03_filter_rebalance.py."""
     text = tok.apply_chat_template(example["messages"], tools=example["tools"] or None,

@@ -36,3 +36,9 @@ def test_only_flagged_turns_get_labels():
 def test_flags_that_do_not_match_the_text_are_refused():
     with pytest.raises(ValueError):
         assistant_labels(turn(ASSISTANT, 60), HEADER, END, [True, True])
+
+
+def test_epochs_are_lowered_to_the_time_there_is():
+    from train.chat_mask import epochs_that_fit
+    assert epochs_that_fit(minutes=100, seconds_per_token=0.001, tokens=2_000_000, most=2) == 2
+    assert epochs_that_fit(minutes=50, seconds_per_token=0.001, tokens=2_000_000, most=2) == 1.5

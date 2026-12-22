@@ -21,7 +21,7 @@ from transformers import Trainer, TrainerCallback, TrainingArguments
 from transformers.trainer_utils import get_last_checkpoint
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from chat_mask import IGNORE, encode  # noqa: E402
+from chat_mask import IGNORE, encode, epochs_that_fit  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--data", type=Path, required=True)
@@ -30,6 +30,8 @@ ap.add_argument("--out", type=Path, required=True)
 ap.add_argument("--quant", default="UD-Q4_K_XL")
 ap.add_argument("--max-tokens", type=int, default=16384)
 ap.add_argument("--epochs", type=float, default=2)
+ap.add_argument("--fit", type=Path, help="report.json of a --max-steps run; lowers --epochs to what fits in --train-min")
+ap.add_argument("--train-min", type=float, default=110)
 ap.add_argument("--lr", type=float, default=1e-4)
 ap.add_argument("--rank", type=int, default=16)
 ap.add_argument("--accumulate", type=int, default=4)
@@ -89,8 +91,16 @@ save(examples=len(train), tokens=sum(len(r["input_ids"]) for r in train),
      trained_tokens=sum(x != IGNORE for r in train for x in r["labels"]), val_examples=len(val))
 
 
+if args.fit:
+    speed = json.loads(args.fit.read_text(encoding="utf-8"))["seconds_per_token"]
+    args.epochs = epochs_that_fit(args.train_min, speed, report["tokens"], args.epochs)
+    save(epochs=args.epochs, fit_seconds_per_token=speed)
+step_ends: list[float] = []
+
+
 class Watch(TrainerCallback):
     def on_step_end(self, a, state, control, **k):
+        step_ends.append(time.time())
         if state.global_step == 1:
             save(first_step_peak_gb=round(torch.cuda.max_memory_allocated() / 2**30, 2), first_step_min=round((time.time() - T0) / 60, 1))
         if (time.time() - T0) / 60 > args.deadline_min:
@@ -124,6 +134,9 @@ if args.max_steps < 0 and not resume:
     save(eval_before=trainer.evaluate()["eval_loss"])
 trainer.train(resume_from_checkpoint=resume)
 seconds = trainer.state.log_history[-1].get("train_runtime")
+if args.max_steps > 1:  # the first step also compiles, so it is left out
+    used = train[args.accumulate: args.accumulate * args.max_steps]
+    save(seconds_per_token=(step_ends[-1] - step_ends[0]) / sum(len(r["input_ids"]) for r in used))
 save(train_seconds=seconds, peak_gb=round(torch.cuda.max_memory_allocated() / 2**30, 2))
 if args.max_steps < 0:
     model.save_pretrained(str(args.out / "adapter"))
