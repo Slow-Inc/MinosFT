@@ -16,7 +16,7 @@ RULES = fr.load_rules()
 @pytest.fixture
 def rules():
     r = json.loads(json.dumps(RULES))
-    r["examples"].update(max_tokens=60, min_anchor_chars=20, max_tool_result_chars=1000)
+    r["examples"].update(max_tokens=60, min_anchor_chars=20, max_tool_result_chars=1000, max_session_share=1.0)
     return r
 
 
@@ -161,7 +161,7 @@ def test_examples_without_thinking_stay_under_their_share(rules):
 
 
 def test_every_example_with_thinking_is_kept_even_above_its_slice_target(rules):
-    rules["examples"].update(target_tokens=100, slice_shares={"recovery": 1.0}, validation_share=0.0, max_off_share=0.3)
+    rules["examples"].update(target_tokens=100, slice_shares={"recovery": 1.0}, validation_share=0.0, max_off_share=0.3, max_session_share=10)
     pool = _with_effort(_pool(50, "recovery", session="a"), "high") + _with_effort(_pool(50, "recovery", session="b"), "off")
     train, _, _ = fr.assemble(pool, rules)
     assert [e["reasoning_effort"] for e in train] == ["high"] * 50
@@ -245,3 +245,42 @@ def test_late_result_of_a_call_before_the_window_is_removed(rules):
     rec = record(user(), say("ok", "t"), call(1, think=""), user("now write the release notes"), result(1), say("notes", "t"))
     last = build(rec, rules)[-1]["messages"]
     assert [m["role"] for m in last] == ["user", "assistant"]
+
+
+def test_tool_output_loses_the_harness_packaging(rules):
+    codex = "[{'type': 'input_text', 'text': 'Script completed\\nOutput:\\n'}, {'type': 'input_text', 'text': \"it's fine\"}]"
+    [ex] = build(record(user(), call(0), result(0, codex), say("done", "t")), rules)
+    assert ex["messages"][2]["content"] == "Script completed\nOutput:\nit's fine"
+    stamp = "Created At: 2026-12-09T00:57:20+07:00\nCompleted At: 2026-12-09T00:57:22+07:00\n"
+    [ex] = build(record(user(), call(0), result(0, stamp * 2 + "Command exited with code 1."), say("done", "t")), rules)
+    assert ex["messages"][2]["content"] == "Command exited with code 1." and ex["metadata"]["slice"] == "recovery"
+
+
+def test_placeholders_become_paths_and_names_a_model_may_type(rules):
+    rules["examples"]["private_names"] = ["mira-k", "miraK99"]
+    text = "open <REPO>/app and <WORKSPACE>/notes of mira-k/tool by @miraK99, <USER> at <API_KEY>, admirak99x\nmira-k"
+    [ex] = build(record(user(text), say("done", "t")), rules)
+    out = ex["messages"][0]["content"]
+    assert not any(x in out for x in ("<REPO>", "<WORKSPACE>", "<USER>", "mira-k", "@miraK99"))
+    assert "admirak99x" in out and "/app and " in out and "<API_KEY>" in out   # a secret's mask stays a mask
+    assert out == build(record(user(text), say("done", "t")), rules)[0]["messages"][0]["content"]
+
+
+def test_one_session_cannot_dominate(rules):
+    rules["examples"].update(target_tokens=1800, slice_shares={"tool": 1.0}, validation_share=0.0, max_session_share=0.1)
+    pool = _pool(90, "tool", session="big") + _pool(90, "tool")
+    train, _, _ = fr.assemble(pool, rules)
+    assert sum(e["metadata"]["session"] == "big" for e in train) == 18   # a tenth of the target
+    assert len(train) == 108
+
+
+def test_failed_action_is_context_and_its_repair_is_trained(rules):
+    rules["examples"]["max_tokens"] = 300
+    [ex] = build(record(user(), call(0), result(0, "Error: no such file"), call(1), result(1), say("done", "t")), rules)
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [False, True, True]
+
+
+def test_example_never_ends_with_a_failed_action(rules):
+    rules["examples"]["max_tokens"] = 300
+    [ex] = build(record(user(), call(0), result(0), call(1), result(1, "Error: no such file")), rules)
+    assert len(ex["messages"]) == 2

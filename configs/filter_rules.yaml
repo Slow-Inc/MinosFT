@@ -178,5 +178,9 @@ examples:
     language: 0.05
   # Largest share of tokens from examples with no recorded thinking (trained as reasoning effort "off")
   max_off_share: 0.30
+  # Largest share of target_tokens from one session (ADR 0001 asks for a per-session cap)
+  max_session_share: 0.03
+  # One name per line; each becomes a made-up name. Git-ignored, because this repository is public
+  private_names_file: data/private_names.txt
   validation_share: 0.10
   seed: 3407

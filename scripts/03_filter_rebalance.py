@@ -13,6 +13,7 @@ the log did not record its thinking, so that a gap in the log is not taught as a
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import importlib.util
 import json
@@ -34,7 +35,7 @@ CONTROL_RE = re.compile(r"<\|[a-z_]+\|>")
 # A failure the tool reports, not the word "error" in a file it printed
 FAILURE_RE = re.compile(
     r"^\s*(?:<tool_use_error>|(?:\w+)?(?:Error|Exception)\b\s*:|error(?:\[\w+\])?:|fatal:|Traceback \(most recent call last\)"
-    r"|(?:Process exited with |The command failed with )?exit code:? *[1-9]|FAILED\b)|command not found|is not recognized as",
+    r"|(?:Process |Command |The command failed with )?(?:exit(?:ed with)? code):? *[1-9]|FAILED\b)|command not found|is not recognized as",
     re.MULTILINE | re.IGNORECASE)
 REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)  # Antigravity's wrapper
 NOTICE_RE = re.compile(
@@ -43,24 +44,53 @@ NOTICE_RE = re.compile(
 PERSONAL_RES = ((re.compile(r"[\w.+-]+@(?:gmail|hotmail|outlook|yahoo|icloud)\.[A-Za-z.]*[A-Za-z]"), "<EMAIL>"),
                 (re.compile(r"(?<![A-Za-z0-9])DESKTOP-[A-Z0-9]{7}(?![A-Za-z0-9])", re.IGNORECASE), "<HOST>"))
 HEADLINES_RE = re.compile(r"(?:\s*\*\*[^*\n]+\*\*\s*)+")  # Codex logs only the titles of its thinking
+STAMP_RE = re.compile(r"(?:(?:Created|Completed) At: \S+\s*\n)+")  # Antigravity puts it above every tool result
+BLOCK_JOIN_RE = re.compile(r"""['"]\}, \{'type': 'input_text', 'text': ['"]""")
+# The redactor's path masks are not something a model should learn to type, so they become ordinary paths
+ROOTS = ("C:/work", "D:/projects", "C:/dev", "E:/src")
+PEOPLE = ("acme-labs", "northwind-dev", "kestrel-io", "bluefin-apps", "harborline", "tessera-hq")
 JSON_TYPES = {bool: "boolean", int: "integer", float: "number", str: "string", list: "array", dict: "object"}
 Count = Callable[..., int]
 
 
-def _clean(m: dict[str, Any], source: str, rules: dict[str, Any]) -> dict[str, Any] | None:
+def _pseudonyms(session: str, rules: dict[str, Any]) -> Callable[[str], str]:
+    """Replace path masks and people's names, the same way throughout one session."""
+    rng = random.Random(session)
+    user, people = rng.choice(("dev", "sam", "alex", "kim")), rng.sample(PEOPLE, len(PEOPLE))
+    names = sorted(rules["examples"].get("private_names", ()), key=len, reverse=True)
+    lookup = {n.lower(): people[k % len(people)] for k, n in enumerate(names)}
+    lookup |= {"<repo>": rng.choice(ROOTS), "<workspace>": f"C:/Users/{user}", "<user>": user}
+    pattern = re.compile("|".join(["<REPO>", "<WORKSPACE>", "<USER>"]
+                                  + [rf"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])){re.escape(n)}(?![A-Za-z0-9])" for n in names]), re.IGNORECASE)
+    return lambda text: pattern.sub(lambda m: lookup[m[0].lower()], text)
+
+
+def _tool_text(text: str) -> str:
+    """A tool's output without the packaging its harness adds."""
+    if text.startswith("[{'type': 'input_text'"):
+        try:
+            text = "".join(block.get("text", "") for block in ast.literal_eval(text))
+        except (ValueError, SyntaxError):  # cut in the middle by the normalizer
+            text = BLOCK_JOIN_RE.sub("", text)[len("[{'type': 'input_text', 'text': '"):]
+            text = text.replace("\\r", "").replace("\\n", "\n").replace("\\t", "\t").replace("\\'", "'")
+    return STAMP_RE.sub("", text.replace("\r\n", "\n"), count=1).strip("\n") or "(no output)"
+
+
+def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], rename: Callable[[str], str]) -> dict[str, Any] | None:
     """One message in the form the Qwen4 template takes; None when it cannot be used."""
     text = json.dumps(m, ensure_ascii=False)
     if CONTROL_RE.search(text):
         return None  # it would be tokenized as a real turn boundary
     for pattern, mask in PERSONAL_RES:
         text = pattern.sub(mask, text)
-    m = json.loads(text)
+    m = json.loads(rename(text))
     if m["role"] == "user":
         m["content"] = _request(m["content"])
     thinking = m.get("reasoning_content") or ""
     if m["role"] == "assistant" and (HEADLINES_RE.fullmatch(thinking) or norm.should_drop_thai_prose(source, thinking, rules)):
         m["reasoning_content"] = ""
     if m["role"] == "tool":
+        m["content"] = _tool_text(m["content"])
         limit = rules["examples"]["max_tool_result_chars"]
         cut = {"truncation": {**rules["truncation"], "max_tool_result_chars": limit,
                               "head_chars": limit // 2, "tail_chars": limit // 4}}
@@ -86,12 +116,14 @@ def _request(text: str) -> str:
 
 
 def _with_known_results(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Drop tool results whose call the normalizer removed."""
+    """Drop tool results whose call is not there, and mark each call that its result reports as failed."""
     called, kept = set(), []
+    broken = {m["tool_call_id"] for m in messages if _is_error(m)}
     for m in messages:
         called.update(c["id"] for c in m.get("tool_calls") or [])
         if m["role"] != "tool" or m["tool_call_id"] in called:
-            kept.append(m)
+            failed = any(c["id"] in broken for c in m.get("tool_calls") or [])
+            kept.append(m | {"failed": True} if failed else m)
     return kept
 
 
@@ -116,7 +148,7 @@ def _tools(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _is_error(m: dict[str, Any]) -> bool:
-    return m["role"] == "tool" and bool(FAILURE_RE.search(m["content"]))
+    return m["role"] == "tool" and bool(FAILURE_RE.search(_tool_text(m["content"])))
 
 
 def _slice(messages: list[dict[str, Any]], use: str, rules: dict[str, Any]) -> str:
@@ -150,7 +182,14 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count) 
     cfg, meta, source_msgs = rules["examples"], record["metadata"], _with_known_results(record["messages"])
     session = hashlib.sha256(source_msgs[0]["content"].encode()).hexdigest()[:16]
     use = meta.get("training_use", "full")
+    rename = _pseudonyms(session, rules)
     examples, i, anchor = [], 0, None
+
+    def trainable(m: dict[str, Any], effort: str) -> bool:
+        """Not the reply a short request refers to, not a failed action, and not a turn whose thinking the log lost."""
+        return (m["role"] == "assistant" and not m.get("context_only") and not m.get("failed")
+                and (effort == "off" or bool(m.get("reasoning_content"))))
+
     while i < len(source_msgs):
         first = source_msgs[i]
         if first["role"] != "user" or NOTICE_RE.match(first["content"]):
@@ -161,7 +200,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count) 
             anchor = i
         else:
             lead = _lead(source_msgs, anchor, i)
-        lead = None if lead is None else [_clean(m, meta["source"], rules) for m in lead]
+        lead = None if lead is None else [_clean(m, meta["source"], rules, rename) for m in lead]
         if lead is None or None in lead or (lead and count(lead) > cfg["max_tokens"] // 2):
             i += 1
             continue
@@ -169,7 +208,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count) 
             m["context_only"] = True
         window, size, end = list(lead), count(lead) if lead else 0, i
         while end < len(source_msgs):
-            m = _clean(source_msgs[end], meta["source"], rules)
+            m = _clean(source_msgs[end], meta["source"], rules, rename)
             if m is None:
                 break
             size += count([m])
@@ -180,9 +219,8 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count) 
         start, led = i, len(lead)
 
         while window:
-            # Without recorded thinking a turn is not trained in a "high" example, so such a tail is dead weight
-            effort = "high" if any(m.get("reasoning_content") for m in window[led:]) else "off"
-            while len(window) > led and (window[-1]["role"] != "assistant" or (effort == "high" and not window[-1].get("reasoning_content"))):
+            effort = "high" if any(trainable(m, "high") for m in window) else "off"
+            while len(window) > led and not trainable(window[-1], effort):  # an untrained tail is dead weight
                 window.pop()
             if len(window) <= led or count(window, _tools(window), effort) <= cfg["max_tokens"]:
                 break
@@ -193,9 +231,11 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count) 
             continue
         for m in window:
             if m["role"] == "assistant":
-                m["train"] = not m.get("context_only") and (effort == "off" or bool(m.get("reasoning_content")))
-            m.pop("context_only", None)
+                m["train"] = trainable(m, effort)
         window = _with_known_results(window)
+        for m in window:
+            m.pop("context_only", None)
+            m.pop("failed", None)
         tools = _tools(window)
         kind, tokens = _slice(window, use, rules), count(window, tools, effort)
         if kind == "trivial" and tokens > cfg["trivial_max_tokens"]:
@@ -221,11 +261,18 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
     targets = {name: int(cfg["target_tokens"] * share) for name, share in cfg["slice_shares"].items()}
     taken: dict[str, list] = {name: [] for name in targets}
 
+    room = {e["metadata"]["session"]: cfg.get("max_session_share", 1.0) * cfg["target_tokens"] for e in pool}
+
+    def fits(e: dict[str, Any]) -> bool:
+        """Keep one long session from setting the style of the whole dataset."""
+        room[e["metadata"]["session"]] -= e["metadata"]["tokens"]
+        return room[e["metadata"]["session"]] >= 0
+
     def tokens(examples: list) -> int:
         return sum(e["metadata"]["tokens"] for e in examples)
 
     for e in shuffled:
-        if e["reasoning_effort"] != "off" and e["metadata"]["slice"] in taken:
+        if e["reasoning_effort"] != "off" and e["metadata"]["slice"] in taken and fits(e):
             taken[e["metadata"]["slice"]].append(e)
 
     def fill_off(name: str, budget: float) -> int:
@@ -235,6 +282,8 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
                 continue
             if size + added >= targets[name] or added + e["metadata"]["tokens"] > budget:
                 break
+            if not fits(e):
+                continue
             taken[name].append(e)
             added += e["metadata"]["tokens"]
         return added
@@ -278,8 +327,16 @@ def qwen4_counter(folder: Path) -> Count:
 _worker: dict[str, Any] = {}
 
 
+def _rules(config: Path) -> dict[str, Any]:
+    """The rules plus the people's names to replace, which stay out of this public repository."""
+    rules = load_rules(config)
+    listed = config.resolve().parents[1] / rules["examples"]["private_names_file"]
+    rules["examples"]["private_names"] = [n for n in listed.read_text(encoding="utf-8").splitlines() if n.strip()]
+    return rules
+
+
 def _start_worker(config: Path, tokenizer: Path) -> None:
-    _worker.update(rules=load_rules(config), count=qwen4_counter(tokenizer))
+    _worker.update(rules=_rules(config), count=qwen4_counter(tokenizer))
 
 
 def _build_line(line: str) -> list[dict[str, Any]]:
