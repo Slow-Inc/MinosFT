@@ -86,6 +86,10 @@ ANTIGRAVITY_META_TYPES = {
     "PLANNER_RESPONSE",
 }
 
+# Older Antigravity logs have no `model` field, only this line in the user step
+MODEL_SELECTION_RE = re.compile(r"`Model Selection` from [^\n]*?\bto ([A-Z][^\n]*?\))")
+USER_REQUEST_RE = re.compile(r"<USER_REQUEST>(.*?)</USER_REQUEST>", re.DOTALL)
+
 ERROR_LINE_RE = re.compile(
     r"(?:error|exception|traceback|failed|assert|exit code [1-9]|errno|fatal)",
     re.IGNORECASE,
@@ -101,6 +105,7 @@ def new_manifest_stats() -> dict[str, Any]:
     return {
         "files_scanned": Counter(),
         "records_emitted": Counter(),
+        "language_only_records": Counter(),
         "turns_kept": Counter(),
         "turns_excluded_model": Counter(),
         "claude_deduped_chunks": 0,
@@ -205,6 +210,12 @@ def is_model_allowed(source: str, model: str | None, rules: dict[str, Any]) -> b
         return False
 
     return any(fnmatch.fnmatch(m, str(pat).lower()) for pat in allowlist)
+
+
+def is_language_only_model(source: str, model: str | None, rules: dict[str, Any]) -> bool:
+    patterns = rules.get("language_policy", {}).get("language_only_models", {}).get(source) or []
+    m = (model or "").strip().lower()
+    return any(fnmatch.fnmatch(m, str(pat).lower()) for pat in patterns)
 
 
 def get_model_weight(source: str, model: str | None, rules: dict[str, Any]) -> float:
@@ -463,9 +474,51 @@ def _finalize_conversation(
                 "parallel_tool_calls": parallel_count,
                 "has_thai_prose": has_thai,
                 "thinking_tier": tier,
+                "training_use": "full",
             },
         }
     ]
+
+
+def _build_language_only_record(
+    source: str,
+    model: str,
+    user_prompt: str,
+    prose: str,
+    tools_used_earlier: bool,
+    rules: dict[str, Any],
+    stats: dict[str, Any],
+) -> dict[str, Any] | None:
+    """One prompt/answer pair for language training: never carries tool calls or thinking."""
+    request = USER_REQUEST_RE.search(user_prompt)
+    prompt = (request.group(1) if request else user_prompt).strip()
+    min_chars = int(rules.get("language_policy", {}).get("language_only_min_chars", 0))
+    if not prompt or len(prose.strip()) < max(min_chars, 1):
+        return None
+    if has_cjk_leakage(prose, prompt, rules):
+        stats["dropped_cjk_leakage"] += 1
+        return None
+    clean_prose, hits = redact_text(prose)
+    stats["redaction_hits"] += hits
+    stats["language_only_records"][source] += 1
+    return {
+        "messages": [
+            {"role": "user", "content": prompt},
+            {"role": "assistant", "content": clean_prose, "reasoning_content": ""},
+        ],
+        "metadata": {
+            "source": source,
+            "model": model,
+            "model_weight": get_model_weight(source, model, rules),
+            "has_recovery": False,
+            "parallel_tool_calls": 0,
+            "has_thai_prose": has_thai_text(clean_prose, rules),
+            "thinking_tier": None,
+            "training_use": "language_only",
+            # The answer may refer to tool output from an earlier exchange that is not in this record
+            "tools_used_earlier": tools_used_earlier,
+        },
+    }
 
 
 def _build_tool_call_entry(call_id: str, name: str, args: Any, stats: dict[str, Any]) -> dict[str, Any]:
@@ -718,6 +771,10 @@ def normalize_antigravity_file(fp: Path, rules: dict[str, Any], stats: dict[str,
     """Normalize an Antigravity transcript JSONL file."""
     stats["files_scanned"]["antigravity"] += 1
     messages: list[dict[str, Any]] = []
+    language_records: list[dict[str, Any]] = []
+    selected_model: str | None = None
+    tools_used_since_prompt = False
+    tools_used_in_session = False
     last_user_prompt = ""
     primary_model: str | None = None
     saw_error = False
@@ -738,6 +795,10 @@ def normalize_antigravity_file(fp: Path, rules: dict[str, Any], stats: dict[str,
         rtype = str(rec.get("type") or "")
         if rtype in ("USER_INPUT", "USER_EXPLICIT"):
             raw_u = rec.get("content") or rec.get("text") or ""
+            selections = MODEL_SELECTION_RE.findall(str(raw_u))
+            if selections:
+                selected_model = re.sub(r"[^a-z0-9.]+", "-", selections[-1].lower()).strip("-")
+            tools_used_since_prompt = False
             cleaned, hits = redact_text(str(raw_u))
             stats["redaction_hits"] += hits
             if cleaned.strip():
@@ -745,8 +806,18 @@ def normalize_antigravity_file(fp: Path, rules: dict[str, Any], stats: dict[str,
                 messages.append({"role": "user", "content": cleaned})
 
         elif rtype == "PLANNER_RESPONSE":
-            model = rec.get("model")
+            model = rec.get("model") or selected_model
+            tools_used_since_prompt = tools_used_since_prompt or bool(rec.get("tool_calls"))
+            tools_used_in_session = tools_used_in_session or tools_used_since_prompt
             if not is_model_allowed("antigravity", model, rules):
+                if is_language_only_model("antigravity", model, rules) and not tools_used_since_prompt:
+                    answer = str(rec.get("response") or rec.get("text") or rec.get("content") or "")
+                    record = _build_language_only_record(
+                        "antigravity", str(model), last_user_prompt, answer, tools_used_in_session, rules, stats
+                    )
+                    if record is not None:
+                        language_records.append(record)
+                        continue
                 stats["turns_excluded_model"]["antigravity"] += 1
                 pending_tool_call_ids.clear()
                 continue
@@ -811,7 +882,9 @@ def normalize_antigravity_file(fp: Path, rules: dict[str, Any], stats: dict[str,
                 }
             )
 
-    return _finalize_conversation("antigravity", primary_model, messages, has_recovery, rules, stats)
+    return (
+        _finalize_conversation("antigravity", primary_model, messages, has_recovery, rules, stats) + language_records
+    )
 
 
 def _extract_codex_reasoning(payload: dict[str, Any]) -> str:
@@ -1150,7 +1223,8 @@ def run_pipeline(
         # 1. Antigravity
         ag_cfg = sources_cfg.get("antigravity", {})
         if ag_cfg.get("enabled", True):
-            ag_files = _collect_antigravity_files(Path(ag_cfg["path"]).expanduser())
+            ag_roots = [ag_cfg["path"], *(ag_cfg.get("extra_paths") or [])]
+            ag_files = [fp for root in ag_roots for fp in _collect_antigravity_files(Path(root).expanduser())]
             emitted = 0
             for fp in ag_files:
                 if limit_per_source is not None and emitted >= limit_per_source:
@@ -1207,6 +1281,7 @@ def run_pipeline(
         "limit_per_source": limit_per_source,
         "files_scanned": dict(stats["files_scanned"]),
         "records_emitted": dict(stats["records_emitted"]),
+        "language_only_records": dict(stats["language_only_records"]),
         "turns_kept": dict(stats["turns_kept"]),
         "turns_excluded_model": dict(stats["turns_excluded_model"]),
         "claude_deduped_chunks": stats["claude_deduped_chunks"],

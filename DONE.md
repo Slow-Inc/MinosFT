@@ -6,6 +6,14 @@
 
 ---
 
+## Pre-4 Gemini as language-only data (2026-12-22, #8, `feat/gemini-pre4-language-only`)
+
+**Shipped:** separate `language_only` records from standalone pre-4 Gemini answers, model names read from the `Model Selection` line, the Antigravity CLI store as an extra path, and Argon at the Neon tier. Decision: `docs/adr/0002-pre4-gemini-language-only.md`.
+
+**Validation:** `python -m pytest -q` → 19 passed. On 392 local Antigravity files: 158 language-only records, 0 with tool calls or thinking, and Gemini 4 sessions 15 → 21.
+
+---
+
 ## Claude dedup keeps every content block (2026-12-22, #6, `fix/6-claude-dedup-merge-blocks`)
 
 **Shipped:** `normalize_claude_file` merges unseen blocks per `message.id` instead of replacing them, with a one-block-per-record regression test.

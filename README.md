@@ -21,7 +21,7 @@ LoRA SFT / Distillation (และ optional Stage 2 DPO/ORPO) pipeline สำห
    - เมื่อเจอ `is_error` หรือ command failure โมเดลต้องอ่าน error จริงจาก Tool output แล้วแก้จุดผิดพลาดจนผ่าน แทนการเดาซ้ำหรือเรียกคำสั่งเดิมวน
 4. **Zero CJK Leakage & Natural Thai Prose**
    - ข้อความตอบกลับและ `<think>` ในงานภาษาไทยและภาษาอังกฤษต้องไม่มีตัวอักษรจีน (CJK `\u4e00-\u9fff`) หลุดปนเข้ามา
-   - **นโยบายแหล่งภาษาไทย (Thai Prose Source Policy):** งานเขียนภาษาไทยที่เป็นธรรมชาติต้องมาจาก **Gemini 4 (`antigravity` — `Neon > Helium > Hydrogen`) เท่านั้น** และคัดคำตอบภาษาไทยจาก `claude`, `codex`, `opencode` ออก (เพราะสำนวนภาษาไทยของ Claude/GPT มักติดกลิ่นแปลตรงจากอังกฤษ — จึงเก็บไว้ใช้เฉพาะการเรียก Tool, งานเทคนิคภาษาอังกฤษ และ Error Recovery เท่านั้น)
+   - **นโยบายแหล่งภาษาไทย (Thai Prose Source Policy):** งานเขียนภาษาไทยที่เป็นธรรมชาติต้องมาจาก **Gemini 4 (`antigravity` — `Neon = Argon > Helium > Hydrogen`) เท่านั้น** และคัดคำตอบภาษาไทยจาก `claude`, `codex`, `opencode` ออก (เพราะสำนวนภาษาไทยของ Claude/GPT มักติดกลิ่นแปลตรงจากอังกฤษ — จึงเก็บไว้ใช้เฉพาะการเรียก Tool, งานเทคนิคภาษาอังกฤษ และ Error Recovery เท่านั้น)
 5. **No Regression on Base Reasoning**
    - คงความสามารถ reasoning พื้นฐานของ `Qwen4-35B-A3B` ด้วย **conservative LoRA** + สัดส่วน **~15% Pure Reasoning Anchor** ในชุดเทรน
 
@@ -47,7 +47,7 @@ LoRA SFT / Distillation (และ optional Stage 2 DPO/ORPO) pipeline สำห
 
 | Source | Weight | Allowed Models | Files | Size (MB) | Allowed Turns | Excluded Turns | Tool Calls | Recovery Sessions | จุดเด่นหลัก |
 | :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| `antigravity` | `2.00` | Gemini 4 family (`Neon 1.5 > Helium 1.0 > Hydrogen 0.6`) | 77 | 38.27 | 2,952 | 2,552 | 3,896 | 4 | Gold-standard progressive thinking (เฉลี่ย 635 chars, loop เพียง 0.1%) & parallel tool batching |
+| `antigravity` | `2.00` | Gemini 4 family (`Neon = Argon 1.5 > Helium 1.0 > Hydrogen 0.6`) | 77 | 38.27 | 2,952 | 2,552 | 3,896 | 4 | Gold-standard progressive thinking (เฉลี่ย 635 chars, loop เพียง 0.1%) & parallel tool batching |
 | `claude` | `1.50` | `claude-opus-*`, `claude-sonnet-*` | 646 | 1,748.86 | 96,015 | 360 | 51,158 | 302 | สัญญาณ Error Recovery สูงสุด (302 sessions, 1,380 tool errors); มี bloat (`181` base64, `187` compact, `643` `tool_result > 20k`) |
 | `codex` | `1.00` | `gpt-5.6-*`, `gpt-6*` | 685 | 1,048.09 | 1,548 | 88 | 21,263 | 5 | Trajectory การเรียก CLI/exec หนาแน่น (`2,255` `tool_result > 20k` ต้อง truncate) |
 | `opencode` | `1.00` | `gpt-5.6-sol` (116), `gpt-5.6-luna` (45) | 1 DB | 1,658.62 | 161 | 12,138 | 267 | 3 | กรองเฉพาะ GPT-5.6 teacher ออกมาจาก DB ที่ส่วนใหญ่เป็นโมเดลกลุ่ม denied |
@@ -55,9 +55,9 @@ LoRA SFT / Distillation (และ optional Stage 2 DPO/ORPO) pipeline สำห
 
 ### นโยบายการคัดออก (Explicit Exclusions ใน `configs/filter_rules.yaml`)
 
-- **Global model denylist (ห้ามใช้เป็น teacher เด็ดขาด):** `DeepSeek` (`deepseek*`), `GLM` (`glm*`, `*glm*`), `Qwen3.8` (`qwen3.8*`, `qwen38*`), โมเดลฟรี/ทดลอง (`space-bunny*`, `muse-spark*`, `kimi*`), โมเดล Gemini ต่ำกว่า 4 (`gemini-1*`, `gemini-2*`, `gemini-3*`), `<synthetic>` และ `<unknown>`
+- **Global model denylist (ห้ามใช้เป็น teacher เด็ดขาด):** `DeepSeek` (`deepseek*`), `GLM` (`glm*`, `*glm*`), `Qwen3.8` (`qwen3.8*`, `qwen38*`), โมเดลฟรี/ทดลอง (`space-bunny*`, `muse-spark*`, `kimi*`), โมเดล Gemini ต่ำกว่า 4 (`gemini-1*`, `gemini-2*`, `gemini-3*`), `<synthetic>` และ `<unknown>` — ยกเว้น Gemini ต่ำกว่า 4 ที่ใช้ได้**เฉพาะการเทรนภาษา** (ดู [ADR 0002](docs/adr/0002-pre4-gemini-language-only.md))
 - **`gemini_cli` ถูกปิดใช้งาน (`enabled: false`):** ไฟล์ทั้งหมด `5,102` ไฟล์ในแหล่งดังกล่าวเป็น metadata ของ `a2a-serv` โดยมี `0` chat sessions
-- **นโยบายภาษาไทย (Thai Prose Source Policy ใน `configs/filter_rules.yaml`):** อนุญาต assistant prose ภาษาไทยเฉพาะจาก `antigravity` (Gemini 4: `Neon > Helium > Hydrogen`) เท่านั้น และตัดคำตอบภาษาไทยของ `claude`, `codex`, `opencode` ออกในขั้น normalize/filter โดยเก็บทั้ง 3 แหล่งไว้สำหรับ tool execution, English technical turns และ error recovery เท่านั้น
+- **นโยบายภาษาไทย (Thai Prose Source Policy ใน `configs/filter_rules.yaml`):** อนุญาต assistant prose ภาษาไทยเฉพาะจาก `antigravity` (Gemini 4: `Neon = Argon > Helium > Hydrogen`) เท่านั้น และตัดคำตอบภาษาไทยของ `claude`, `codex`, `opencode` ออกในขั้น normalize/filter โดยเก็บทั้ง 3 แหล่งไว้สำหรับ tool execution, English technical turns และ error recovery เท่านั้น
 - **Domain Rebalance (ฝั่ง `claude`):** ลดน้ำหนักโปรเจกต์สาย C++/CUDA research (`mip-research`, `Dynamic-KVCache` ที่กินพื้นที่ 81.0% ของ bytes ดิบ) เหลือ `0.45` และเพิ่มน้ำหนักให้ `OrionFX`, `Lynos`, `Agentic-Management` และ `xeno-skills`
 
 ---
@@ -76,7 +76,7 @@ LoRA SFT / Distillation (และ optional Stage 2 DPO/ORPO) pipeline สำห
 3. **Segment, Truncate, Filter & 5-Part Rebalance (`scripts/03_filter_rebalance.py`)**
    - หั่น long session ตาม compact/task boundary และ truncate `tool_result` ที่เกิน `20,000` chars โดยเก็บหัว (`8k`), ท้าย (`8k`) และบรรทัด error สำคัญ
    - ประกอบชุดเทรนแบบ **5-Part Balanced Data Mix**:
-     1. **Tool-first & Parallel Batching trajectories** (น้ำหนักหลักจาก `antigravity` Gemini 4 `Neon > Helium > Hydrogen` + `claude` / `codex` / `opencode`)
+     1. **Tool-first & Parallel Batching trajectories** (น้ำหนักหลักจาก `antigravity` Gemini 4 `Neon = Argon > Helium > Hydrogen` + `claude` / `codex` / `opencode`)
      2. **Error Recovery trajectories** (ตัวอย่าง `is_error -> observe -> fix -> pass` โดย upweight จาก 314+ sessions)
      3. **Complex Progressive Planning trajectories** (การวางแผนยาวแบบมีโครงสร้าง ไม่มี self-check loop)
      4. **Trivial-prompt Calibration** (คำถามง่าย/ทักทายเช่น `"สวัสดี"` ที่ `<think>` ว่างหรือ `< 50` chars)
@@ -131,7 +131,7 @@ MinosFT/
 ## 6. สถานะและ Roadmap
 
 - [x] กำหนด 5 Core Goals (`Qwen4-35B-A3B`, Tool-first + parallel batching, Adaptive Reasoning 3 ระดับ, Recovery, Zero CJK leakage, No Regression)
-- [x] สร้าง `configs/filter_rules.yaml` (ล็อก denylist, 4 แหล่ง teacher, Gemini 4 tier priority `Neon > Helium > Hydrogen`, progressive loop rules และ safety guardrails)
+- [x] สร้าง `configs/filter_rules.yaml` (ล็อก denylist, 4 แหล่ง teacher, Gemini 4 tier priority `Neon = Argon > Helium > Hydrogen`, progressive loop rules และ safety guardrails)
 - [x] พัฒนา `scripts/01_audit_logs.py` และ `tests/test_audit_logs.py` (`8/8` tests passing)
 - [x] รัน read-only multi-source audit และสร้างรายงาน [docs/audit_report.md](docs/audit_report.md) (`1,409` ไฟล์, `4,493.84 MB`, `100,676` allowed turns, `0` privacy leaks)
 - [ ] สร้าง `scripts/02_redact_normalize.py` (secret/path redaction, CJK-leakage filter, `Qwen4-35B-A3B` chat template) และสุ่มตรวจตัวอย่างจริง
