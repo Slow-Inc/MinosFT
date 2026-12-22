@@ -95,6 +95,7 @@ Configuration files consumed by agent skills in this repo:
 
 - **Issue tracker:** `docs/agents/issue-tracker.md` — GitHub Issues on `Slow-Inc/MinosFT` via `gh` (full path on this machine: `"C:\Program Files\GitHub CLI\gh.exe"`), bilingual EN + TH full-mirror rule for issue/PRD/PR bodies, PRs as a request surface: no.
 - **Triage labels:** `docs/agents/triage-labels.md` — 5 canonical pocock roles (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`) plus T4 groups (Type, Severity, Lifecycle, Component: `data-pipeline`, `training`, `eval`, `infra`). `security` must be `critical` or `Major`.
+- **Colab:** `docs/agents/colab.md` — read it before any Colab call. Rules carried over from `dynamic-kvcache` and `mip-research`; originals in `docs/agents/colab-source-rules.md`.
 - **Domain docs:** `docs/agents/domain.md` — single-context layout pointing to `CONTEXT.md`, `UBIQUITOUS_LANGUAGE.md`, and `docs/adr/`, with proceed-silently and ADR-conflict rules.
 - **Workflow:** `docs/agents/workflow.md` — `grill-me` → `grill-with-docs` → survey change sites → `to-prd` → `to-issues` → `tdd`, plus auto-triggered skills.
 
