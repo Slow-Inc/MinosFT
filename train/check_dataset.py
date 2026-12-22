@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import statistics
 import sys
@@ -23,11 +24,15 @@ def main() -> None:
         for n, line in enumerate(path.open(encoding="utf-8")):
             e = json.loads(line)
             row = encode(e, tok)
+            if n == 0:
+                print(path.name, "ids", hashlib.sha256(json.dumps(row["input_ids"]).encode()).hexdigest())
             learned = [x for x in row["labels"] if x != IGNORE]
             text = tok.decode(learned)
+            opened, closed = (learned.count(tok.convert_tokens_to_ids(t)) for t in ("<think>", "</think>"))
             turns = text.split("<|im_end|>")[:-1]
             want = [m for m in e["messages"] if m.get("train")]
             assert len(row["input_ids"]) <= limit and learned, (path.name, n, len(row["input_ids"]))
+            assert opened == closed == len(want), (path.name, n, "extra thinking tags", opened, closed, len(want))
             assert len(turns) == len(want) and "<|im_start|>" not in text, (path.name, n)
             for got, m in zip(turns, want):
                 thinking = (m.get("reasoning_content") or "").strip()

@@ -2,12 +2,13 @@
 
     python -u run_lora.py --data /content/train.jsonl --val /content/val.jsonl --out /content/train_out --epochs 2
 
-The first steps are the longest examples, so a run that cannot fit fails at once. The adapter is saved every
+The first steps are the longest examples: run once with --max-steps 2 and its own --out, and a run that cannot fit fails there. The adapter is saved every
 `--save-every` steps, and `--resume` continues from the newest saved state. report.json holds every measurement.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
 import sys
@@ -17,6 +18,7 @@ from pathlib import Path
 from unsloth import FastLanguageModel  # must be imported before transformers
 import torch
 from transformers import Trainer, TrainerCallback, TrainingArguments
+from transformers.trainer_utils import get_last_checkpoint
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from chat_mask import IGNORE, encode  # noqa: E402
@@ -34,6 +36,7 @@ ap.add_argument("--accumulate", type=int, default=4)
 ap.add_argument("--save-every", type=int, default=25)
 ap.add_argument("--max-steps", type=int, default=-1, help="for a speed and memory probe")
 ap.add_argument("--deadline-min", type=float, default=1e9, help="stop and export before this many minutes")
+ap.add_argument("--expect-ids", help="sha256 printed by check_dataset for the first training example")
 ap.add_argument("--resume", action="store_true")
 args = ap.parse_args()
 args.out.mkdir(parents=True, exist_ok=True)
@@ -66,6 +69,13 @@ def rows(path: Path) -> list[dict]:
     out = [encode(json.loads(line), text_tok) for line in path.open(encoding="utf-8")]
     assert all(len(r["input_ids"]) <= args.max_tokens and any(x != IGNORE for x in r["labels"]) for r in out)
     return out
+
+
+# The tokenizer here is built from the GGUF. It must split text exactly as the one the dataset was checked with.
+if args.expect_ids:
+    first = encode(json.loads(args.data.open(encoding="utf-8").readline()), text_tok)["input_ids"]
+    got = hashlib.sha256(json.dumps(first).encode()).hexdigest()
+    assert got == args.expect_ids, f"token ids differ from the local check: {got}"
 
 
 def weighted(data: list[dict]) -> list[dict]:
@@ -109,13 +119,15 @@ trainer = InOrder(
         save_steps=args.save_every, save_total_limit=2, report_to="none", optim="adamw_8bit", seed=3407, bf16=True, remove_unused_columns=False,
     ),
 )
-if args.max_steps < 0:
+resume = get_last_checkpoint(str(args.out / "state")) if args.resume and (args.out / "state").is_dir() else None
+if args.max_steps < 0 and not resume:
     save(eval_before=trainer.evaluate()["eval_loss"])
-trainer.train(resume_from_checkpoint=args.resume or None)
+trainer.train(resume_from_checkpoint=resume)
 seconds = trainer.state.log_history[-1].get("train_runtime")
 save(train_seconds=seconds, peak_gb=round(torch.cuda.max_memory_allocated() / 2**30, 2))
 if args.max_steps < 0:
-    save(eval_after=trainer.evaluate()["eval_loss"])
     model.save_pretrained(str(args.out / "adapter"))
     model.save_pretrained_gguf(str(args.out / "adapter_gguf"), tok, save_method="lora", quantization_method="f16")
+    save(exported=True)
+    save(eval_after=trainer.evaluate()["eval_loss"])
 save(done=True)
