@@ -53,6 +53,8 @@ JSON_TYPES = {bool: "boolean", int: "integer", float: "number", str: "string", l
 Count = Callable[..., int]
 Catalog = dict[str, dict[str, dict[str, Any]]]  # source -> tool -> parameter schemas
 TEMPLATE_TAG_RE = re.compile(r"<(/?)(think|tool_call|tool_response)>")  # single special tokens in the Qwen4 tokenizer
+LINE_NUMBER_RE = re.compile(r"^[ \t]*\d+(?::[ ]?|\t|→)", re.MULTILINE)  # what a read tool puts before each line
+CUT = "\n...[TRUNCATED]...\n"
 OLD_TEXT_KEYS = ("old_string", "old_str", "Target", "TargetContent")
 
 
@@ -96,15 +98,13 @@ def _with_arguments(m: dict[str, Any]) -> dict[str, Any]:
     return m
 
 
-def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], rename: Callable[[str], str]) -> dict[str, Any] | None:
-    """One message in the form the Qwen4 template takes; None when it cannot be used."""
+def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable[[str], str], quoted: list[str]) -> dict[str, Any] | None:
+    """One message in the form the Qwen4 template takes; None when it cannot be used. `quoted`: text that edits replace."""
     text = json.dumps(m, ensure_ascii=False)
     if CONTROL_RE.search(text):
         return None  # it would be tokenized as a real turn boundary
     text, tags = TEMPLATE_TAG_RE.subn(r"<\1\2 >", text)
-    for pattern, mask in PERSONAL_RES:
-        text = pattern.sub(mask, text)
-    m = json.loads(rename(text))
+    m = json.loads(hide(text))
     if tags and m["role"] == "assistant":
         m["failed"] = True  # its text is no longer what the teacher wrote
     if m["role"] == "user":
@@ -117,8 +117,27 @@ def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], rename: Callab
         limit = rules["examples"]["max_tool_result_chars"]
         cut = {"truncation": {**rules["truncation"], "max_tool_result_chars": limit,
                               "head_chars": limit // 2, "tail_chars": limit // 4}}
-        m["content"] = norm.truncate_tool_result(m["content"], cut)[0]
+        m["content"] = _cut_around(m["content"], quoted, limit) or norm.truncate_tool_result(m["content"], cut)[0]
     return _with_arguments(m)
+
+
+def _cut_around(text: str, quoted: list[str], limit: int) -> str | None:
+    """A long result cut down to its ends and the lines that a later edit quotes; None when it is short or nothing is quoted."""
+    if len(text) <= limit:
+        return None
+    plain, lines, spans, room = _plain(text), text.split("\n"), [], limit
+    for old in quoted:
+        at = plain.find(old)
+        if at >= 0:
+            first = plain.count("\n", 0, at)
+            span = (max(0, first - 3), first + old.count("\n") + 4)
+            size = len("\n".join(lines[slice(*span)]))
+            if span not in spans and size <= room:
+                spans.append(span)
+                room -= size
+    if not spans:
+        return None
+    return CUT.join([text[:limit // 4], *("\n".join(lines[slice(*span)]) for span in sorted(spans)), text[-limit // 8:]])
 
 
 def _request(text: str) -> str:
@@ -162,19 +181,58 @@ def _one_turn_each(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _old_texts(value: Any) -> list[str]:
     """Every text that an edit call says is in the file now, also inside lists of edits."""
     if isinstance(value, dict):
-        return [v for k, v in value.items() if k in OLD_TEXT_KEYS and isinstance(v, str)] + [t for v in value.values() for t in _old_texts(v)]
+        own = [v.replace("\r\n", "\n").strip() for k, v in value.items() if k in OLD_TEXT_KEYS and isinstance(v, str)]
+        return [t for t in own if t] + [t for v in value.values() for t in _old_texts(v)]
     return [t for v in value for t in _old_texts(v)] if isinstance(value, list) else []
+
+
+def _edited(m: dict[str, Any]) -> list[str]:
+    return [t for c in _with_arguments(m).get("tool_calls") or [] for t in _old_texts(c["function"]["arguments"])]
+
+
+def _strings(value: Any) -> list[str]:
+    if isinstance(value, (dict, list)):
+        return [t for v in (value.values() if isinstance(value, dict) else value) for t in _strings(v)]
+    return [str(value)]
+
+
+def _plain(text: str) -> str:
+    return LINE_NUMBER_RE.sub("", text)
+
+
+def _shown(m: dict[str, Any]) -> str:
+    """All text that a message shows. A result counts with and without the line numbers of a read tool."""
+    if m["role"] == "tool":
+        text = _tool_text(m["content"])
+        return f"{text}\n{_plain(text)}\n"
+    args = [t for c in _with_arguments(m).get("tool_calls") or [] for t in _strings(c["function"]["arguments"])]
+    return "\n".join([m["content"], *args, ""]).replace("\r\n", "\n")
 
 
 def _mark_blind_edits(window: list[dict[str, Any]]) -> None:
     """An edit must quote text that the example has shown, or it teaches the model to make up file contents."""
     shown = ""
     for m in window:
-        calls = [c["function"]["arguments"] for c in m.get("tool_calls") or []]
-        if any(old.replace("\r\n", "\n").strip() not in shown for old in _old_texts(calls)):
+        if any(old not in shown for old in _edited(m)):
             m["failed"] = True
-        # json.dumps would escape line breaks, so the values are joined as they are
-        shown += "\n" + m["content"] + "\n" + "\n".join(str(v) for a in calls for v in a.values())
+        shown += _shown(m)
+
+
+def _call_that_showed(old: str, messages: list[dict[str, Any]], shown: list[str]) -> tuple[int, list[dict[str, Any]]] | None:
+    """The latest call whose arguments or result hold the text, with its result, and where it stands."""
+    for k in range(len(shown) - 1, -1, -1):
+        if old not in shown[k] or messages[k]["role"] == "user":
+            continue
+        for c in messages[k].get("tool_calls") or [{"id": messages[k].get("tool_call_id")}]:
+            at = next((j for j in range(k, -1, -1) if any(x["id"] == c["id"] for x in messages[j].get("tool_calls") or [])), None)
+            answer = next((m for m in messages[k:len(shown)] if m.get("tool_call_id") == c["id"]), None)
+            if at is None or answer is None:
+                continue
+            [asked] = [x for x in messages[at]["tool_calls"] if x["id"] == c["id"]]
+            pair = [messages[at] | {"tool_calls": [asked], "reasoning_content": ""}, answer]
+            if any(old in _shown(m) for m in pair):
+                return at, pair
+    return None
 
 
 def _tools(messages: list[dict[str, Any]], known: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
@@ -230,6 +288,20 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
     session = hashlib.sha256(source_msgs[0]["content"].encode()).hexdigest()[:16]
     use = meta.get("training_use", "full")
     rename = _pseudonyms(session, rules)
+
+    def hide(text: str) -> str:
+        for pattern, mask in PERSONAL_RES:
+            text = pattern.sub(mask, text)
+        return rename(text)
+
+    quoted = [json.loads(hide(json.dumps(t, ensure_ascii=False))) for t in dict.fromkeys(t for m in source_msgs for t in _edited(m))]
+    shown = [_shown(m) for m in source_msgs] if quoted else []
+
+    def clean(m: dict[str, Any]) -> dict[str, Any] | None:
+        return _clean(m, meta["source"], rules, hide, quoted)
+
+    full = [k for k, m in enumerate(source_msgs) if m["role"] == "user" and not NOTICE_RE.match(m["content"])
+            and (k == 0 or len(_request(m["content"])) >= cfg["min_anchor_chars"])]
     examples, i, anchor = [], 0, None
 
     def trainable(m: dict[str, Any], effort: str) -> bool:
@@ -247,22 +319,45 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             anchor = i
         else:
             lead = _lead(source_msgs, anchor, i)
-        lead = None if lead is None else [_clean(m, meta["source"], rules, rename) for m in lead]
+        lead = None if lead is None else [clean(m) for m in lead]
         if lead is None or None in lead or (lead and count(lead) > cfg["max_tokens"] // 2):
             i += 1
             continue
         for m in lead:
             m["context_only"] = True
-        window, size, end = list(lead), count(lead) if lead else 0, i
+        window, size, end, seen, back = [], count(lead) if lead else 0, i, "", {}
         while end < len(source_msgs):
-            m = _clean(source_msgs[end], meta["source"], rules, rename)
+            m = clean(source_msgs[end])
             if m is None:
                 break
             size += count([m])
             if size > cfg["max_tokens"]:
                 break
+            for old in _edited(source_msgs[end]):
+                if old in seen or any(old in _shown(x) for _, pair in back.values() for x in pair):
+                    continue
+                at, pair = _call_that_showed(old, source_msgs[:i], shown[:i]) or (0, [])
+                usable = [c for c in map(clean, pair) if c]
+                if len(usable) == 2 and size + count(usable) <= cfg["max_tokens"] and any(k <= at for k in full):
+                    back[pair[0]["tool_calls"][0]["id"]] = at, pair
+                    size += count(usable)
+            if quoted:
+                seen += shown[end]
             window.append(m)
             end += 1
+        if back:  # what was said before, in its order: the request of that time, the calls, and what the lead holds
+            opener = max(k for k in full if k <= min(at for at, _ in back.values()))
+            before = {opener: [source_msgs[opener]]}
+            for at, pair in sorted(back.values(), key=lambda x: x[0]):
+                before.setdefault(at, []).extend(pair)
+            if lead:
+                before.setdefault(anchor, [source_msgs[anchor]])
+            if source_msgs[i - 1]["role"] == "assistant" and not source_msgs[i - 1].get("tool_calls"):
+                before.setdefault(i - 1, [source_msgs[i - 1]])
+            lead = [c for k in sorted(before) for c in map(clean, before[k]) if c]
+            for m in lead:
+                m["context_only"] = True
+        window = lead + window
         start, led = i, len(lead)
         _mark_blind_edits(window)
 

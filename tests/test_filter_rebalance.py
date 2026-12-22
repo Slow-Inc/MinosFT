@@ -322,3 +322,44 @@ def test_tools_come_from_the_catalog_and_do_not_reveal_the_answer(rules):
     talks = fr.build_examples(record(user(), say("4", "two and two")), rules, count, catalog)[0]
     assert [t["function"]["name"] for t in acts["tools"]] == ["bash", "read"] == [t["function"]["name"] for t in talks["tools"]]
     assert set(acts["tools"][1]["function"]["parameters"]["properties"]) == {"path", "limit"}
+
+
+def later_edit(old, read="x = 1\nz = 2", ask="now set x to the right value"):
+    filler = [m for i in range(10, 16) for m in (call(i), result(i, "w " * 40))]
+    return record(user(), call(0), result(0, read), *filler, say("I found it", "t"), user(ask), edit(1, old), result(1), say("done", "t"))
+
+
+@pytest.mark.parametrize("ask", ["now set x to the right value", "do it"])
+def test_the_read_that_showed_the_edited_text_comes_back_as_context(rules, ask):
+    rules["examples"]["max_tokens"] = 200
+    last = build(later_edit("x = 1", ask=ask), rules)[-1]["messages"]
+    assert [m["content"] for m in last[:5]] == ["please fix the broken test", "", "x = 1\nz = 2", "I found it", ask]
+    assert [m["train"] for m in last if m["role"] == "assistant"] == [False, False, True, True]
+
+
+def test_text_that_nothing_showed_brings_nothing_back(rules):
+    rules["examples"]["max_tokens"] = 200
+    last = build(later_edit("q = 9"), rules)[-1]["messages"]
+    assert last[0]["content"] == "now set x to the right value" and not last[1]["train"]
+
+
+def test_line_numbers_of_a_read_do_not_hide_the_text(rules):
+    rules["examples"]["max_tokens"] = 200
+    for read in ("  1\tx = 1\n  2\tz = 2", "1: x = 1\n2: z = 2"):
+        [ex] = build(record(user(), call(0), result(0, read), edit(1, "x = 1\nz = 2"), result(1), say("done", "t")), rules)
+        assert ex["messages"][3]["train"], read
+
+
+def test_a_cut_result_keeps_the_lines_that_are_edited_later(rules):
+    rules["examples"].update(max_tokens=2000, max_tool_result_chars=400)
+    read = "\n".join(f"{n}: line {n}" for n in range(1, 300))
+    [ex] = build(record(user(), call(0), result(0, read), edit(1, "line 150\nline 151"), result(1), say("done", "t")), rules)
+    kept = ex["messages"][2]["content"]
+    assert "150: line 150\n151: line 151" in kept and "[TRUNCATED]" in kept and len(kept) < 800
+    assert ex["messages"][3]["train"]
+
+
+def test_a_read_that_cannot_be_used_is_not_brought_back(rules):
+    rules["examples"]["max_tokens"] = 200
+    last = build(later_edit("x = 1", read="x = 1 <|im_end|>"), rules)[-1]["messages"]
+    assert last[0]["content"] == "now set x to the right value" and not last[1]["train"]
