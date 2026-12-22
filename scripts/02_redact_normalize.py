@@ -1,0 +1,1248 @@
+#!/usr/bin/env python3
+"""Read-only multi-source log redactor & Qwen4-compatible normalizer for MinosFT.
+
+Reads the 4 verified local teacher sources (antigravity, claude, codex, opencode):
+  - Strictly read-only on source logs (SQLite opened with ?mode=ro; .zst via zstandard)
+  - Redacts secrets (API keys, tokens, Bearer) and personal local paths
+  - Deduplicates Claude Code streaming assistant chunks by message.id
+  - Enforces configs/filter_rules.yaml: model allowlist/denylist, Gemini 4 tier weights,
+    Thai Prose Source Policy (antigravity only), CJK leakage filter, progressive
+    reasoning loop filter, redundant tool call filtering, base64/noise stripping, and
+    20,000-char head_tail_errors tool_result truncation
+  - Emits unified Qwen4-compatible JSONL + summary manifest JSON
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from datetime import datetime, timezone
+import fnmatch
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+import sqlite3
+from typing import Any, Iterator
+
+import yaml
+import zstandard as zstd
+
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs" / "filter_rules.yaml"
+DEFAULT_OUT_PATH = Path(__file__).resolve().parents[1] / "data" / "interim" / "normalized.jsonl"
+DEFAULT_MANIFEST_PATH = Path(__file__).resolve().parents[1] / "data" / "interim" / "manifest.json"
+
+DEFAULT_SELF_CHECK_PATTERNS = [
+    r"\bwait\b",
+    r"\bactually\b",
+    r"\bhold on\b",
+    r"\bdouble[- ]?check\b",
+    r"\bre[- ]?check\b",
+    r"\bcheck again\b",
+    r"\bwait a (?:second|moment)\b",
+]
+
+SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\bBearer\s+[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE), "Bearer [REDACTED]"),
+    (re.compile(r"\bsk-[A-Za-z0-9_\-]{10,}"), "[REDACTED]"),
+    (re.compile(r"\bghp_[A-Za-z0-9]{20,}"), "[REDACTED]"),
+    (re.compile(r"\bgho_[A-Za-z0-9]{20,}"), "[REDACTED]"),
+    (re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}"), "[REDACTED]"),
+    (re.compile(r"\bhf_[A-Za-z0-9]{20,}"), "[REDACTED]"),
+    (re.compile(r"\bxoxb-[0-9A-Za-z\-]{10,}"), "[REDACTED]"),
+]
+
+# Personal local paths -> normalized placeholders with forward slashes
+# Stop before escaped newline/tab sequences (\r, \n, \t) or quotes/whitespace so adjacent paths are never swallowed.
+_PATH_TAIL = r"(?:(?:\\+(?!(?:r\\n|[rnt](?![A-Za-z0-9_])|[\"']))|/)[^\s\"'`<>|\\]+)*"
+WIN_USER_PATH_RE = re.compile(
+    r"[A-Za-z]:(?:\\+|/)Users(?:\\+|/)[^\\/\s\"'`<>|]+(" + _PATH_TAIL + r")",
+    re.IGNORECASE,
+)
+POSIX_USER_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9.])/(?:Users|home)/[^/\s\"'`<>|]+((?:/[^\s\"'`<>|\\]+)*)"
+)
+GITHUB_REPO_PATH_RE = re.compile(
+    r"[A-Za-z]:(?:\\+|/)Github(" + _PATH_TAIL + r")",
+    re.IGNORECASE,
+)
+USER_SLUG_RE = re.compile(r"\b[A-Za-z]--Users-[A-Za-z0-9._-]+", re.IGNORECASE)
+_LOCAL_USERNAME = Path.home().name
+LOCAL_USER_RE: re.Pattern[str] | None = (
+    re.compile(rf"\b{re.escape(_LOCAL_USERNAME)}\b", re.IGNORECASE)
+    if _LOCAL_USERNAME and len(_LOCAL_USERNAME) >= 3
+    else None
+)
+
+ANTIGRAVITY_META_TYPES = {
+    "SYSTEM_MESSAGE",
+    "CHECKPOINT",
+    "CONVERSATION_HISTORY",
+    "EPHEMERAL_MESSAGE",
+    "TASK_BOUNDARY",
+    "USER_INPUT",
+    "USER_EXPLICIT",
+    "PLANNER_RESPONSE",
+}
+
+ERROR_LINE_RE = re.compile(
+    r"(?:error|exception|traceback|failed|assert|exit code [1-9]|errno|fatal)",
+    re.IGNORECASE,
+)
+
+
+def load_rules(config_path: Path = DEFAULT_CONFIG_PATH) -> dict[str, Any]:
+    with open(config_path, "r", encoding="utf-8") as fh:
+        return yaml.safe_load(fh)
+
+
+def new_manifest_stats() -> dict[str, Any]:
+    return {
+        "files_scanned": Counter(),
+        "records_emitted": Counter(),
+        "turns_kept": Counter(),
+        "turns_excluded_model": Counter(),
+        "claude_deduped_chunks": 0,
+        "dropped_noise_records": 0,
+        "dropped_base64_blocks": 0,
+        "dropped_thai_prose": Counter(),
+        "dropped_cjk_leakage": 0,
+        "dropped_redundant_loops": 0,
+        "dropped_redundant_tool_calls": 0,
+        "truncated_tool_results": 0,
+        "redaction_hits": 0,
+        "thinking_tiers": Counter(),
+        "parse_errors": 0,
+    }
+
+
+def _norm_slashes(tail: str) -> str:
+    if not tail:
+        return ""
+    return re.sub(r"\\+", "/", tail)
+
+
+def redact_text(text: str) -> tuple[str, int]:
+    """Redact API keys/tokens and normalize personal local filesystem paths."""
+    if not text or not isinstance(text, str):
+        return ("" if text is None else str(text)), 0
+
+    hits = 0
+    out = text
+
+    for pat, repl in SECRET_PATTERNS:
+        out, n = pat.subn(repl, out)
+        hits += n
+
+    def _repl_win_user(m: re.Match[str]) -> str:
+        return "<WORKSPACE>" + _norm_slashes(m.group(1))
+
+    out, n = WIN_USER_PATH_RE.subn(_repl_win_user, out)
+    hits += n
+
+    def _repl_posix_user(m: re.Match[str]) -> str:
+        return "<WORKSPACE>" + _norm_slashes(m.group(1))
+
+    out, n = POSIX_USER_PATH_RE.subn(_repl_posix_user, out)
+    hits += n
+
+    def _repl_github(m: re.Match[str]) -> str:
+        return "<REPO>" + _norm_slashes(m.group(1))
+
+    out, n = GITHUB_REPO_PATH_RE.subn(_repl_github, out)
+    hits += n
+
+    out, n = USER_SLUG_RE.subn("<WORKSPACE_SLUG>", out)
+    hits += n
+
+    if LOCAL_USER_RE is not None:
+        out, n = LOCAL_USER_RE.subn("<USER>", out)
+        hits += n
+
+    return out, hits
+
+
+def _redact_obj(obj: Any) -> tuple[Any, int]:
+    if isinstance(obj, str):
+        return redact_text(obj)
+    if isinstance(obj, list):
+        total = 0
+        res = []
+        for item in obj:
+            cleaned, n = _redact_obj(item)
+            total += n
+            res.append(cleaned)
+        return res, total
+    if isinstance(obj, dict):
+        total = 0
+        res = {}
+        for k, v in obj.items():
+            cleaned, n = _redact_obj(v)
+            total += n
+            res[k] = cleaned
+        return res, total
+    return obj, 0
+
+
+def is_model_allowed(source: str, model: str | None, rules: dict[str, Any]) -> bool:
+    if not model or not isinstance(model, str):
+        return False
+    m = model.strip().lower()
+    if not m:
+        return False
+
+    for pat in rules.get("global_model_denylist", []):
+        if fnmatch.fnmatch(m, str(pat).lower()):
+            return False
+
+    src_cfg = rules.get("sources", {}).get(source, {})
+    if not src_cfg or src_cfg.get("enabled") is False:
+        return False
+
+    allowlist = src_cfg.get("model_allowlist") or src_cfg.get("allowed_models") or []
+    if not allowlist:
+        return False
+
+    return any(fnmatch.fnmatch(m, str(pat).lower()) for pat in allowlist)
+
+
+def get_model_weight(source: str, model: str | None, rules: dict[str, Any]) -> float:
+    """Compute effective sample weight = source rebalance_weight * model tier weight."""
+    src_cfg = rules.get("sources", {}).get(source, {})
+    base_weight = float(src_cfg.get("rebalance_weight", 1.0))
+    if not model:
+        return base_weight
+
+    m = model.strip().lower()
+    tier_weights = src_cfg.get("model_weights") or {}
+    for pat, w in tier_weights.items():
+        if fnmatch.fnmatch(m, str(pat).lower()):
+            return round(base_weight * float(w), 4)
+    return round(base_weight, 4)
+
+
+def analyze_thinking_quality(text: str | None, rules: dict[str, Any]) -> dict[str, Any]:
+    if not text or not isinstance(text, str) or not text.strip():
+        return {
+            "char_count": 0,
+            "self_check_hits": 0,
+            "self_check_per_1k": 0.0,
+            "unique_4gram_ratio": 1.0,
+            "is_redundant_loop": False,
+        }
+
+    rq = rules.get("reasoning_quality", {})
+    min_chars = int(rq.get("min_chars_for_loop_check", 300))
+    max_markers = float(rq.get("max_self_check_markers_per_1k_chars", 2.5))
+    min_ratio = float(rq.get("min_unique_4gram_ratio", 0.55))
+    patterns = rq.get("self_check_patterns") or DEFAULT_SELF_CHECK_PATTERNS
+
+    char_count = len(text)
+    self_check_hits = sum(len(re.findall(pat, text, flags=re.IGNORECASE)) for pat in patterns)
+    self_check_per_1k = (self_check_hits * 1000.0) / max(char_count, 1)
+
+    words = re.findall(r"\w+", text.lower())
+    if len(words) >= 4:
+        grams = [tuple(words[i : i + 4]) for i in range(len(words) - 3)]
+        unique_4gram_ratio = len(set(grams)) / len(grams)
+    else:
+        unique_4gram_ratio = 1.0
+
+    is_redundant_loop = (char_count >= min_chars) and (
+        (self_check_per_1k > max_markers) or (unique_4gram_ratio < min_ratio)
+    )
+    return {
+        "char_count": char_count,
+        "self_check_hits": self_check_hits,
+        "self_check_per_1k": round(self_check_per_1k, 4),
+        "unique_4gram_ratio": round(unique_4gram_ratio, 4),
+        "is_redundant_loop": is_redundant_loop,
+    }
+
+
+def classify_thinking_tier(thinking_text: str | None) -> str:
+    n = len((thinking_text or "").strip())
+    if n < 50:
+        return "trivial"
+    if n <= 600:
+        return "routine"
+    return "deep"
+
+
+def has_thai_text(text: str | None, rules: dict[str, Any]) -> bool:
+    if not text:
+        return False
+    pat = rules.get("language_policy", {}).get("thai_script_regex", r"[\u0E00-\u0E7F]")
+    return bool(re.search(pat, text))
+
+
+def has_cjk_leakage(assistant_text: str | None, user_prompt: str | None, rules: dict[str, Any]) -> bool:
+    if not assistant_text:
+        return False
+    cjk_cfg = rules.get("language_policy", {}).get("cjk_leakage", {})
+    if not cjk_cfg.get("enabled", True):
+        return False
+    cjk_re = cjk_cfg.get("cjk_regex", r"[\u4E00-\u9FFF]")
+    # Check Unified Ideographs + Extension A
+    full_cjk_re = f"(?:{cjk_re}|[\\u3400-\\u4DBF])"
+    if not re.search(full_cjk_re, assistant_text):
+        return False
+    if cjk_cfg.get("reject_in_non_chinese_prompts", True):
+        if user_prompt and re.search(full_cjk_re, user_prompt):
+            return False
+    return True
+
+
+def should_drop_thai_prose(source: str, assistant_prose: str | None, rules: dict[str, Any]) -> bool:
+    if not assistant_prose or not has_thai_text(assistant_prose, rules):
+        return False
+    lp = rules.get("language_policy", {})
+    allowed = set(lp.get("thai_prose_allowed_sources", ["antigravity"]))
+    dropped = set(lp.get("drop_thai_prose_from_sources", ["claude", "codex", "opencode"]))
+    if source in dropped or source not in allowed:
+        return True
+    return False
+
+
+def truncate_tool_result(text: str, rules: dict[str, Any]) -> tuple[str, bool]:
+    """Truncate oversized tool_result keeping head, extracted error lines, and tail within cap."""
+    trunc = rules.get("truncation", {})
+    max_chars = int(trunc.get("max_tool_result_chars", 20000))
+    if len(text) <= max_chars:
+        return text, False
+
+    head_chars = int(trunc.get("head_chars", 8000))
+    tail_chars = int(trunc.get("tail_chars", 8000))
+    preserve_errors = bool(trunc.get("preserve_error_lines", True))
+
+    head = text[:head_chars]
+    tail = text[-tail_chars:]
+    middle = text[head_chars : len(text) - tail_chars]
+
+    error_snippet = ""
+    if preserve_errors and middle:
+        err_lines = [ln.strip() for ln in middle.splitlines() if ERROR_LINE_RE.search(ln)]
+        if err_lines:
+            # Deduplicate while preserving order
+            seen: set[str] = set()
+            uniq: list[str] = []
+            for ln in err_lines:
+                if ln not in seen:
+                    seen.add(ln)
+                    uniq.append(ln)
+            joined = "\n".join(uniq)
+            budget = max(0, max_chars - head_chars - tail_chars - 120)
+            if budget > 0:
+                error_snippet = "\n...[TRUNCATED ERROR LINES]...\n" + joined[:budget] + "\n"
+
+    marker = error_snippet if error_snippet else "\n...[TRUNCATED]...\n"
+    combined = head + marker + tail
+    if len(combined) > max_chars:
+        # Trim head/tail symmetrically to guarantee strict <= max_chars
+        overflow = len(combined) - max_chars
+        cut_head = overflow // 2
+        cut_tail = overflow - cut_head
+        combined = head[: max(0, len(head) - cut_head)] + marker + tail[cut_tail:]
+    return combined[:max_chars], True
+
+
+def _iter_jsonl_lines(fp: Path) -> Iterator[str]:
+    if fp.suffix == ".zst":
+        dctx = zstd.ZstdDecompressor()
+        with open(fp, "rb") as raw_fh:
+            with dctx.stream_reader(raw_fh) as reader:
+                text_stream = io.TextIOWrapper(reader, encoding="utf-8", errors="replace")
+                for line in text_stream:
+                    yield line
+    else:
+        with open(fp, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                yield line
+
+
+def _serialize_args(args: Any) -> str:
+    if isinstance(args, str):
+        return args
+    try:
+        return json.dumps(args, sort_keys=True, ensure_ascii=False)
+    except TypeError:
+        return str(args)
+
+
+def _is_base64_image_block(block: Any) -> bool:
+    if isinstance(block, dict):
+        if block.get("type") == "image":
+            return True
+        src = block.get("source")
+        if isinstance(src, dict) and src.get("type") == "base64":
+            return True
+    if isinstance(block, str) and "data:image/" in block and ";base64," in block:
+        return True
+    return False
+
+
+def _filter_redundant_tool_calls(
+    tool_calls: list[dict[str, Any]],
+    prev_sig: tuple[str, str] | None,
+    stats: dict[str, Any],
+) -> tuple[list[dict[str, Any]], tuple[str, str] | None]:
+    kept: list[dict[str, Any]] = []
+    last = prev_sig
+    for tc in tool_calls:
+        fn = tc.get("function") or {}
+        sig = (str(fn.get("name") or ""), str(fn.get("arguments") or ""))
+        if last is not None and sig == last:
+            stats["dropped_redundant_tool_calls"] += 1
+            continue
+        kept.append(tc)
+        last = sig
+    return kept, last
+
+
+def _finalize_conversation(
+    source: str,
+    model: str | None,
+    messages: list[dict[str, Any]],
+    has_recovery: bool,
+    rules: dict[str, Any],
+    stats: dict[str, Any],
+) -> list[dict[str, Any]]:
+    # Strip any trailing assistant turn whose tool_calls never received a tool response
+    while messages:
+        last = messages[-1]
+        if last.get("role") == "assistant" and last.get("tool_calls"):
+            messages.pop()
+            continue
+        break
+
+    # Ensure every emitted tool_call has a matching tool response (remove unmatched calls)
+    responded_ids = {m.get("tool_call_id") for m in messages if m.get("role") == "tool" and m.get("tool_call_id")}
+    cleaned_messages: list[dict[str, Any]] = []
+    for m in messages:
+        if m.get("role") == "assistant" and m.get("tool_calls"):
+            matched = [tc for tc in m["tool_calls"] if tc.get("id") in responded_ids]
+            m = dict(m)
+            if matched:
+                m["tool_calls"] = matched
+            else:
+                m.pop("tool_calls", None)
+                if not (m.get("content") or "").strip() and not (m.get("reasoning_content") or "").strip():
+                    continue
+        cleaned_messages.append(m)
+    messages = cleaned_messages
+
+    user_msgs = [m for m in messages if m["role"] == "user"]
+    asst_msgs = [m for m in messages if m["role"] == "assistant"]
+    if not user_msgs or not asst_msgs or not model:
+        return []
+
+    parallel_count = sum(1 for m in asst_msgs if len(m.get("tool_calls") or []) >= 2)
+    has_thai = any(has_thai_text(m.get("content") or "", rules) for m in asst_msgs)
+
+    # Determine dominant/max thinking tier across assistant turns
+    tiers = [classify_thinking_tier(m.get("reasoning_content") or "") for m in asst_msgs]
+    if "deep" in tiers:
+        tier = "deep"
+    elif "routine" in tiers:
+        tier = "routine"
+    else:
+        tier = "trivial"
+
+    stats["records_emitted"][source] += 1
+    stats["thinking_tiers"][tier] += 1
+
+    return [
+        {
+            "messages": messages,
+            "metadata": {
+                "source": source,
+                "model": model,
+                "model_weight": get_model_weight(source, model, rules),
+                "has_recovery": has_recovery,
+                "parallel_tool_calls": parallel_count,
+                "has_thai_prose": has_thai,
+                "thinking_tier": tier,
+            },
+        }
+    ]
+
+
+def _build_tool_call_entry(call_id: str, name: str, args: Any, stats: dict[str, Any]) -> dict[str, Any]:
+    cleaned_args, hits = _redact_obj(args)
+    stats["redaction_hits"] += hits
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {
+            "name": name,
+            "arguments": _serialize_args(cleaned_args),
+        },
+    }
+
+
+def _emit_assistant_turn(
+    source: str,
+    model: str,
+    thinking: str,
+    prose: str,
+    tool_calls: list[dict[str, Any]],
+    last_user_prompt: str,
+    prev_call_sig: tuple[str, str] | None,
+    rules: dict[str, Any],
+    stats: dict[str, Any],
+) -> tuple[dict[str, Any] | None, tuple[str, str] | None]:
+    # 1. CJK leakage filter
+    combined_check = f"{thinking}\n{prose}".strip()
+    if has_cjk_leakage(combined_check, last_user_prompt, rules):
+        stats["dropped_cjk_leakage"] += 1
+        return None, prev_call_sig
+
+    # 2. Thai Prose Source Policy
+    if should_drop_thai_prose(source, prose, rules):
+        stats["dropped_thai_prose"][source] += 1
+        if not tool_calls:
+            return None, prev_call_sig
+        prose = ""
+
+    # 3. Progressive reasoning loop filter (no flat length cap)
+    if thinking.strip() and analyze_thinking_quality(thinking, rules)["is_redundant_loop"]:
+        stats["dropped_redundant_loops"] += 1
+        return None, prev_call_sig
+
+    # 4. Redundant consecutive tool calls
+    filtered_calls, new_sig = _filter_redundant_tool_calls(tool_calls, prev_call_sig, stats)
+
+    # 5. Redact secrets & personal paths
+    clean_thinking, h1 = redact_text(thinking)
+    clean_prose, h2 = redact_text(prose)
+    stats["redaction_hits"] += h1 + h2
+
+    if not clean_thinking.strip() and not clean_prose.strip() and not filtered_calls:
+        return None, new_sig
+
+    msg: dict[str, Any] = {
+        "role": "assistant",
+        "content": clean_prose,
+        "reasoning_content": clean_thinking,
+    }
+    if filtered_calls:
+        msg["tool_calls"] = filtered_calls
+
+    stats["turns_kept"][source] += 1
+    return msg, new_sig
+
+
+def normalize_claude_file(fp: Path, rules: dict[str, Any], stats: dict[str, Any]) -> list[dict[str, Any]]:
+    """Normalize a Claude Code JSONL file with streaming message.id deduplication."""
+    stats["files_scanned"]["claude"] += 1
+    drop_types = set(rules.get("truncation", {}).get("drop_record_types") or [])
+
+    # First pass: group streaming assistant records by message.id in encounter order
+    events: list[tuple[str, Any]] = []
+    asst_by_id: dict[str, dict[str, Any]] = {}
+    asst_index_by_id: dict[str, int] = {}
+
+    for line in _iter_jsonl_lines(fp):
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            stats["parse_errors"] += 1
+            continue
+
+        rtype = str(rec.get("type") or "")
+        if rtype in drop_types:
+            stats["dropped_noise_records"] += 1
+            continue
+
+        if rtype == "assistant":
+            msg = rec.get("message")
+            if not isinstance(msg, dict):
+                continue
+            mid = msg.get("id")
+            if mid:
+                mid_s = str(mid)
+                if mid_s in asst_by_id:
+                    stats["claude_deduped_chunks"] += 1
+                    # Keep the richer/latest chunk content while merging unique blocks
+                    existing = asst_by_id[mid_s]
+                    if msg.get("model") and not existing.get("model"):
+                        existing["model"] = msg["model"]
+                    new_blocks = msg.get("content")
+                    if isinstance(new_blocks, list) and len(new_blocks) >= len(existing.get("content") or []):
+                        existing["content"] = new_blocks
+                    continue
+                copied = {
+                    "id": mid_s,
+                    "model": msg.get("model") or rec.get("model"),
+                    "content": list(msg.get("content") or []) if isinstance(msg.get("content"), list) else [],
+                }
+                asst_by_id[mid_s] = copied
+                asst_index_by_id[mid_s] = len(events)
+                events.append(("assistant", copied))
+            else:
+                events.append(("assistant", msg))
+        elif rtype == "user":
+            msg = rec.get("message")
+            if isinstance(msg, dict):
+                events.append(("user", msg))
+
+    messages: list[dict[str, Any]] = []
+    last_user_prompt = ""
+    primary_model: str | None = None
+    saw_error = False
+    has_recovery = False
+    prev_call_sig: tuple[str, str] | None = None
+    pending_tool_call_ids: set[str] = set()
+
+    for etype, payload in events:
+        if etype == "user":
+            content = payload.get("content")
+            if isinstance(content, str):
+                cleaned, hits = redact_text(content)
+                stats["redaction_hits"] += hits
+                if cleaned.strip():
+                    last_user_prompt = cleaned
+                    messages.append({"role": "user", "content": cleaned})
+            elif isinstance(content, list):
+                user_texts: list[str] = []
+                for block in content:
+                    if _is_base64_image_block(block):
+                        stats["dropped_base64_blocks"] += 1
+                        continue
+                    if not isinstance(block, dict):
+                        continue
+                    btype = block.get("type")
+                    if btype == "tool_result":
+                        tid = str(block.get("tool_use_id") or "")
+                        if tid not in pending_tool_call_ids:
+                            # Drop orphan tool_result whose parent assistant turn was filtered out
+                            continue
+                        pending_tool_call_ids.discard(tid)
+                        if block.get("is_error") is True:
+                            saw_error = True
+                        raw_res = block.get("content")
+                        if isinstance(raw_res, list):
+                            parts = []
+                            for sub in raw_res:
+                                if _is_base64_image_block(sub):
+                                    stats["dropped_base64_blocks"] += 1
+                                    continue
+                                if isinstance(sub, dict):
+                                    parts.append(str(sub.get("text") or sub.get("content") or ""))
+                                else:
+                                    parts.append(str(sub))
+                            res_str = "\n".join(parts)
+                        else:
+                            res_str = "" if raw_res is None else str(raw_res)
+                        res_str, hits = redact_text(res_str)
+                        stats["redaction_hits"] += hits
+                        res_str, was_trunc = truncate_tool_result(res_str, rules)
+                        if was_trunc:
+                            stats["truncated_tool_results"] += 1
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": tid,
+                                "content": res_str,
+                            }
+                        )
+                    elif btype == "text":
+                        txt = str(block.get("text") or "")
+                        if txt.strip():
+                            user_texts.append(txt)
+                if user_texts:
+                    joined, hits = redact_text("\n".join(user_texts))
+                    stats["redaction_hits"] += hits
+                    last_user_prompt = joined
+                    messages.append({"role": "user", "content": joined})
+
+        elif etype == "assistant":
+            model = payload.get("model")
+            if not is_model_allowed("claude", model, rules):
+                stats["turns_excluded_model"]["claude"] += 1
+                continue
+
+            thinking_parts: list[str] = []
+            text_parts: list[str] = []
+            tool_calls: list[dict[str, Any]] = []
+            blocks = payload.get("content")
+            if isinstance(blocks, list):
+                for idx, block in enumerate(blocks):
+                    if _is_base64_image_block(block):
+                        stats["dropped_base64_blocks"] += 1
+                        continue
+                    if not isinstance(block, dict):
+                        continue
+                    btype = block.get("type")
+                    if btype == "thinking":
+                        t = block.get("thinking") or ""
+                        if isinstance(t, str) and t.strip():
+                            thinking_parts.append(t)
+                    elif btype == "text":
+                        t = block.get("text") or ""
+                        if isinstance(t, str) and t.strip():
+                            text_parts.append(t)
+                    elif btype == "tool_use":
+                        cid = str(block.get("id") or f"call_{idx}")
+                        tool_calls.append(
+                            _build_tool_call_entry(cid, str(block.get("name") or ""), block.get("input", {}), stats)
+                        )
+
+            msg_out, prev_call_sig = _emit_assistant_turn(
+                source="claude",
+                model=str(model),
+                thinking="\n".join(thinking_parts),
+                prose="\n".join(text_parts),
+                tool_calls=tool_calls,
+                last_user_prompt=last_user_prompt,
+                prev_call_sig=prev_call_sig,
+                rules=rules,
+                stats=stats,
+            )
+            if msg_out is not None:
+                if primary_model is None:
+                    primary_model = str(model)
+                if saw_error:
+                    has_recovery = True
+                for tc in msg_out.get("tool_calls") or []:
+                    pending_tool_call_ids.add(str(tc["id"]))
+                messages.append(msg_out)
+
+    return _finalize_conversation("claude", primary_model, messages, has_recovery, rules, stats)
+
+
+def normalize_antigravity_file(fp: Path, rules: dict[str, Any], stats: dict[str, Any]) -> list[dict[str, Any]]:
+    """Normalize an Antigravity transcript JSONL file."""
+    stats["files_scanned"]["antigravity"] += 1
+    messages: list[dict[str, Any]] = []
+    last_user_prompt = ""
+    primary_model: str | None = None
+    saw_error = False
+    has_recovery = False
+    prev_call_sig: tuple[str, str] | None = None
+    call_counter = 0
+    pending_tool_call_ids: list[str] = []
+
+    for line in _iter_jsonl_lines(fp):
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            stats["parse_errors"] += 1
+            continue
+
+        rtype = str(rec.get("type") or "")
+        if rtype in ("USER_INPUT", "USER_EXPLICIT"):
+            raw_u = rec.get("content") or rec.get("text") or ""
+            cleaned, hits = redact_text(str(raw_u))
+            stats["redaction_hits"] += hits
+            if cleaned.strip():
+                last_user_prompt = cleaned
+                messages.append({"role": "user", "content": cleaned})
+
+        elif rtype == "PLANNER_RESPONSE":
+            model = rec.get("model")
+            if not is_model_allowed("antigravity", model, rules):
+                stats["turns_excluded_model"]["antigravity"] += 1
+                pending_tool_call_ids.clear()
+                continue
+
+            thinking = str(rec.get("thinking") or "")
+            prose = str(rec.get("response") or rec.get("text") or rec.get("content") or "")
+            tool_calls: list[dict[str, Any]] = []
+            for tc in rec.get("tool_calls") or []:
+                if not isinstance(tc, dict):
+                    continue
+                call_counter += 1
+                cid = str(tc.get("id") or f"ag_call_{call_counter}")
+                args = tc.get("arguments", tc.get("args", {}))
+                tool_calls.append(_build_tool_call_entry(cid, str(tc.get("name") or ""), args, stats))
+
+            msg_out, prev_call_sig = _emit_assistant_turn(
+                source="antigravity",
+                model=str(model),
+                thinking=thinking,
+                prose=prose,
+                tool_calls=tool_calls,
+                last_user_prompt=last_user_prompt,
+                prev_call_sig=prev_call_sig,
+                rules=rules,
+                stats=stats,
+            )
+            if msg_out is not None:
+                if primary_model is None:
+                    primary_model = str(model)
+                if saw_error:
+                    has_recovery = True
+                for tc in msg_out.get("tool_calls") or []:
+                    pending_tool_call_ids.append(str(tc["id"]))
+                messages.append(msg_out)
+            else:
+                pending_tool_call_ids.clear()
+
+        elif rtype not in ANTIGRAVITY_META_TYPES:
+            # Tool result step (GENERIC, VIEW_FILE, RUN_COMMAND, CODE_ACTION, ERROR_MESSAGE, etc.)
+            if not pending_tool_call_ids:
+                continue
+            status = str(rec.get("status") or "").upper()
+            if status in ("ERROR", "FAILED") or rec.get("is_error") is True or rtype == "ERROR_MESSAGE":
+                saw_error = True
+            output = rec.get("output") or rec.get("result") or rec.get("content") or rec.get("error")
+            if output is None:
+                output = ""
+            if _is_base64_image_block(output):
+                stats["dropped_base64_blocks"] += 1
+                output = "[IMAGE_DROPPED]"
+            out_str, hits = redact_text(str(output))
+            stats["redaction_hits"] += hits
+            out_str, was_trunc = truncate_tool_result(out_str, rules)
+            if was_trunc:
+                stats["truncated_tool_results"] += 1
+            paired_id = pending_tool_call_ids.pop(0)
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": paired_id,
+                    "content": out_str,
+                }
+            )
+
+    return _finalize_conversation("antigravity", primary_model, messages, has_recovery, rules, stats)
+
+
+def _extract_codex_reasoning(payload: dict[str, Any]) -> str:
+    parts: list[str] = []
+    summary = payload.get("summary")
+    if isinstance(summary, list):
+        for item in summary:
+            if isinstance(item, str) and item.strip():
+                parts.append(item)
+            elif isinstance(item, dict):
+                txt = item.get("text") or item.get("summary_text") or ""
+                if isinstance(txt, str) and txt.strip():
+                    parts.append(txt)
+    elif isinstance(summary, str) and summary.strip():
+        parts.append(summary)
+    txt = payload.get("text")
+    if isinstance(txt, str) and txt.strip():
+        parts.append(txt)
+    return "\n".join(parts).strip()
+
+
+def normalize_codex_file(fp: Path, rules: dict[str, Any], stats: dict[str, Any]) -> list[dict[str, Any]]:
+    """Normalize a Codex rollout file (.jsonl or .jsonl.zst)."""
+    stats["files_scanned"]["codex"] += 1
+    messages: list[dict[str, Any]] = []
+    last_user_prompt = ""
+    current_model: str | None = None
+    current_allowed = False
+    primary_model: str | None = None
+    saw_error = False
+    has_recovery = False
+    prev_call_sig: tuple[str, str] | None = None
+
+    pending_thinking: list[str] = []
+    pending_calls: list[dict[str, Any]] = []
+    pending_tool_call_ids: set[str] = set()
+
+    def _flush_assistant(prose: str = "") -> None:
+        nonlocal primary_model, has_recovery, prev_call_sig
+        if not current_allowed or not current_model:
+            pending_thinking.clear()
+            pending_calls.clear()
+            return
+        if not pending_thinking and not pending_calls and not prose.strip():
+            return
+        msg_out, prev_call_sig = _emit_assistant_turn(
+            source="codex",
+            model=current_model,
+            thinking="\n".join(pending_thinking),
+            prose=prose,
+            tool_calls=list(pending_calls),
+            last_user_prompt=last_user_prompt,
+            prev_call_sig=prev_call_sig,
+            rules=rules,
+            stats=stats,
+        )
+        pending_thinking.clear()
+        pending_calls.clear()
+        if msg_out is not None:
+            if primary_model is None:
+                primary_model = current_model
+            if saw_error:
+                has_recovery = True
+            for tc in msg_out.get("tool_calls") or []:
+                pending_tool_call_ids.add(str(tc["id"]))
+            messages.append(msg_out)
+
+    try:
+        for line in _iter_jsonl_lines(fp):
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                stats["parse_errors"] += 1
+                continue
+
+            rtype = str(rec.get("type") or "")
+            payload = rec.get("payload")
+            if not isinstance(payload, dict):
+                continue
+
+            if rtype == "turn_context":
+                _flush_assistant()
+                model = payload.get("model")
+                if model is not None:
+                    current_model = str(model)
+                current_allowed = is_model_allowed("codex", current_model, rules)
+                if not current_allowed:
+                    stats["turns_excluded_model"]["codex"] += 1
+
+            elif rtype == "response_item":
+                ptype = str(payload.get("type") or "")
+                if ptype == "message":
+                    role = str(payload.get("role") or "")
+                    content_blocks = payload.get("content")
+                    texts: list[str] = []
+                    if isinstance(content_blocks, list):
+                        for b in content_blocks:
+                            if isinstance(b, dict):
+                                txt = b.get("text") or b.get("output_text") or b.get("input_text") or ""
+                                if isinstance(txt, str) and txt.strip():
+                                    texts.append(txt)
+                    elif isinstance(content_blocks, str):
+                        texts.append(content_blocks)
+                    joined = "\n".join(texts).strip()
+                    if role == "user" and joined:
+                        _flush_assistant()
+                        cleaned, hits = redact_text(joined)
+                        stats["redaction_hits"] += hits
+                        last_user_prompt = cleaned
+                        messages.append({"role": "user", "content": cleaned})
+                    elif role == "assistant":
+                        _flush_assistant(prose=joined)
+
+                elif ptype == "reasoning" and current_allowed:
+                    rtxt = _extract_codex_reasoning(payload)
+                    if rtxt:
+                        pending_thinking.append(rtxt)
+
+                elif ptype in ("custom_tool_call", "function_call") and current_allowed:
+                    cid = str(payload.get("call_id") or payload.get("id") or f"cx_{len(pending_calls) + 1}")
+                    name = str(payload.get("name") or "")
+                    raw_in = payload.get("input", payload.get("arguments", ""))
+                    pending_calls.append(_build_tool_call_entry(cid, name, raw_in, stats))
+
+                elif ptype in ("custom_tool_call_output", "function_call_output") and current_allowed:
+                    _flush_assistant()
+                    cid = str(payload.get("call_id") or "")
+                    if cid not in pending_tool_call_ids:
+                        continue
+                    pending_tool_call_ids.discard(cid)
+                    out = str(payload.get("output") or "")
+                    if "Exit code: 1" in out or '"exit_code": 1' in out or payload.get("is_error") is True:
+                        saw_error = True
+                    out, hits = redact_text(out)
+                    stats["redaction_hits"] += hits
+                    out, was_trunc = truncate_tool_result(out, rules)
+                    if was_trunc:
+                        stats["truncated_tool_results"] += 1
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": cid,
+                            "content": out,
+                        }
+                    )
+        _flush_assistant()
+    except zstd.ZstdError:
+        stats["parse_errors"] += 1
+
+    return _finalize_conversation("codex", primary_model, messages, has_recovery, rules, stats)
+
+
+def normalize_opencode_db(
+    db_path: Path,
+    rules: dict[str, Any],
+    stats: dict[str, Any],
+    limit_sessions: int | None = None,
+) -> list[dict[str, Any]]:
+    """Read-only normalization of OpenCode SQLite legacy message/part tables."""
+    db_path = Path(db_path)
+    if not db_path.exists():
+        return []
+    stats["files_scanned"]["opencode"] += 1
+
+    uri = f"file:{db_path.as_posix()}?mode=ro"
+    con = sqlite3.connect(uri, uri=True)
+    results: list[dict[str, Any]] = []
+    try:
+        cur = con.cursor()
+        # Group messages by session_id, preserving insertion order via rowid
+        sessions_msgs: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+        allowed_sessions: set[str] = set()
+
+        for msg_id, session_id, raw_data in cur.execute(
+            "SELECT id, session_id, data FROM message ORDER BY rowid"
+        ):
+            if not raw_data:
+                continue
+            try:
+                obj = json.loads(raw_data)
+            except json.JSONDecodeError:
+                stats["parse_errors"] += 1
+                continue
+            sid = str(session_id or "")
+            role = obj.get("role")
+            if role == "assistant":
+                model = obj.get("modelID") or obj.get("model")
+                if is_model_allowed("opencode", model, rules):
+                    allowed_sessions.add(sid)
+                else:
+                    stats["turns_excluded_model"]["opencode"] += 1
+            sessions_msgs.setdefault(sid, []).append((str(msg_id), obj))
+
+        target_sessions = sorted(allowed_sessions)
+        if limit_sessions is not None:
+            target_sessions = target_sessions[:limit_sessions]
+        target_set = set(target_sessions)
+
+        # Load parts only for target sessions (uses SQLite WHERE filter instead of full 1.7GB table scan/sort)
+        parts_by_msg: dict[str, list[dict[str, Any]]] = {}
+        if target_sessions:
+            placeholders = ",".join("?" for _ in target_sessions)
+            query = f"SELECT message_id, session_id, data FROM part WHERE session_id IN ({placeholders}) ORDER BY rowid"
+            for msg_id, _session_id, raw_data in cur.execute(query, target_sessions):
+                if not raw_data:
+                    continue
+                try:
+                    obj = json.loads(raw_data)
+                except json.JSONDecodeError:
+                    stats["parse_errors"] += 1
+                    continue
+                parts_by_msg.setdefault(str(msg_id), []).append(obj)
+
+        for sid in target_sessions:
+            messages: list[dict[str, Any]] = []
+            last_user_prompt = ""
+            primary_model: str | None = None
+            saw_error = False
+            has_recovery = False
+            prev_call_sig: tuple[str, str] | None = None
+
+            for msg_id, mobj in sessions_msgs.get(sid, []):
+                role = mobj.get("role")
+                parts = parts_by_msg.get(msg_id, [])
+                if role == "user":
+                    utexts = [str(p.get("text") or "") for p in parts if p.get("type") == "text"]
+                    joined = "\n".join(t for t in utexts if t.strip()).strip()
+                    if joined:
+                        cleaned, hits = redact_text(joined)
+                        stats["redaction_hits"] += hits
+                        last_user_prompt = cleaned
+                        messages.append({"role": "user", "content": cleaned})
+                elif role == "assistant":
+                    model = mobj.get("modelID") or mobj.get("model")
+                    if not is_model_allowed("opencode", model, rules):
+                        continue
+                    thinking_parts: list[str] = []
+                    prose_parts: list[str] = []
+                    tool_calls: list[dict[str, Any]] = []
+                    tool_outputs: list[tuple[str, str, bool]] = []
+
+                    for idx, p in enumerate(parts):
+                        ptype = str(p.get("type") or "")
+                        if ptype == "reasoning":
+                            t = str(p.get("text") or "")
+                            if t.strip():
+                                thinking_parts.append(t)
+                        elif ptype == "text":
+                            t = str(p.get("text") or "")
+                            if t.strip():
+                                prose_parts.append(t)
+                        elif ptype == "tool":
+                            cid = str(p.get("callID") or p.get("id") or f"oc_{idx}")
+                            name = str(p.get("tool") or p.get("name") or "")
+                            state = p.get("state") if isinstance(p.get("state"), dict) else {}
+                            tool_calls.append(
+                                _build_tool_call_entry(cid, name, state.get("input", p.get("input", {})), stats)
+                            )
+                            is_err = str(state.get("status") or "").lower() == "error" or bool(state.get("error"))
+                            out_txt = str(state.get("output") or state.get("error") or "")
+                            tool_outputs.append((cid, out_txt, is_err))
+
+                    msg_out, prev_call_sig = _emit_assistant_turn(
+                        source="opencode",
+                        model=str(model),
+                        thinking="\n".join(thinking_parts),
+                        prose="\n".join(prose_parts),
+                        tool_calls=tool_calls,
+                        last_user_prompt=last_user_prompt,
+                        prev_call_sig=prev_call_sig,
+                        rules=rules,
+                        stats=stats,
+                    )
+                    if msg_out is not None:
+                        if primary_model is None:
+                            primary_model = str(model)
+                        if saw_error:
+                            has_recovery = True
+                        messages.append(msg_out)
+                        kept_ids = {str(tc["id"]) for tc in (msg_out.get("tool_calls") or [])}
+                        for cid, out_txt, is_err in tool_outputs:
+                            if cid not in kept_ids:
+                                continue
+                            if is_err:
+                                saw_error = True
+                            out_clean, hits = redact_text(out_txt)
+                            stats["redaction_hits"] += hits
+                            out_clean, was_trunc = truncate_tool_result(out_clean, rules)
+                            if was_trunc:
+                                stats["truncated_tool_results"] += 1
+                            messages.append({"role": "tool", "tool_call_id": cid, "content": out_clean})
+
+            results.extend(_finalize_conversation("opencode", primary_model, messages, has_recovery, rules, stats))
+    finally:
+        con.close()
+
+    return results
+
+
+def _collect_antigravity_files(root: Path) -> list[Path]:
+    if not root.exists():
+        return []
+    by_parent: dict[Path, list[Path]] = {}
+    for fp in root.rglob("transcript*.jsonl"):
+        if fp.name in ("transcript_full.jsonl", "transcript.jsonl"):
+            by_parent.setdefault(fp.parent, []).append(fp)
+    selected: list[Path] = []
+    for files in by_parent.values():
+        full = next((f for f in files if f.name == "transcript_full.jsonl"), None)
+        selected.append(full if full is not None else files[0])
+    return sorted(selected, key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+def run_pipeline(
+    config_path: Path,
+    out_path: Path,
+    manifest_path: Path,
+    limit_per_source: int | None = None,
+) -> dict[str, Any]:
+    rules_bytes = config_path.read_bytes()
+    rules_sha256 = hashlib.sha256(rules_bytes).hexdigest()
+    rules = yaml.safe_load(rules_bytes.decode("utf-8"))
+    sources_cfg = rules.get("sources", {})
+    stats = new_manifest_stats()
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with open(out_path, "w", encoding="utf-8") as out_fh:
+        def _write_records(recs: list[dict[str, Any]]) -> None:
+            for r in recs:
+                out_fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+        # 1. Antigravity
+        ag_cfg = sources_cfg.get("antigravity", {})
+        if ag_cfg.get("enabled", True):
+            ag_files = _collect_antigravity_files(Path(ag_cfg["path"]).expanduser())
+            emitted = 0
+            for fp in ag_files:
+                if limit_per_source is not None and emitted >= limit_per_source:
+                    break
+                recs = normalize_antigravity_file(fp, rules, stats)
+                if recs:
+                    _write_records(recs)
+                    emitted += len(recs)
+
+        # 2. Claude
+        cl_cfg = sources_cfg.get("claude", {})
+        if cl_cfg.get("enabled", True):
+            cl_root = Path(cl_cfg["path"]).expanduser()
+            if cl_root.exists():
+                cl_files = sorted(cl_root.rglob("*.jsonl"), key=lambda p: p.stat().st_size)
+                emitted = 0
+                for fp in cl_files:
+                    if limit_per_source is not None and emitted >= limit_per_source:
+                        break
+                    recs = normalize_claude_file(fp, rules, stats)
+                    if recs:
+                        _write_records(recs)
+                        emitted += len(recs)
+
+        # 3. Codex
+        cx_cfg = sources_cfg.get("codex", {})
+        if cx_cfg.get("enabled", True):
+            cx_root = Path(cx_cfg["path"]).expanduser()
+            if cx_root.exists():
+                cx_files = sorted(
+                    list(cx_root.rglob("*.jsonl.zst")) + list(cx_root.rglob("*.jsonl")),
+                    key=(lambda p: p.stat().st_size) if limit_per_source is not None else (lambda p: p.stat().st_mtime),
+                    reverse=(limit_per_source is None),
+                )
+                emitted = 0
+                for fp in cx_files:
+                    if limit_per_source is not None and emitted >= limit_per_source:
+                        break
+                    recs = normalize_codex_file(fp, rules, stats)
+                    if recs:
+                        _write_records(recs)
+                        emitted += len(recs)
+
+        # 4. OpenCode
+        oc_cfg = sources_cfg.get("opencode", {})
+        if oc_cfg.get("enabled", True):
+            oc_path = Path(oc_cfg["path"]).expanduser()
+            recs = normalize_opencode_db(oc_path, rules, stats, limit_sessions=limit_per_source)
+            _write_records(recs)
+
+    manifest = {
+        "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "filter_rules_sha256": rules_sha256,
+        "limit_per_source": limit_per_source,
+        "files_scanned": dict(stats["files_scanned"]),
+        "records_emitted": dict(stats["records_emitted"]),
+        "turns_kept": dict(stats["turns_kept"]),
+        "turns_excluded_model": dict(stats["turns_excluded_model"]),
+        "claude_deduped_chunks": stats["claude_deduped_chunks"],
+        "dropped_noise_records": stats["dropped_noise_records"],
+        "dropped_base64_blocks": stats["dropped_base64_blocks"],
+        "dropped_thai_prose": dict(stats["dropped_thai_prose"]),
+        "dropped_cjk_leakage": stats["dropped_cjk_leakage"],
+        "dropped_redundant_loops": stats["dropped_redundant_loops"],
+        "dropped_redundant_tool_calls": stats["dropped_redundant_tool_calls"],
+        "truncated_tool_results": stats["truncated_tool_results"],
+        "redaction_hits": stats["redaction_hits"],
+        "thinking_tiers": dict(stats["thinking_tiers"]),
+        "parse_errors": stats["parse_errors"],
+    }
+    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return manifest
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Read-only redactor & Qwen4 normalizer for MinosFT.")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
+    parser.add_argument("--out", type=Path, default=DEFAULT_OUT_PATH)
+    parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST_PATH)
+    parser.add_argument(
+        "--limit-per-source",
+        type=int,
+        default=None,
+        help="Cap emitted conversations per source (useful for bounded dry-runs)",
+    )
+    args = parser.parse_args(argv)
+
+    manifest = run_pipeline(args.config, args.out, args.manifest, args.limit_per_source)
+    print(f"Wrote normalized JSONL to {args.out} and manifest to {args.manifest}")
+    print(json.dumps(manifest["records_emitted"]))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

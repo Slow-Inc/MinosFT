@@ -1,0 +1,424 @@
+import importlib.util
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+import yaml
+import zstandard as zstd
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+CONFIG_PATH = REPO_ROOT / "configs" / "filter_rules.yaml"
+SCRIPT_PATH = REPO_ROOT / "scripts" / "02_redact_normalize.py"
+
+
+def load_norm_module():
+    spec = importlib.util.spec_from_file_location("redact_normalize", SCRIPT_PATH)
+    assert spec is not None and spec.loader is not None, f"Missing {SCRIPT_PATH}"
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def load_rules():
+    return yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
+
+
+def test_secret_and_personal_path_redaction():
+    mod = load_norm_module()
+    raw = (
+        "Keys: sk-proj-abc1234567890xyz ghp_1234567890abcdefghij123456 "
+        "gho_9876543210abcdefghij987654 AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz1234 "
+        "hf_abcdefghijklmnopqrstuvwxyz1234 xoxb-1234567890-abcdef123456 "
+        "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig\n"
+        r"Paths: C:\Users\alice\Documents\secret.txt "
+        r"/Users/bob/projects/app.py D:\Github\MinosFT\scripts\run.py"
+    )
+    cleaned, hits = mod.redact_text(raw)
+    assert hits >= 10
+    for leaked in (
+        "sk-proj-abc1234567890xyz",
+        "ghp_1234567890abcdefghij123456",
+        "gho_9876543210abcdefghij987654",
+        "AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz1234",
+        "hf_abcdefghijklmnopqrstuvwxyz1234",
+        "xoxb-1234567890-abcdef123456",
+        "eyJhbGciOiJIUzI1NiJ9.payload.sig",
+        "alice",
+        "bob",
+        r"C:\Users",
+        "/Users/bob",
+        r"D:\Github",
+    ):
+        assert leaked not in cleaned
+    assert "<WORKSPACE>/Documents/secret.txt" in cleaned
+    assert "<WORKSPACE>/projects/app.py" in cleaned
+    assert "<REPO>/MinosFT/scripts/run.py" in cleaned
+    assert "[REDACTED]" in cleaned
+
+    # Regression: adjacent paths separated by literal \r\n in JSON strings must both be redacted
+    adj = r'C:\Users\alice\first.py\r\nC:\Users\alice\second.py'
+    adj_clean, adj_hits = mod.redact_text(adj)
+    assert adj_hits >= 2
+    assert "alice" not in adj_clean
+    assert r"C:\Users" not in adj_clean
+    assert "<WORKSPACE>/first.py" in adj_clean
+    assert "<WORKSPACE>/second.py" in adj_clean
+
+    # Regression: bare OS username token is also redacted to <USER>
+    local_user = Path.home().name
+    if len(local_user) >= 3:
+        bare_clean, bare_hits = mod.redact_text(f"grep {local_user} in logs")
+        assert bare_hits >= 1
+        assert local_user.lower() not in bare_clean.lower()
+        assert "<USER>" in bare_clean
+
+
+def test_antigravity_generic_tool_pairing_and_orphan_suppression(tmp_path: Path):
+    mod = load_norm_module()
+    rules = load_rules()
+
+    # 1. Antigravity GENERIC + ERROR_MESSAGE tool results pair FIFO with PLANNER_RESPONSE tool_calls
+    ag_fp = tmp_path / "transcript_full.jsonl"
+    ag_records = [
+        {"type": "SYSTEM_MESSAGE", "content": "System boot"},
+        {"type": "USER_INPUT", "content": "Check file and run tests"},
+        {
+            "type": "PLANNER_RESPONSE",
+            "model": "gemini-4-neon-medium",
+            "thinking": "Read file and run tests in parallel.",
+            "tool_calls": [
+                {"name": "read_file", "arguments": {"Path": "a.py"}},
+                {"name": "run_command", "arguments": {"CommandLine": "pytest"}},
+            ],
+        },
+        {"type": "GENERIC", "content": "print('hello')"},
+        {"type": "ERROR_MESSAGE", "error": "AssertionError: failed"},
+        {
+            "type": "PLANNER_RESPONSE",
+            "model": "gemini-4-neon-medium",
+            "thinking": "Observed error, reporting fix.",
+            "response": "Fixed the assertion.",
+            "tool_calls": [],
+        },
+    ]
+    ag_fp.write_text("\n".join(json.dumps(r) for r in ag_records), encoding="utf-8")
+    ag_stats = mod.new_manifest_stats()
+    ag_out = mod.normalize_antigravity_file(ag_fp, rules, ag_stats)
+    assert len(ag_out) == 1
+    tool_msgs = [m for m in ag_out[0]["messages"] if m["role"] == "tool"]
+    asst_calls = [tc["id"] for m in ag_out[0]["messages"] if m["role"] == "assistant" for tc in (m.get("tool_calls") or [])]
+    assert len(tool_msgs) == 2
+    assert [m["tool_call_id"] for m in tool_msgs] == asst_calls
+    assert ag_out[0]["metadata"]["has_recovery"] is True
+
+    # 2. Antigravity file with 0 user turns (SYSTEM_MESSAGE-only) is skipped
+    sys_only = tmp_path / "sys_only.jsonl"
+    sys_only.write_text(
+        "\n".join(
+            json.dumps(r)
+            for r in [
+                {"type": "SYSTEM_MESSAGE", "content": "Swarm wakeup"},
+                {"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-medium", "response": "Done", "tool_calls": []},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert mod.normalize_antigravity_file(sys_only, rules, mod.new_manifest_stats()) == []
+
+    # 3. Claude orphan tool_result (parent assistant turn excluded model) MUST be dropped
+    cl_fp = tmp_path / "claude_orphan.jsonl"
+    cl_records = [
+        {"type": "user", "message": {"content": "Run check"}},
+        {
+            "type": "assistant",
+            "message": {
+                "id": "m_excluded",
+                "model": "<synthetic>",
+                "content": [{"type": "tool_use", "id": "orphan_1", "name": "Bash", "input": {"command": "ls"}}],
+            },
+        },
+        {
+            "type": "user",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "orphan_1", "content": "should drop"}]},
+        },
+        {
+            "type": "assistant",
+            "message": {
+                "id": "m_ok",
+                "model": "claude-opus-5-5",
+                "content": [{"type": "text", "text": "Done cleanly."}],
+            },
+        },
+    ]
+    cl_fp.write_text("\n".join(json.dumps(r) for r in cl_records), encoding="utf-8")
+    cl_out = mod.normalize_claude_file(cl_fp, rules, mod.new_manifest_stats())
+    assert len(cl_out) == 1
+    assert [m for m in cl_out[0]["messages"] if m["role"] == "tool"] == []
+
+
+def test_claude_streaming_dedup_by_message_id(tmp_path: Path):
+    mod = load_norm_module()
+    rules = load_rules()
+    fp = tmp_path / "claude_stream.jsonl"
+    records = [
+        {"type": "progress", "data": "noise"},
+        {"type": "file-history-snapshot", "data": "noise"},
+        {"type": "user", "message": {"content": "Inspect README and run tests."}},
+        # Three streaming chunks sharing the exact same message.id
+        {
+            "type": "assistant",
+            "message": {
+                "id": "msg_001",
+                "model": "claude-opus-5-5",
+                "content": [{"type": "thinking", "thinking": "Read README and check status in parallel."}],
+            },
+        },
+        {
+            "type": "assistant",
+            "message": {
+                "id": "msg_001",
+                "model": "claude-opus-5-5",
+                "content": [
+                    {"type": "thinking", "thinking": "Read README and check status in parallel."},
+                    {"type": "tool_use", "id": "tc_1", "name": "Read", "input": {"file_path": "README.md"}},
+                ],
+            },
+        },
+        {
+            "type": "assistant",
+            "message": {
+                "id": "msg_001",
+                "model": "claude-opus-5-5",
+                "content": [
+                    {"type": "thinking", "thinking": "Read README and check status in parallel."},
+                    {"type": "tool_use", "id": "tc_1", "name": "Read", "input": {"file_path": "README.md"}},
+                    {"type": "tool_use", "id": "tc_2", "name": "Bash", "input": {"command": "pytest"}},
+                ],
+            },
+        },
+        {
+            "type": "user",
+            "message": {
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "tc_1", "content": "# MinosFT"},
+                    {"type": "tool_result", "tool_use_id": "tc_2", "is_error": True, "content": "AssertionError"},
+                ]
+            },
+        },
+        {
+            "type": "assistant",
+            "message": {
+                "id": "msg_002",
+                "model": "claude-opus-5-5",
+                "content": [{"type": "text", "text": "Found the failure and patched it."}],
+            },
+        },
+    ]
+    fp.write_text("\n".join(json.dumps(r) for r in records), encoding="utf-8")
+
+    stats = mod.new_manifest_stats()
+    out = mod.normalize_claude_file(fp, rules, stats)
+    assert len(out) == 1
+    rec = out[0]
+    asst_msgs = [m for m in rec["messages"] if m["role"] == "assistant"]
+    assert len(asst_msgs) == 2
+    assert len(asst_msgs[0]["tool_calls"]) == 2
+    assert rec["metadata"]["parallel_tool_calls"] >= 1
+    assert rec["metadata"]["has_recovery"] is True
+    assert stats["claude_deduped_chunks"] >= 2
+
+
+def test_model_allowlist_denylist_and_gemini4_tier_weights():
+    mod = load_norm_module()
+    rules = load_rules()
+
+    w_neon = mod.get_model_weight("antigravity", "gemini-4-neon-medium", rules)
+    w_helium = mod.get_model_weight("antigravity", "gemini-helium-high", rules)
+    w_hydro = mod.get_model_weight("antigravity", "gemini-4-hydrogen-tiered-xhigh", rules)
+    assert w_neon > w_helium > w_hydro > 0
+
+    assert mod.is_model_allowed("opencode", "deepseek-v4.1-flash", rules) is False
+    assert mod.is_model_allowed("opencode", "glm-5.3-flash", rules) is False
+    assert mod.is_model_allowed("opencode", "qwen3.8-27b-fp8", rules) is False
+    assert mod.is_model_allowed("antigravity", "gemini-3-pro", rules) is False
+    assert mod.is_model_allowed("antigravity", "<unknown>", rules) is False
+    assert mod.is_model_allowed("claude", "<synthetic>", rules) is False
+
+
+def test_thai_prose_source_policy(tmp_path: Path):
+    mod = load_norm_module()
+    rules = load_rules()
+
+    # 1. Antigravity (Gemini 4) Thai prose MUST be kept
+    ag_fp = tmp_path / "transcript_full.jsonl"
+    ag_records = [
+        {"type": "USER_INPUT", "content": "สวัสดี ช่วยสรุปสถานะหน่อย"},
+        {
+            "type": "PLANNER_RESPONSE",
+            "model": "gemini-4-neon-medium",
+            "thinking": "ตอบสั้นๆ",
+            "response": "สวัสดีครับ ระบบพร้อมใช้งานแล้ว",
+            "tool_calls": [],
+        },
+    ]
+    ag_fp.write_text("\n".join(json.dumps(r) for r in ag_records), encoding="utf-8")
+    ag_stats = mod.new_manifest_stats()
+    ag_out = mod.normalize_antigravity_file(ag_fp, rules, ag_stats)
+    assert len(ag_out) == 1
+    assert ag_out[0]["metadata"]["has_thai_prose"] is True
+    assert ag_out[0]["metadata"]["thinking_tier"] == "trivial"
+
+    # 2. Claude Thai prose MUST be dropped, while English tool/technical turns are kept
+    cl_fp = tmp_path / "claude_thai.jsonl"
+    cl_records = [
+        {"type": "user", "message": {"content": "Check repo and reply in Thai"}},
+        {
+            "type": "assistant",
+            "message": {
+                "id": "m_tool",
+                "model": "claude-opus-5-5",
+                "content": [
+                    {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "git status"}},
+                ],
+            },
+        },
+        {
+            "type": "user",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "clean"}]},
+        },
+        {
+            "type": "assistant",
+            "message": {
+                "id": "m_thai",
+                "model": "claude-opus-5-5",
+                "content": [{"type": "text", "text": "เรียบร้อยแล้วครับ สถานะ repo สะอาด"}],
+            },
+        },
+        {
+            "type": "assistant",
+            "message": {
+                "id": "m_en",
+                "model": "claude-opus-5-5",
+                "content": [{"type": "text", "text": "Repository status is clean."}],
+            },
+        },
+    ]
+    cl_fp.write_text("\n".join(json.dumps(r) for r in cl_records), encoding="utf-8")
+    cl_stats = mod.new_manifest_stats()
+    cl_out = mod.normalize_claude_file(cl_fp, rules, cl_stats)
+    assert len(cl_out) == 1
+    asst_msgs = [m for m in cl_out[0]["messages"] if m["role"] == "assistant"]
+    assert all("เรียบร้อย" not in (m.get("content") or "") for m in asst_msgs)
+    assert any("Repository status is clean." in (m.get("content") or "") for m in asst_msgs)
+    assert cl_out[0]["metadata"]["has_thai_prose"] is False
+    assert cl_stats["dropped_thai_prose"]["claude"] == 1
+
+
+def test_cjk_leakage_filter_drops_stray_cjk_on_non_chinese_prompt(tmp_path: Path):
+    mod = load_norm_module()
+    rules = load_rules()
+
+    assert mod.has_cjk_leakage("ผลลัพธ์คือ 成功 แล้วครับ", "ช่วยเช็กให้หน่อย", rules) is True
+    assert mod.has_cjk_leakage("结果是成功的", "请帮我检查一下", rules) is False
+    assert mod.has_cjk_leakage("Everything passed cleanly.", "Run pytest", rules) is False
+
+    ag_fp = tmp_path / "transcript_full.jsonl"
+    ag_records = [
+        {"type": "USER_INPUT", "content": "Run tests and report"},
+        {
+            "type": "PLANNER_RESPONSE",
+            "model": "gemini-4-neon-medium",
+            "thinking": "Let me check 测试 output.",
+            "response": "Tests passed.",
+            "tool_calls": [],
+        },
+        {
+            "type": "PLANNER_RESPONSE",
+            "model": "gemini-4-neon-medium",
+            "thinking": "Verify clean summary.",
+            "response": "All 8 tests passed.",
+            "tool_calls": [],
+        },
+    ]
+    ag_fp.write_text("\n".join(json.dumps(r) for r in ag_records), encoding="utf-8")
+    stats = mod.new_manifest_stats()
+    out = mod.normalize_antigravity_file(ag_fp, rules, stats)
+    assert len(out) == 1
+    asst_msgs = [m for m in out[0]["messages"] if m["role"] == "assistant"]
+    assert len(asst_msgs) == 1
+    assert "All 8 tests passed." in asst_msgs[0]["content"]
+    assert stats["dropped_cjk_leakage"] == 1
+
+
+def test_loop_filter_keeps_long_plan_and_truncates_20k_tool_result():
+    mod = load_norm_module()
+    rules = load_rules()
+
+    long_plan = "\n".join(
+        f"Step {i}: design module_{i} to handle stage_{i} schema validation, "
+        f"edge case handling for input_{i}, and integration contract with service_{i + 1}."
+        for i in range(1, 35)
+    )
+    assert len(long_plan) > 2500
+    assert mod.classify_thinking_tier(long_plan) == "deep"
+    assert mod.analyze_thinking_quality(long_plan, rules)["is_redundant_loop"] is False
+
+    # Oversized tool_result (> 20,000 chars) preserves head, middle error line, and tail
+    head = "HEAD_MARKER\n" + ("a" * 10000) + "\n"
+    mid = ("b" * 5000) + "\nERROR: critical failure at line 42\n" + ("c" * 5000) + "\n"
+    tail = ("d" * 10000) + "\nTAIL_MARKER"
+    big = head + mid + tail
+    assert len(big) > 30000
+    truncated, was_trunc = mod.truncate_tool_result(big, rules)
+    assert was_trunc is True
+    assert len(truncated) <= 20000
+    assert "HEAD_MARKER" in truncated
+    assert "TAIL_MARKER" in truncated
+    assert "ERROR: critical failure at line 42" in truncated
+
+
+def test_codex_zst_and_opencode_sqlite_normalize_unified_schema(tmp_path: Path):
+    mod = load_norm_module()
+    rules = load_rules()
+
+    # Codex .jsonl.zst
+    cx_fp = tmp_path / "rollout.jsonl.zst"
+    cx_records = [
+        {"type": "turn_context", "payload": {"model": "gpt-6.1-sol"}},
+        {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Run pytest"}]}},
+        {"type": "response_item", "payload": {"type": "reasoning", "summary": [{"text": "Execute pytest to verify suite."}]}},
+        {"type": "response_item", "payload": {"type": "custom_tool_call", "call_id": "c1", "name": "exec", "input": "pytest"}},
+        {"type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "c1", "output": "8 passed"}},
+        {"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "All 8 tests pass."}]}},
+    ]
+    cx_fp.write_bytes(zstd.ZstdCompressor().compress(("\n".join(json.dumps(r) for r in cx_records) + "\n").encode("utf-8")))
+    cx_stats = mod.new_manifest_stats()
+    cx_out = mod.normalize_codex_file(cx_fp, rules, cx_stats)
+    assert len(cx_out) == 1
+    assert cx_out[0]["metadata"]["source"] == "codex"
+    assert cx_out[0]["metadata"]["model"] == "gpt-6.1-sol"
+    assert any(m["role"] == "tool" and m["tool_call_id"] == "c1" for m in cx_out[0]["messages"])
+
+    # OpenCode SQLite (read-only) — excludes deepseek/glm & drops Thai prose from GPT-5.6
+    db = tmp_path / "opencode.db"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE message (id TEXT, session_id TEXT, data TEXT)")
+    con.execute("CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, data TEXT)")
+    con.execute("INSERT INTO message VALUES (?, ?, ?)", ("u1", "s1", json.dumps({"role": "user"})))
+    con.execute("INSERT INTO message VALUES (?, ?, ?)", ("m_bad", "s1", json.dumps({"role": "assistant", "modelID": "deepseek-v4.1-flash"})))
+    con.execute("INSERT INTO message VALUES (?, ?, ?)", ("m_ok", "s1", json.dumps({"role": "assistant", "modelID": "gpt-5.6-sol"})))
+    con.execute("INSERT INTO part VALUES (?, ?, ?, ?)", ("p0", "u1", "s1", json.dumps({"type": "text", "text": "Check build"})))
+    con.execute("INSERT INTO part VALUES (?, ?, ?, ?)", ("p1", "m_bad", "s1", json.dumps({"type": "text", "text": "DeepSeek output"})))
+    con.execute("INSERT INTO part VALUES (?, ?, ?, ?)", ("p2", "m_ok", "s1", json.dumps({"type": "reasoning", "text": "Run build command."})))
+    con.execute("INSERT INTO part VALUES (?, ?, ?, ?)", ("p3", "m_ok", "s1", json.dumps({"type": "tool", "callID": "oc1", "tool": "bash", "state": {"status": "completed", "input": {"cmd": "pytest"}, "output": "ok"}})))
+    con.execute("INSERT INTO part VALUES (?, ?, ?, ?)", ("p4", "m_ok", "s1", json.dumps({"type": "text", "text": "Build succeeded."})))
+    con.commit()
+    con.close()
+
+    oc_stats = mod.new_manifest_stats()
+    oc_out = mod.normalize_opencode_db(db, rules, oc_stats)
+    assert len(oc_out) == 1
+    assert oc_out[0]["metadata"]["source"] == "opencode"
+    assert oc_out[0]["metadata"]["model"] == "gpt-5.6-sol"
+    assert all("DeepSeek" not in (m.get("content") or "") for m in oc_out[0]["messages"])
