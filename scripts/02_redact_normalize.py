@@ -866,6 +866,7 @@ def normalize_antigravity_file(fp: Path, rules: dict[str, Any], stats: dict[str,
     tools_used_since_prompt = False
     tools_used_in_session = False
     last_user_prompt = ""
+    first_sys_msg: str | None = None
     primary_model: str | None = None
     saw_error = False
     has_recovery = False
@@ -883,7 +884,16 @@ def normalize_antigravity_file(fp: Path, rules: dict[str, Any], stats: dict[str,
             continue
 
         rtype = str(rec.get("type") or "")
-        if rtype in ("USER_INPUT", "USER_EXPLICIT"):
+        if rtype == "SYSTEM_MESSAGE":
+            if first_sys_msg is None and not messages:
+                raw_sys = str(rec.get("content") or rec.get("text") or "")
+                cleaned_sys, hits = redact_text(raw_sys)
+                stats["redaction_hits"] += hits
+                if cleaned_sys.strip():
+                    first_sys_msg = cleaned_sys
+                    if not last_user_prompt:
+                        last_user_prompt = cleaned_sys
+        elif rtype in ("USER_INPUT", "USER_EXPLICIT"):
             raw_u = rec.get("content") or rec.get("text") or ""
             selections = MODEL_SELECTION_RE.findall(str(raw_u))
             if selections:
@@ -971,6 +981,13 @@ def normalize_antigravity_file(fp: Path, rules: dict[str, Any], stats: dict[str,
                     "content": out_str,
                 }
             )
+
+    if (
+        first_sys_msg is not None
+        and not any(m["role"] == "user" for m in messages)
+        and any(m.get("tool_calls") for m in messages)
+    ):
+        messages.insert(0, {"role": "user", "content": first_sys_msg})
 
     return (
         _finalize_conversation("antigravity", primary_model, messages, has_recovery, rules, stats) + language_records

@@ -780,3 +780,37 @@ def test_codex_zst_and_opencode_sqlite_normalize_unified_schema(tmp_path: Path):
     assert oc_out[0]["metadata"]["source"] == "opencode"
     assert oc_out[0]["metadata"]["model"] == "gpt-5.6-sol"
     assert all("DeepSeek" not in (m.get("content") or "") for m in oc_out[0]["messages"])
+
+
+def test_antigravity_session_starting_with_system_message_is_recovered(tmp_path: Path):
+    mod = load_norm_module()
+    rules = load_rules()
+    fp = _write_antigravity(
+        tmp_path,
+        [
+            {"type": "SYSTEM_MESSAGE", "content": "Investigate the auth bug and run pytest."},
+            {
+                "type": "PLANNER_RESPONSE",
+                "model": "gemini-4-neon-medium",
+                "thinking": "Check auth tests first.",
+                "response": "",
+                "tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "pytest"}}],
+            },
+            {"type": "RUN_COMMAND", "content": "10 passed"},
+            {"type": "SYSTEM_MESSAGE", "content": "Background notification noise."},
+            {
+                "type": "PLANNER_RESPONSE",
+                "model": "gemini-4-neon-medium",
+                "thinking": "All green.",
+                "response": "All 10 tests pass.",
+                "tool_calls": [],
+            },
+        ],
+    )
+    stats = mod.new_manifest_stats()
+    out = mod.normalize_antigravity_file(fp, rules, stats)
+    assert len(out) == 1
+    assert out[0]["metadata"]["source"] == "antigravity"
+    assert out[0]["metadata"]["model"] == "gemini-4-neon-medium"
+    assert out[0]["messages"][0] == {"role": "user", "content": "Investigate the auth bug and run pytest."}
+    assert all("Background notification noise" not in (m.get("content") or "") for m in out[0]["messages"])
