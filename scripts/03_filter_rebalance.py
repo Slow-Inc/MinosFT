@@ -174,9 +174,10 @@ def _strip_sigs(value: Any) -> Any:
 def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable[[str], str], quoted: list[str]) -> dict[str, Any]:
     """One message in the form the Qwen4 template takes. `quoted`: text that edits replace."""
     text = json.dumps(m, ensure_ascii=False)
-    text, tokens = CONTROL_RE.subn(r"<|\1 |>", text)
-    text, tags = TEMPLATE_TAG_RE.subn(r"<\1\2 >", text)
-    text = DOUBLE_DRIVE_URI_RE.sub(r"file:///\1:/", text)
+    text, tokens = CONTROL_RE.subn(r"<|\1 |>", text) if "<|" in text else (text, 0)
+    text, tags = TEMPLATE_TAG_RE.subn(r"<\1\2 >", text) if "<" in text else (text, 0)
+    if "file:///" in text:
+        text = DOUBLE_DRIVE_URI_RE.sub(r"file:///\1:/", text)
     m = json.loads(hide(text))
     if tokens + tags and m["role"] == "assistant":
         m["failed"] = True  # its text is no longer what the teacher wrote
@@ -475,8 +476,19 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
     quoted = [json.loads(hide(json.dumps(t, ensure_ascii=False))) for t in dict.fromkeys(t for m in source_msgs for t in _edited(m))]
     shown = [_shown(m) for m in source_msgs] if quoted else []
 
+    clean_cache: dict[tuple[int, bool], dict[str, Any]] = {}
+
     def clean(m: dict[str, Any]) -> dict[str, Any]:
         return _clean(m, meta["source"], rules, hide, quoted)
+
+    def clean_at(k: int, cleared: bool = False) -> dict[str, Any]:
+        key = (k, cleared)
+        cached = clean_cache.get(key)
+        if cached is None:
+            msg = source_msgs[k] | {"content": CLEARED} if cleared else source_msgs[k]
+            cached = _clean(msg, meta["source"], rules, hide, quoted)
+            clean_cache[key] = cached
+        return dict(cached)
 
     full = [k for k, m in enumerate(source_msgs) if m["role"] == "user" and not NOTICE_RE.match(m["content"])
             and (k == 0 or len(_request(m["content"])) >= cfg["min_anchor_chars"])]
@@ -489,9 +501,9 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             return None
         results = [k for k in range(start, end) if source_msgs[k]["role"] == "tool"]
         needed = {t for m in source_msgs[end:end + 40] for t in _edited(m)}
-        old = {k for k in results[:-cfg["keep_results"]] if not any(t in _shown(source_msgs[k]) for t in needed)}
+        old = {k for k in results[:-cfg["keep_results"]] if not any(t in (shown[k] if shown else _shown(source_msgs[k])) for t in needed)}
         recent = results[-cfg["keep_results"]] if len(results) > cfg["keep_results"] else start
-        past = [clean(m | {"content": CLEARED} if k in old else m) for k, m in enumerate(source_msgs[start:end], start)]
+        past = [clean_at(k, k in old) for k in range(start, end)]
         past = [_shortened(m, cfg["max_old_argument_chars"]) if start + n < recent - 1 else m for n, m in enumerate(past)]
         room = cfg["max_tokens"] // 2
         if count(past) <= room:
@@ -501,7 +513,14 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             return None
         head = [*past[:turns[0]], {"role": "user", "content": OMITTED}]
         room -= count(head)
-        first = next((n for n in turns[1:] if count(past[n:]) <= room), None)
+        lo, hi = 1, len(turns)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if count(past[turns[mid]:]) <= room:
+                hi = mid
+            else:
+                lo = mid + 1
+        first = turns[lo] if lo < len(turns) else None
         return None if first is None or turns.index(first) > len(turns) - MIN_LATEST_STEPS else head + past[first:]
 
     def trainable(m: dict[str, Any], effort: str) -> bool:
@@ -534,7 +553,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         window, size, end, seen, back = [], count(lead) if lead else 0, i, "", {}
         stop = next((k for k in full if k > i), len(source_msgs)) if resumed else len(source_msgs)  # the next task starts its own
         while end < stop:
-            m = clean(source_msgs[end])
+            m = clean_at(end)
             size += count([m])
             if size > cfg["max_tokens"]:
                 break
@@ -758,7 +777,7 @@ def main() -> int:
     with ProcessPoolExecutor(args.workers, initializer=_start_worker, initargs=(args.config, args.tokenizer, catalog)) as workers:
         for path in args.inputs:
             with path.open(encoding="utf-8") as f:
-                for examples in workers.map(_build_line, f, chunksize=8):
+                for examples in workers.map(_build_line, f, chunksize=1):
                     for e in examples:
                         key = hashlib.sha256(json.dumps(e["messages"], sort_keys=True).encode()).digest()
                         if key not in seen:

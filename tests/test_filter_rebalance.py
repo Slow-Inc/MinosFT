@@ -758,3 +758,19 @@ def test_regex_cleaning_and_weak_turn_checks_are_fast_on_long_non_matching_text(
     ])
     elapsed = time.perf_counter() - t0
     assert elapsed < 0.1, f"regex scan took {elapsed:.3f}s on 50k-char non-matching text"
+
+
+def test_history_binary_search_keeps_largest_fitting_suffix_without_mutating_cache(rules):
+    rules["examples"].update(max_tokens=450, keep_results=2, min_resumed_turns=2)
+    msgs = [user("implement the feature across modules"), *steps(28, text="word " * 18)]
+    examples = build(record(*msgs), rules)
+    assert len(examples) >= 2
+    for ex in examples[1:]:
+        assert ex["messages"][0]["content"] == "implement the feature across modules"
+        assert ex["messages"][1]["content"] == fr.OMITTED
+        assert count(ex["messages"]) <= rules["examples"]["max_tokens"]
+        # Ensure cached cleaned dicts never leak internal flags
+        assert all("context_only" not in m and "failed" not in m for m in ex["messages"])
+    taught_cmds = [m["tool_calls"][0]["function"]["arguments"]["command"] for m in taught(examples)]
+    assert len(taught_cmds) == len(set(taught_cmds))
+    assert taught_cmds[0] == "step0" and taught_cmds[-1] == "step27"
