@@ -8,8 +8,10 @@ from train.merge_lora_gguf import merge  # noqa: E402
 Q8 = gguf.GGMLQuantizationType.Q8_0
 
 
-def write(path, tensors, alpha=None):
+def write(path, tensors, alpha=None, shards=None):
     w = gguf.GGUFWriter(str(path), "qwen3")
+    if shards:
+        w.add_uint16("split.count", shards)
     if alpha is not None:
         w.add_float32("adapter.lora.alpha", alpha)
     for name, data, qtype in tensors:
@@ -55,3 +57,11 @@ def test_adapter_tensor_missing_from_the_base_is_refused(files):
     with pytest.raises(ValueError, match="blk.9.attn_q.weight"):
         merge(d / "base.gguf", d / "bad.gguf", d / "out.gguf")
     assert not (d / "out.gguf").exists()
+
+
+def test_a_merged_first_shard_says_that_it_stands_alone(files):
+    d, w, *_ = files
+    write(d / "shard.gguf", [("blk.0.attn_q.weight", w, Q8)], shards=2)
+    merge(d / "shard.gguf", d / "lora.gguf", d / "out.gguf")
+    assert gguf.GGUFReader(str(d / "out.gguf")).fields["split.count"].contents() == 1
+    assert gguf.GGUFReader(str(d / "shard.gguf")).fields["split.count"].contents() == 2
