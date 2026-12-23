@@ -41,7 +41,7 @@ REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL) 
 NOTICE_RE = re.compile(
     r"\s*(?:\[(?:SYSTEM NOTIFICATION|handback-send-enforce|Your previous response had)|# AGENTS\.md instructions|Base directory for this skill:"
     r"|<(?:skill>|task-notification|system-reminder|local-command|command-|bash-|environment_context|recommended_plugins"
-    r"|subagent_notification|hook_prompt|in-app-browser-context|turn_aborted)|This session is being continued|Another Claude session sent a message|Stop hook feedback|\[Request interrupted)")
+    r"|subagent_notification|hook_prompt|in-app-browser-context|turn_aborted)|Goal check-in:|This session is being continued|Another Claude session sent a message|Stop hook feedback|\[Request interrupted)")
 # These run on JSON text, so a mail may stand right after an escape such as \n
 PERSONAL_RES = ((re.compile(r"(?:(?<=\\n)|(?<=\\r)|(?<=\\t)|(?<![\\\w.+-]))(?!(?:git|no-?reply)@)[\w.+-]+@(?!example\.)(?:[\w-]+\.)+"
                             r"(?:com|org|net|edu|gov|io|dev|app|ai|co|me|info|th|jp|uk|de)(?![\w-])"), "<EMAIL>"),
@@ -65,6 +65,7 @@ WAITING_LAST_CHARS = 120
 MASK_RE = re.compile(r"\[REDACTED|<(?:EMAIL|HOST|REPO|WORKSPACE|USER)>")
 PICTURE_RE = re.compile(r"\.(?:png|jpe?g|webp|gif)$", re.IGNORECASE)
 PICTURE_RESULT_RE = re.compile(r"data:image/|'type': 'input_image'|captured screenshot", re.IGNORECASE)
+USER_IMAGE_RE = re.compile(r"\[Image:", re.IGNORECASE)
 WRITE_TOOLS = ("Write", "write", "write_file", "apply_patch")  # these may name a file that does not exist yet
 CHANGE_TOOLS = (*WRITE_TOOLS, "Edit", "edit", "edit_file")
 VERIFY_RE = re.compile(r"pytest|unittest|\b(?:npm|bun|pnpm|yarn) (?:run )?(?:test|build)|ctest|cargo (?:test|build)|\btsc\b|\bruff\b|vitest|go test"
@@ -219,6 +220,11 @@ def _portable(messages: list[dict[str, Any]], source: str, rules: dict[str, Any]
     return kept
 
 
+def _is_waiting(text: str) -> bool:
+    text = text.strip()
+    return bool(WAITING_RE.search(text if len(text) <= WAITING_MAX_CHARS else text[-WAITING_LAST_CHARS:]))
+
+
 def _mark_weak_turns(window: list[dict[str, Any]]) -> None:
     """Turns that stay as context but would teach a bad habit: to wait, to repeat, to guess a path, to describe a picture it cannot see."""
     seen, last, pictures, blind = "", set(), set(), False
@@ -226,7 +232,7 @@ def _mark_weak_turns(window: list[dict[str, Any]]) -> None:
     for m in window:
         calls = [c for c in m.get("tool_calls") or []]
         if m["role"] == "user":
-            blind = False
+            blind = bool(USER_IMAGE_RE.search(m["content"]))
         elif m["role"] == "tool":
             blind |= m["tool_call_id"] in pictures or bool(PICTURE_RESULT_RE.search(m["content"]))
         else:
@@ -237,9 +243,9 @@ def _mark_weak_turns(window: list[dict[str, Any]]) -> None:
             if gap:  # it may have learned of a file in the steps that are gone
                 named = {n.lower() for c in calls if c["function"]["name"] not in WRITE_TOOLS for n in FILE_NAME_RE.findall(json.dumps(c["function"]["arguments"], ensure_ascii=False)[:2000])}
                 guessed |= any(n not in seen for n in named)
-            text = m["content"].strip()
-            waits = not calls and WAITING_RE.search(text if len(text) <= WAITING_MAX_CHARS else text[-WAITING_LAST_CHARS:])
-            if blind or guessed or waits or keys & last or MASK_RE.search(json.dumps(m, ensure_ascii=False)):
+            waits = not calls and _is_waiting(m["content"])
+            handback = any(c["function"]["name"] == "SubagentHandback" for c in calls) and "subagenthandback" not in seen
+            if blind or guessed or waits or handback or keys & last or MASK_RE.search(json.dumps(m, ensure_ascii=False)):
                 m["failed"] = True
             last = set() if m.get("failed") and not keys & last else keys  # to try a failed call again is not to repeat it
             pictures |= {c["id"] for c in calls if any(PICTURE_RE.search(p) for p in _strings(c["function"]["arguments"]) if len(p) < 400)
@@ -289,8 +295,11 @@ def _one_turn_each(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for m in messages:
         last = joined[-1] if joined else None
         if last and last["role"] == m["role"] == "assistant" and not last.get("tool_calls"):
-            both = {key: "\n\n".join(x[key] for x in (last, m) if x.get(key)) for key in ("content", "reasoning_content")}
-            joined[-1] = m | both
+            if _is_waiting(last["content"]):
+                joined[-1] = m
+            else:
+                both = {key: "\n\n".join(x[key] for x in (last, m) if x.get(key)) for key in ("content", "reasoning_content")}
+                joined[-1] = m | both
         else:
             joined.append(m)
     return joined
@@ -391,7 +400,9 @@ def _breaks_policy(messages: list[dict[str, Any]], source: str, rules: dict[str,
         if m["role"] == "user":
             prompt = m["content"]
         elif m["role"] == "assistant":
-            text = m["content"]
+            reports = [c["function"]["arguments"].get("message", "") for c in m.get("tool_calls") or []
+                       if c["function"]["name"] == "SubagentHandback" and isinstance(c["function"]["arguments"], dict)]
+            text = "\n".join(t for t in (m["content"], *reports) if isinstance(t, str) and t)
             if norm.should_drop_thai_prose(source, text, rules):
                 return True
             if norm.has_cjk_leakage(f"{m.get('reasoning_content') or ''}\n{text}", prompt, rules):

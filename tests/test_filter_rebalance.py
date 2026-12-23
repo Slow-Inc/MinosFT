@@ -564,7 +564,8 @@ def test_a_long_private_name_is_replaced_even_inside_a_longer_word(rules):
                                     "[Your previous response had no visible output] please go on with the work now",
                                     "# AGENTS.md instructions\n\n<INSTRUCTIONS> be brief and always run the tests",
                                     "<skill>\n<name>impeccable</name> use when the user wants to design",
-                                    "Base directory for this skill: C:/skills/x and then a long text about it"])
+                                    "Base directory for this skill: C:/skills/x and then a long text about it",
+                                    "Goal check-in: «run phase 4» is still active, and evaluation has been deferred for 44 min"])
 def test_automatic_messages_are_not_requests(rules, notice):
     rules["examples"]["max_tokens"] = 300
     examples = build(record(user(notice), call(1), result(1), user("now write the release notes"), say("notes", "p")), rules)
@@ -590,3 +591,30 @@ def test_a_longer_text_that_ends_with_waiting_is_not_taught(rules):
     assert len(taught(build(record(user(), call(1), result(1), say(text, "p")), rules))) == 1
     fixed = "The queue lost jobs while waiting for a lock. " + "I changed the order and all 12 tests pass. " * 9
     assert len(taught(build(record(user(), call(1), result(1), say(fixed, "p")), rules))) == 2
+
+
+def test_turns_after_a_user_image_are_context_only(rules):
+    rules["examples"]["max_tokens"] = 300
+    msgs = [user("[Image: source: C:/Users/dev/Screenshot.png]"), say("looks broken", "p"), user("now check the logs"), say("all clean", "p")]
+    assert [m["content"] for m in taught(build(record(*msgs), rules))] == ["all clean"]
+
+
+def test_a_waiting_status_before_the_real_answer_is_not_glued_onto_it(rules):
+    rules["examples"]["max_tokens"] = 300
+    msgs = [user(), say("Waiting for the review subagents to finish.", "p1"), say("Still running the checks.", "p2"), say("All checks passed.", "p3")]
+    [m] = taught(build(record(*msgs), rules))
+    assert m["content"] == "All checks passed."
+
+
+def test_handback_without_its_instruction_is_context_only(rules):
+    rules["examples"]["max_tokens"] = 300
+    plain = [user(), call(1), result(1), named(2, "SubagentHandback", message="All checks passed.")]
+    assert [c["function"]["name"] for m in taught(build(record(*plain), rules)) for c in m.get("tool_calls") or []] == ["read"]
+    instructed = [user("Finish the check and call SubagentHandback with the report."), call(1), result(1), named(2, "SubagentHandback", message="All checks passed.")]
+    assert [c["function"]["name"] for m in taught(build(record(*instructed), rules)) for c in m.get("tool_calls") or []] == ["read", "SubagentHandback"]
+
+
+def test_thai_prose_inside_handback_from_a_dropped_source_is_rejected(rules):
+    rules["examples"]["max_tokens"] = 300
+    msgs = [user("Finish and call SubagentHandback."), named(1, "SubagentHandback", message="รีวิวเสร็จแล้ว ผ่านทุกข้อ ไม่มีปัญหาเพิ่มเติม")]
+    assert build(record(*msgs, source="claude"), rules) == []
