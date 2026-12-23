@@ -39,7 +39,16 @@ Every paper or article that a MinosFT decision relies on is listed here, in the 
 - **Benjamin Marie, "Training, Loading, and Merging QDoRA, QLoRA, and LoftQ Adapters", 2024.** [Article](https://kaitchup.substack.com/p/training-loading-and-merging-qdora)
   - Found (Mistral 7B): merging the adapter into the unquantized model keeps the perplexity. Quantizing again after the merge costs quality, and how much depends on the quantizer: NF4 clearly worse, AWQ only slightly.
   - Read: through a summary. The values are in images and were not read.
-- **What we did:** round 1 trains on `UD-Q4_K_XL`, the file that is served. The adapter is also exported unmerged, so it can be merged into another quantization of the same model. Every such merge needs its own evaluation, because our own merge into Q4 rounds away a large part of small changes (median rounding error 0.59 of the change in the probe).
+- **What we did:** round 1 trains on `UD-Q4_K_XL`, the file that is served. The adapter is also exported unmerged, so it can be merged into another quantization of the same model. Every such merge needs its own evaluation.
+
+### Merging a small change into quantized weights
+- **Suyog Gupta, Ankur Agrawal, et al., "Deep Learning with Limited Numerical Precision", ICML 2015.** [arXiv:1502.02551](https://arxiv.org/abs/1502.02551)
+  - Found: stochastic rounding (up or down at random, with odds set by the distance to each step) has an expected rounding error of zero. Networks trained with 16-bit fixed-point numbers lose little or no accuracy with it.
+  - Read: abstract and a search summary. The paper is about training, not about merging adapters.
+- **"LoTA-QAF: Lossless Ternary Adaptation for Quantization-Aware Fine-Tuning", 2025.** [arXiv:2505.18724](https://arxiv.org/abs/2505.18724)
+  - Found: merging high-precision adapter weights into low-precision weights can lose accuracy, because they get truncated. It trains ternary adapters that fit the quantized steps instead.
+  - Read: search summary only.
+- **What we did:** measured it. The attention matrices in `UD-Q4_K_XL` are Q8_0. Rounding to the nearest step kept only 8 to 36% (medians per matrix type) of the first trained adapter, because the old weights sit exactly on the steps and the change is only about 0.2% of the weights. Stochastic rounding keeps 99 to 100% of it. The price is random noise of about 0.5% of the weights, and about 0.23 of the change in the directions the adapter reads.
 
 ### How much data
 - **Jiayi Pan, Xingyao Wang, et al., "Training Software Engineering Agents and Verifiers with SWE-Gym", ICML 2025.** [arXiv:2412.21139](https://arxiv.org/abs/2412.21139)
