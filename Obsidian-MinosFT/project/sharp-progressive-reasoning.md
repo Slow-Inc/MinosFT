@@ -35,4 +35,8 @@ Real `Qwen4-35B-A3B` base-model failure references (workspace artifacts under `D
   - Zero regression on **Synthetic / Reasoning** checks,
   - No runaway loops or excessive non-progressive thinking.
 
+## 6. Explicit Data Source Policy — Why Pre-4 Gemini Is Strictly Filtered
+- **Decision (2026-12-24, developer):** Pre-4 Gemini (`gemini-1*` / `gemini-2*` / `gemini-3*`, `training_use: language_only`) is **excessively sycophantic ("ติดอวย User เกินไป")**.
+- **Rule:** Never loosen `FLATTERY_RE` in `scripts/03_filter_rebalance.py` to recover dropped pre-4 Gemini sessions (153 of 158 filtered out is intentional). Any future expansion of readable Thai/prose or `trivial`/`language` examples must come from **Gemini 4** (e.g., newly accumulated Gemini 4 sessions or recovering Gemini 4 sessions starting with `SYSTEM_MESSAGE`) or other verified non-sycophantic sources.
+
 See also: `PRODUCT.md`, `configs/filter_rules.yaml`, `docs/research/references.md`.
