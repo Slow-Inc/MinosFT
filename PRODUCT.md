@@ -20,15 +20,18 @@ MinosFT **succeeds when** the LoRA-adapted model improves **Tool-first rate** an
 - **Security-conscious:** Raw session logs never leave local disk unredacted and are strictly gitignored.
 
 ## Anti-references
-- **Naive `<think>` stripping** — cutting reasoning blocks out directly degrades reasoning quality instead of teaching `call -> observe -> fix -> verify`.
+- **Naive `<think>` stripping or flat length caps** — cutting reasoning blocks out or capping all `<think>` at a flat character limit degrades real planning and debugging capability instead of teaching `call -> observe -> fix -> verify`.
+- **Simulating everything in `<think>` before acting** — writing multi-paragraph essays or working out the whole solution in one shot before a simple read-only/inspection tool call, instead of acting directly and taking feedback from real tools.
 - **Hallucinated runtime** — accepting reasoning chains that simulate command output or guess file contents instead of calling a tool.
 - **Full-weight fine-tune as baseline** — burns VRAM and risks degrading base reasoning before proving signal with LoRA.
 - **Happy-path-only datasets** — dropping `is_error` tool results forfeits the recovery signal that teaches models to trust harness feedback.
 
 ## Core Principles
-1. **Keep `<think>` intact** — shift behavior via SFT / Distillation on real `call -> observe -> fix -> verify` trajectories, never naive block deletion.
-2. **Prioritize Recovery trajectories** — upweight examples where `is_error` is read, diagnosed, fixed, and verified.
-3. **Start with a LoRA adapter** — iterate fast, stay within local 28GB VRAM / 48GB DDR5 budget, and preserve general reasoning ability.
+1. **Keep `<think>` intact — no flat cap** — shift behavior via SFT / Distillation on real `call -> observe -> fix -> verify` trajectories, never naive block deletion or flat character caps. Complex planning must **progress forward** (architecture planning, multi-file debugging, synthesis), never spin in circular self-check loops that bloat tokens.
+2. **Never simulate or predict what a tool can answer** — do not compute, guess file contents, or predict tool outputs inside `<think>` when a tool can read or run it immediately. Stay **direct and low-overhead on simple tool calls even when `reasoning_effort` is HIGH**, and act on real tool feedback.
+3. **Teacher-grade tool use & readable style (Gemini 4 / Claude)** — use tools directly and efficiently like the teacher models, with clear, well-structured, easy-to-read responses.
+4. **Prioritize Recovery trajectories** — upweight examples where `is_error` is read, diagnosed, fixed, and verified.
+5. **Start with a LoRA adapter** — iterate fast, stay within local 28GB VRAM / 48GB DDR5 budget, and preserve general reasoning ability.
 
 ## Evaluation Metrics
 Evaluated before and after LoRA training on the same real-world task suite across Deepseek Harness, OpenCode Browser, and `Strata-xeno`:
@@ -63,15 +66,18 @@ MinosFT **ประสบความสำเร็จเมื่อ** โม�
 - **คำนึงถึงความปลอดภัย (Security-conscious):** ห้าม raw session logs ออกจากเครื่องโดยไม่ผ่านการ redact และกันออกจาก Git อย่างเคร่งครัด
 
 ## สิ่งที่ไม่ควรทำ (Anti-references)
-- **การตัด `<think>` ทิ้งดื้อๆ** — การหั่น reasoning block ออกมักทำให้คุณภาพการคิดตกแทนที่จะสอนจังหวะ `call -> observe -> fix -> verify`
+- **การตัด `<think>` ทิ้งดื้อๆ หรือตั้ง flat length cap** — การหั่น reasoning block ออกหรือตัดทุก `<think>` ที่ความยาวคงที่จะทำลายความสามารถในการวางแผนและดีบักจริง แทนที่จะสอนจังหวะ `call -> observe -> fix -> verify`
+- **การทดทุกอย่างในหัวก่อนลงมือทำทีเดียว** — การคิดเวิ่นเว้อหลายย่อหน้าหรือจำลองแผนทั้งหมดใน `<think>` ก่อนเรียกเครื่องมืออ่าน/ตรวจข้อมูลธรรมดา แทนที่จะลงมือเรียกเครื่องมือตรงไปตรงมาแล้วรับ feedback จริงมาทำต่อ
 - **Hallucinated runtime** — การยอมรับลำดับความคิดที่จำลองผลคำสั่งหรือเดาเนื้อหาไฟล์เองแทนการเรียก Tool
 - **เริ่มจาก full-weight fine-tune** — เปลือง VRAM และเสี่ยงทำให้ความสามารถ reasoning เดิมเสื่อมก่อนพิสูจน์ผลด้วย LoRA
 - **ชุดข้อมูลที่มีแต่ happy path** — การทิ้งตัวอย่าง `is_error` ทำให้เสียสัญญาณการกู้คืนที่สอนให้โมเดลเชื่อ feedback ของ harness
 
-## หลักการออกแบบ 3 ข้อ
-1. **ไม่ตัด `<think>` ทิ้งดื้อๆ** — เปลี่ยนพฤติกรรมผ่าน SFT / Distillation จาก trajectory จริงที่มีจังหวะ `call -> observe -> fix -> verify`
-2. **เก็บ Recovery trajectories เป็นหลัก** — ถ่วงน้ำหนักตัวอย่างที่เจอ `is_error` แล้วอ่าน error จริงก่อนแก้จนผ่าน
-3. **เริ่มจาก LoRA adapter** — วนรอบทดลองเร็ว คุม VRAM บนเครื่อง 28GB VRAM / 48GB DDR5 และคุมไม่ให้ความสามารถใช้เหตุผลเดิมเสื่อม
+## หลักการออกแบบ 5 ข้อ
+1. **ไม่ตัด `<think>` ทิ้งดื้อๆ และไม่ตั้ง flat length cap** — เปลี่ยนพฤติกรรมผ่าน SFT / Distillation จาก trajectory จริงที่มีจังหวะ `call -> observe -> fix -> verify` การคิดวางแผนซับซ้อนต้อง **คืบหน้าไปข้างหน้าจริง** ไม่ใช่การวนตรวจสอบตัวเองซ้ำๆ จน token บาน
+2. **ไม่คิด/ทดในหัวหรือคาดการณ์ผลของเครื่องมือเอง** — ถ้าเครื่องมืออ่านหรือรันให้คำตอบได้ทันที ต้องเรียกใช้ตรงๆ แล้วรับ feedback จริงแทนการเดา และต้อง **ตรงไปตรงมา ไม่คิดเยอะในงานง่ายๆ (เช่นเรียก Tool) แม้จะตั้ง `reasoning_effort` ไว้สูงก็ตาม**
+3. **ใช้ Tool อย่างมีประสิทธิภาพและตอบอ่านง่ายสไตล์ Gemini 4 / Claude** — ใช้เครื่องมือตรงไปตรงมาเหมือน Teacher Model พร้อมการจัดโครงสร้างคำตอบที่ชัดเจน อ่านง่าย
+4. **เก็บ Recovery trajectories เป็นหลัก** — ถ่วงน้ำหนักตัวอย่างที่เจอ `is_error` แล้วอ่าน error จริงก่อนแก้จนผ่าน
+5. **เริ่มจาก LoRA adapter** — วนรอบทดลองเร็ว คุม VRAM บนเครื่อง 28GB VRAM / 48GB DDR5 และคุมไม่ให้ความสามารถใช้เหตุผลเดิมเสื่อม
 
 ## ตัวชี้วัดการประเมินผล (Evaluation Metrics)
 เทียบผลก่อนและหลังเทรน LoRA บนชุดโจทย์จริงชุดเดียวกันภายใต้ Deepseek Harness, OpenCode Browser และ `Strata-xeno`:

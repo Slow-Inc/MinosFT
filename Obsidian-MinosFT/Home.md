@@ -7,7 +7,7 @@
 _(none recorded yet — add a note when a working preference or correction comes up)_
 
 ## project — ongoing goals / constraints not derivable from the code
-_(none recorded yet — add a note when an ongoing goal, constraint, or decision context emerges)_
+- [[project/sharp-progressive-reasoning]] — North star for `<think>`: sharp, direct tool-first reasoning with real tool feedback; **no flat length cap** (keep progressive long planning, cut only unnecessary/bloated pre-lookup thinking and circular loops).
 
 ## reference — pointers to external resources (URLs, dashboards, tickets)
 _(none recorded yet — add a note pointing to key dashboards, docs, or tickets)_
