@@ -371,3 +371,8 @@ def test_real_mail_addresses_are_masked_and_look_alikes_stay(rules):
     [ex] = build(record(user("please check " + "\n".join(real + fine)), say("done", "t")), rules)
     text = ex["messages"][0]["content"]
     assert text.count("<EMAIL>") == 4 and not any(r in text for r in real) and all(f in text for f in fine)
+
+
+def test_mobile_numbers_are_replaced_and_other_digits_stay(rules):
+    [ex] = build(record(user('phone: "081-234-5678" or 0812345678, id 0812345678901, call_0812345678ab, 1.0812345678'), say("done", "t")), rules)
+    assert ex["messages"][0]["content"] == 'phone: "080-000-0000" or 080-000-0000, id 0812345678901, call_0812345678ab, 1.0812345678'

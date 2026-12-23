@@ -44,6 +44,7 @@ NOTICE_RE = re.compile(
 # These run on JSON text, so a mail may stand right after an escape such as \n
 PERSONAL_RES = ((re.compile(r"(?:(?<=\\n)|(?<=\\r)|(?<=\\t)|(?<![\\\w.+-]))(?!(?:git|no-?reply)@)[\w.+-]+@(?!example\.)(?:[\w-]+\.)+"
                             r"(?:com|org|net|edu|gov|io|dev|app|ai|co|me|info|th|jp|uk|de)(?![\w-])"), "<EMAIL>"),
+                (re.compile(r"(?<![\w.-])0[689]\d-?\d{3}-?\d{4}(?![\w-]|\.\d)"), "080-000-0000"),
                 (re.compile(r"(?<![A-Za-z0-9])DESKTOP-[A-Z0-9]{7}(?![A-Za-z0-9])", re.IGNORECASE), "<HOST>"))
 HEADLINES_RE = re.compile(r"(?:\s*\*\*[^*\n]+\*\*\s*)+")  # Codex logs only the titles of its thinking
 STAMP_RE = re.compile(r"(?:(?:Created|Completed) At: \S+\s*\n)+")  # Antigravity puts it above every tool result
