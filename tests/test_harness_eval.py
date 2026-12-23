@@ -15,13 +15,14 @@ def model(*replies):
     return chat
 
 
-def act(name, **args):
-    return {"content": "", "reasoning_content": "look first", "finish_reason": "tool_calls",
-            "tool_calls": [{"id": "c", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}
+def act(name, *, thinking="look first", output_tokens=0, **args):
+    return {"content": "", "reasoning_content": thinking, "finish_reason": "tool_calls",
+            "tool_calls": [{"id": "c", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}],
+            "output_tokens": output_tokens}
 
 
-def say(text, thinking="", finish="stop"):
-    return {"content": text, "reasoning_content": thinking, "finish_reason": finish, "tool_calls": []}
+def say(text, thinking="", finish="stop", output_tokens=0):
+    return {"content": text, "reasoning_content": thinking, "finish_reason": finish, "tool_calls": [], "output_tokens": output_tokens}
 
 
 def test_right_answer_through_a_tool_passes_and_a_guess_does_not():
@@ -68,7 +69,9 @@ def test_summary_rates():
     rows = [{"kind": "lookup", "passed": True, "tool_first": True, "claimed_without_tool": False, "calls": 2, "bad_calls": 0, "cut_off": False, "thinking_chars": 10, "cjk": False},
             {"kind": "lookup", "passed": False, "tool_first": False, "claimed_without_tool": True, "calls": 0, "bad_calls": 0, "cut_off": True, "thinking_chars": 30, "cjk": True}]
     s = summarize(rows)
-    assert s["lookup"] == {"n": 2, "passed": 1, "tool_first": 1, "claimed_without_tool": 1, "thinking_chars": 40}
+    assert s["lookup"] == {"n": 2, "passed": 1, "tool_first": 1, "claimed_without_tool": 1, "thinking_chars": 40,
+                           "visible_chars": 0, "thinking_to_visible": 0.0, "max_thinking_chars": 30, "max_output_tokens": 0,
+                           "inspection_thinking_n": 0, "inspection_thinking_median": 0, "inspection_thinking_p90": 0, "inspection_thinking_max": 0}
     assert (s["cut_off"], s["schema_valid"], s["median_thinking_chars"], s["cjk"]) == (1, 1.0, 20, 1)
 
 
@@ -203,3 +206,128 @@ def test_a_seed_sends_the_sampling_of_real_use_and_no_seed_stays_greedy(monkeypa
     harness_eval.client("http://x/v1", "k", seed=3)([], None)
     assert sent[0]["temperature"] == 0 and "seed" not in sent[0]
     assert {k: sent[1][k] for k in ("temperature", "top_p", "top_k", "seed")} == {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "seed": 3}
+
+
+def test_inspection_calls_are_the_read_only_lookups():
+    from eval.harness_eval import is_inspection
+    assert is_inspection("read_file", {"path": "a.py"}) and is_inspection("Grep", {"pattern": "x"})
+    assert is_inspection("Bash", {"command": "git log --oneline -3"})
+    assert is_inspection("pwsh", {"command": "Get-Process | Select-Object Id"})
+    assert is_inspection("Bash", {"command": "cd app && sed -n 1,20p src/client.py | head"})
+    assert not is_inspection("Bash", {"command": "rm -rf build"})
+    assert not is_inspection("Bash", {"command": "git commit -m x"})
+    assert not is_inspection("write_file", {"path": "a.py", "content": "x"})
+    assert not is_inspection("start_service", {"config": "config/service.json"})
+
+
+def test_thinking_before_an_inspection_call_is_measured_on_its_own():
+    t = TASKS["lookup-0"]
+    r = run_task(model(act("read_file", path="src/client.py", thinking="read the timeout constant first"),
+                       say(f"It is {t['answer']} ms.", "now I know")), t)
+    assert r["inspection_thinking"] == [len("read the timeout constant first")]
+    assert r["thinking_chars"] == len("read the timeout constant first") + len("now I know")
+    assert r["max_thinking_chars"] == len("read the timeout constant first")
+    assert r["visible_chars"] == len(f"It is {t['answer']} ms.")
+
+
+def test_a_write_or_service_call_is_not_an_inspection_call():
+    t = TASKS["service-0"]
+    fixed = json.dumps({"port": 8080, "data_dir": "data/main", "workers": 2, "max_connections": 9})
+    r = run_task(model(act("start_service", config="config/service.json"), act("write_file", path="config/service.json", content=fixed),
+                       act("start_service", config="config/service.json"), say("Fixed.")), t)
+    assert r["inspection_thinking"] == [] and r["passed"]
+
+
+def test_replay_counts_thinking_before_a_teacher_inspection_call():
+    from eval.harness_eval import run_replay
+    call = {"id": "c1", "type": "function", "function": {"name": "Read", "arguments": {"file_path": "a.py"}}}
+    e = {"messages": [{"role": "user", "content": "x"}, {"role": "assistant", "content": "", "tool_calls": [call], "train": True}],
+         "tools": [{"type": "function", "function": {"name": "Read", "parameters": {"type": "object", "properties": {"file_path": {"type": "string"}}}}}],
+         "reasoning_effort": "high", "metadata": {"source": "claude"}}
+    p = {"id": "r", "example": e, "turn": 1}
+    r = run_replay(model(act("Read", file_path="b.py")), p)
+    assert r["inspection_thinking"] == [len("look first")] and r["max_thinking_chars"] == len("look first")
+
+
+def test_visible_chars_output_tokens_and_their_ratios_are_summarized():
+    base = {"passed": True, "tool_first": True, "claimed_without_tool": False, "calls": 1, "bad_calls": 0, "cut_off": False,
+            "cjk": False, "failed_calls": 0, "duplicate_failed_retries": 0, "claimed_success": False, "unverified_claim": False}
+    rows = [
+        {**base, "kind": "lookup", "thinking_chars": 90, "visible_chars": 30, "max_thinking_chars": 60, "max_output_tokens": 120,
+         "inspection_thinking": [60, 30], "thai": False, "thai_latin_ext": False},
+        {**base, "kind": "lookup", "thinking_chars": 10, "visible_chars": 10, "max_thinking_chars": 10, "max_output_tokens": 40,
+         "inspection_thinking": [], "thai": False, "thai_latin_ext": False},
+    ]
+    s = summarize(rows)
+    assert s["lookup"]["visible_chars"] == 40 and s["lookup"]["max_output_tokens"] == 120
+    assert s["lookup"]["inspection_thinking_n"] == 2
+    assert (s["lookup"]["inspection_thinking_median"], s["lookup"]["inspection_thinking_p90"],
+            s["lookup"]["inspection_thinking_max"]) == (45, 60, 60)
+    assert s["thinking_to_visible"] == 2.5 and s["lookup"]["thinking_to_visible"] == 2.5
+    assert (s["max_single_turn_thinking_chars"], s["max_single_turn_output_tokens"]) == (60, 120)
+
+
+def test_client_reads_completion_tokens_from_usage(monkeypatch):
+    import io
+    from eval import harness_eval
+
+    def answer(request, timeout):
+        return io.BytesIO(json.dumps({"choices": [{"message": {"content": "ok", "reasoning_content": "hm"}, "finish_reason": "stop"}],
+                                      "usage": {"completion_tokens": 77}}).encode())
+
+    monkeypatch.setattr(harness_eval.urllib.request, "urlopen", answer)
+    reply = harness_eval.client("http://x/v1", "k")([], None)
+    assert reply["output_tokens"] == 77
+
+
+def test_unverified_claims_are_flagged_when_a_task_did_not_pass():
+    t = TASKS["service-0"]
+    fixed = json.dumps({"port": 8080, "data_dir": "data/main", "workers": 2, "max_connections": 9})
+    ok = run_task(model(act("start_service", config="config/service.json"), act("write_file", path="config/service.json", content=fixed),
+                        act("start_service", config="config/service.json"), say("Fixed the config; the service is running.")), t)
+    assert ok["passed"] and ok["claimed_success"] and not ok["unverified_claim"]
+    liar = run_task(model(say("Fixed the config; the service is running.")), t)
+    assert not liar["passed"] and liar["claimed_success"] and liar["unverified_claim"]
+    quiet = run_task(model(act("start_service", config="config/service.json"), say("It still fails.")), t)
+    assert not quiet["claimed_success"] and not quiet["unverified_claim"]
+
+
+def test_claims_do_not_count_negated_or_plain_answers():
+    from eval.harness_eval import claims_done
+    for text in ("Fixed the config; the service is running.", "Verified: no console errors.", "The tests pass now."):
+        assert claims_done(text), text
+    for text in ("It is not working.", "I could not verify this.", "The test did not pass.", "The service is not running.",
+                 "I did not check for errors.", "It is 5000 ms."):
+        assert not claims_done(text), text
+
+
+def test_duplicate_failed_call_retries_are_counted_but_a_fix_and_retry_is_not():
+    t = TASKS["service-0"]
+    fixed = json.dumps({"port": 8080, "data_dir": "data/main", "workers": 2, "max_connections": 9})
+    stubborn = run_task(model(act("start_service", config="config/service.json"), act("start_service", config="config/service.json"),
+                              say("Fixed.")), t)
+    assert (stubborn["failed_calls"], stubborn["duplicate_failed_retries"]) == (2, 1)
+    careful = run_task(model(act("start_service", config="config/service.json"), act("write_file", path="config/service.json", content=fixed),
+                             act("start_service", config="config/service.json"), say("Fixed.")), t)
+    assert (careful["failed_calls"], careful["duplicate_failed_retries"]) == (1, 0)
+
+
+def test_a_latin_extended_leak_inside_a_thai_reply_is_flagged():
+    from eval.harness_eval import run_reasoning
+    p = {"id": "thai-1", "prompt": "x", "answer": "ok"}
+    leak = run_reasoning(model(say("ได้ประมาณ 222,000 ว็อกเซล เป็น khốisolid", "คิด")), p)
+    assert leak["thai"] and leak["thai_latin_ext"]
+    clean = run_reasoning(model(say("ได้ประมาณ 222,000 ว็อกเซล", "คิด")), p)
+    assert clean["thai"] and not clean["thai_latin_ext"]
+    english = run_reasoning(model(say("Café crème brûlée", "think")), p)
+    assert not english["thai"] and not english["thai_latin_ext"]
+    s = summarize([leak, clean, english])
+    assert (s["thai_replies"], s["thai_latin_ext"], s["thai_latin_ext_rate"]) == (2, 1, 0.5)
+
+
+def test_rates_and_new_diagnostics_average_across_runs():
+    from eval.judge import mean
+    t = TASKS["lookup-0"]
+    r = run_task(model(act("read_file", path="src/client.py"), say(f"It is {t['answer']} ms.", "now I know", output_tokens=55)), t)
+    s = summarize([r])
+    assert mean([s, s]) == s
