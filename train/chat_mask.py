@@ -33,11 +33,12 @@ def assistant_labels(ids: list[int], header: list[int], end_id: int, trained: li
     return labels
 
 
-def focus(labels: list[int], close_id: int, head: int | None = None, tail: int = 16, thinking: bool = True) -> list[int]:
+def focus(labels: list[int], close_id: int, head: int | None = None, tail: int = 16, thinking: bool = True,
+          call_id: int | None = None) -> list[int]:
     """Keep the labels that carry a decision.
 
-    A turn longer than `head` + `tail` tokens after its thinking is taught by its start (which tool, on what) and its end, not by
-    the file it writes in between. With `thinking` off, the thinking stays in the text as context and gets no labels.
+    After the thinking, the text and each call (`call_id` opens one) are parts. A part longer than `head` + `tail` tokens is taught
+    by its start (which tool, on what) and its end, not by the file it writes in between. With `thinking` off, the thinking stays in the text as context and gets no labels.
     """
     out, i = list(labels), 0
     while i < len(labels):
@@ -48,8 +49,10 @@ def focus(labels: list[int], close_id: int, head: int | None = None, tail: int =
         body = labels.index(close_id, i, end) + 1
         if not thinking:
             out[i:body] = [IGNORE] * (body - i)
-        if head is not None and end - body > head + tail:
-            out[body + head:end - tail] = [IGNORE] * (end - tail - body - head)
+        parts = [body, *(j for j in range(body + 1, end) if labels[j] == call_id), end]
+        for start, stop in zip(parts, parts[1:]):
+            if head is not None and stop - start > head + tail:
+                out[start + head:stop - tail] = [IGNORE] * (stop - tail - start - head)
         i = end
     return out
 
@@ -67,4 +70,5 @@ def encode(example: dict, tok, head: int | None = None, thinking: bool = True) -
     header = tok("<|im_start|>assistant\n", add_special_tokens=False)["input_ids"]
     end = tok.convert_tokens_to_ids("<|im_end|>")
     labels = assistant_labels(ids, header, end, [m["train"] for m in example["messages"] if m["role"] == "assistant"])
-    return {"input_ids": ids, "labels": focus(labels, tok.convert_tokens_to_ids("</think>"), head, thinking=thinking)}
+    return {"input_ids": ids, "labels": focus(labels, tok.convert_tokens_to_ids("</think>"), head, thinking=thinking,
+                                              call_id=tok.convert_tokens_to_ids("<tool_call>"))}

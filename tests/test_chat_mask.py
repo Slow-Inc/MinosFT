@@ -60,3 +60,11 @@ def test_thinking_can_stay_in_the_text_without_being_taught():
     ids = turn(ASSISTANT, THINK, 70, 71, CLOSE, 60) + turn(ASSISTANT, THINK, 72, CLOSE, 61)
     labels = focus(assistant_labels(ids, HEADER, END), CLOSE, thinking=False)
     assert [x for x in labels if x != IGNORE] == [60, END, 61, END]
+
+
+def test_every_call_of_a_long_turn_keeps_its_own_start():
+    from train.chat_mask import focus
+    CALL = 6
+    ids = turn(ASSISTANT, THINK, CLOSE, 50, CALL, *range(100, 120), CALL, *range(200, 220))
+    labels = focus(assistant_labels(ids, HEADER, END), CLOSE, head=3, tail=1, call_id=CALL)
+    assert [x for x in labels if x != IGNORE] == [THINK, CLOSE, 50, CALL, 100, 101, 119, CALL, 200, 201, END]

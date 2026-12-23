@@ -14,6 +14,8 @@ from transformers import PreTrainedTokenizerFast
 
 from train.chat_mask import IGNORE, encode
 
+HEAD = 384  # --label-head of the training run
+
 
 def main() -> None:
     folder, limit = Path(sys.argv[1]), int(sys.argv[2])
@@ -27,6 +29,10 @@ def main() -> None:
             if n == 0:
                 print(path.name, "ids", hashlib.sha256(json.dumps(row["input_ids"]).encode()).hexdigest())
             learned = [x for x in row["labels"] if x != IGNORE]
+            for thinking in (True, False):  # the short labels of a run must still teach the name of every tool
+                short = tok.decode([x for x in encode(e, tok, HEAD, thinking)["labels"] if x != IGNORE])
+                named = [f"<function={c['function']['name']}>" for m in e["messages"] if m.get("train") for c in m.get("tool_calls") or []]
+                assert all(short.count(name) >= named.count(name) for name in named), (path.name, n, "a tool name is not taught")
             text = tok.decode(learned)
             opened, closed = (learned.count(tok.convert_tokens_to_ids(t)) for t in ("<think>", "</think>"))
             turns = text.split("<|im_end|>")[:-1]
