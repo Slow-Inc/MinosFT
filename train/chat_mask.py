@@ -33,16 +33,38 @@ def assistant_labels(ids: list[int], header: list[int], end_id: int, trained: li
     return labels
 
 
+def focus(labels: list[int], close_id: int, head: int | None = None, tail: int = 16, thinking: bool = True) -> list[int]:
+    """Keep the labels that carry a decision.
+
+    A turn longer than `head` + `tail` tokens after its thinking is taught by its start (which tool, on what) and its end, not by
+    the file it writes in between. With `thinking` off, the thinking stays in the text as context and gets no labels.
+    """
+    out, i = list(labels), 0
+    while i < len(labels):
+        if labels[i] == IGNORE:
+            i += 1
+            continue
+        end = next((j for j in range(i, len(labels)) if labels[j] == IGNORE), len(labels))
+        body = labels.index(close_id, i, end) + 1
+        if not thinking:
+            out[i:body] = [IGNORE] * (body - i)
+        if head is not None and end - body > head + tail:
+            out[body + head:end - tail] = [IGNORE] * (end - tail - body - head)
+        i = end
+    return out
+
+
 def epochs_that_fit(minutes: float, seconds_per_token: float, tokens: int, most: float) -> float:
     """How many epochs fit in the time, so that the learning rate schedule reaches its end before the deadline."""
     return min(most, round(60 * minutes / (seconds_per_token * tokens), 2))
 
 
-def encode(example: dict, tok) -> dict[str, list[int]]:
-    """Token ids and labels of one line written by scripts/03_filter_rebalance.py."""
+def encode(example: dict, tok, head: int | None = None, thinking: bool = True) -> dict[str, list[int]]:
+    """Token ids and labels of one line written by scripts/03_filter_rebalance.py. `head`, `thinking`: see `focus`."""
     text = tok.apply_chat_template(example["messages"], tools=example["tools"] or None,
                                    reasoning_effort=example["reasoning_effort"], tokenize=False)
     ids = tok(text, add_special_tokens=False)["input_ids"]
     header = tok("<|im_start|>assistant\n", add_special_tokens=False)["input_ids"]
     end = tok.convert_tokens_to_ids("<|im_end|>")
-    return {"input_ids": ids, "labels": assistant_labels(ids, header, end, [m["train"] for m in example["messages"] if m["role"] == "assistant"])}
+    labels = assistant_labels(ids, header, end, [m["train"] for m in example["messages"] if m["role"] == "assistant"])
+    return {"input_ids": ids, "labels": focus(labels, tok.convert_tokens_to_ids("</think>"), head, thinking=thinking)}

@@ -39,6 +39,8 @@ ap.add_argument("--save-every", type=int, default=25)
 ap.add_argument("--max-steps", type=int, default=-1, help="for a speed and memory probe")
 ap.add_argument("--deadline-min", type=float, default=1e9, help="stop and export before this many minutes")
 ap.add_argument("--expect-ids", help="sha256 printed by check_dataset for the first training example")
+ap.add_argument("--label-head", type=int, help="teach only this many tokens at the start of a long turn, and its last 16")
+ap.add_argument("--context-thinking", nargs="*", default=[], help="sources whose thinking is context and is not taught")
 ap.add_argument("--resume", action="store_true")
 args = ap.parse_args()
 args.out.mkdir(parents=True, exist_ok=True)
@@ -67,8 +69,10 @@ save(vram_after_load_gb=round(torch.cuda.memory_allocated() / 2**30, 2))
 text_tok = getattr(tok, "tokenizer", tok)
 
 
-def rows(path: Path) -> list[dict]:
-    out = [encode(json.loads(line), text_tok) for line in path.open(encoding="utf-8")]
+def rows(path: Path, context_thinking: list[str] | None) -> list[dict]:
+    """None: no thinking is taught, whatever the source. That makes the validation loss the same measure in every run."""
+    out = [encode(e, text_tok, args.label_head, context_thinking is not None and e["metadata"]["source"] not in context_thinking)
+           for e in map(json.loads, path.open(encoding="utf-8"))]
     assert all(len(r["input_ids"]) <= args.max_tokens and any(x != IGNORE for x in r["labels"]) for r in out)
     return out
 
@@ -86,7 +90,7 @@ def weighted(data: list[dict]) -> list[dict]:
     return longest + [r for r in data if not any(r is x for x in longest)]
 
 
-train, val = weighted(rows(args.data)), sorted(rows(args.val), key=lambda r: len(r["input_ids"]))[::3]
+train, val = weighted(rows(args.data, args.context_thinking)), sorted(rows(args.val, None), key=lambda r: len(r["input_ids"]))[::3]
 save(examples=len(train), tokens=sum(len(r["input_ids"]) for r in train),
      trained_tokens=sum(x != IGNORE for r in train for x in r["labels"]), val_examples=len(val))
 

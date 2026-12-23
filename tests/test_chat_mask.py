@@ -42,3 +42,21 @@ def test_epochs_are_lowered_to_the_time_there_is():
     from train.chat_mask import epochs_that_fit
     assert epochs_that_fit(minutes=100, seconds_per_token=0.001, tokens=2_000_000, most=2) == 2
     assert epochs_that_fit(minutes=50, seconds_per_token=0.001, tokens=2_000_000, most=2) == 1.5
+
+
+THINK, CLOSE = 4, 5
+
+
+def test_a_long_turn_is_taught_by_its_start_and_its_end():
+    from train.chat_mask import focus
+    ids = turn(ASSISTANT, THINK, CLOSE, *range(100, 120)) + turn(ASSISTANT, THINK, CLOSE, 60, 61)
+    labels = focus(assistant_labels(ids, HEADER, END), CLOSE, head=4, tail=2)
+    assert [x for x in labels if x != IGNORE] == [THINK, CLOSE, 100, 101, 102, 103, 119, END, THINK, CLOSE, 60, 61, END]
+    assert labels[3 + 2 + 4] == IGNORE and len(labels) == len(ids)
+
+
+def test_thinking_can_stay_in_the_text_without_being_taught():
+    from train.chat_mask import focus
+    ids = turn(ASSISTANT, THINK, 70, 71, CLOSE, 60) + turn(ASSISTANT, THINK, 72, CLOSE, 61)
+    labels = focus(assistant_labels(ids, HEADER, END), CLOSE, thinking=False)
+    assert [x for x in labels if x != IGNORE] == [60, END, 61, END]
