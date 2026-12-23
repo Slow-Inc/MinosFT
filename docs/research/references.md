@@ -31,6 +31,16 @@ Every paper or article that a MinosFT decision relies on is listed here, in the 
   - Read: full text.
 - **What we did:** small batches. **We depart from the layer advice:** the expert layers stay frozen, because they are stored at 4 to 6 bits and Strata's merged file keeps those types. If round 1 learns too little, this is the first setting to question.
 
+### Which quantization to train on
+- **Yoshiki Kubota, Hirotada Honda, et al., "Cross-Version Δ-Transfer of QLoRA-Trained Adapters", EMNLP 2026.** [Paper](https://aclanthology.org/2026.emnlp-main.1332.pdf)
+  - Found: adapters trained on a 4-bit (NF4) base and then used on a 16-bit base of the next model version score close to adapters trained in 16-bit: the gap is at most 0.02 on 54 of 60 settings (Llama 3, Mistral, Qwen2; 7-8B). The same 4-bit-trained adapter served on a 4-bit base instead of a 16-bit one stays within 0.02 on 53 of 60. One multiple-choice task (CommonsenseQA) lost clearly.
+  - Read: abstract, sections 1 and 5, Table 5, Appendix D and E in part.
+  - Limits: NF4 and 16-bit only, no GGUF types, no mixture-of-experts model, no tool-use task.
+- **Benjamin Marie, "Training, Loading, and Merging QDoRA, QLoRA, and LoftQ Adapters", 2024.** [Article](https://kaitchup.substack.com/p/training-loading-and-merging-qdora)
+  - Found (Mistral 7B): merging the adapter into the unquantized model keeps the perplexity. Quantizing again after the merge costs quality, and how much depends on the quantizer: NF4 clearly worse, AWQ only slightly.
+  - Read: through a summary. The values are in images and were not read.
+- **What we did:** round 1 trains on `UD-Q4_K_XL`, the file that is served. The adapter is also exported unmerged, so it can be merged into another quantization of the same model. Every such merge needs its own evaluation, because our own merge into Q4 rounds away a large part of small changes (median rounding error 0.59 of the change in the probe).
+
 ### How much data
 - **Jiayi Pan, Xingyao Wang, et al., "Training Software Engineering Agents and Verifiers with SWE-Gym", ICML 2025.** [arXiv:2412.21139](https://arxiv.org/abs/2412.21139)
   - Found: 491 successful trajectories raised Qwen2.5-Coder-32B from 7.0 to 20.6 on SWE-Bench Verified, with full fine-tuning for up to 5 epochs.
