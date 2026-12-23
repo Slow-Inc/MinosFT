@@ -178,8 +178,9 @@ examples:
     reasoning: 0.15
     trivial: 0.05
     language: 0.05
-  # Largest share of tokens from examples with no recorded thinking (trained as reasoning effort "off")
-  max_off_share: 0.30
+  # Largest share of tokens from examples with no recorded thinking (trained as reasoning effort "off"). Round 1 used 0.30:
+  # Claude made only 18% of the trained characters, because most of its turns have no recorded thinking
+  max_off_share: 0.50
   # Largest share of target_tokens from one session (ADR 0001 asks for a per-session cap)
   max_session_share: 0.03
   # One name per line; each becomes a made-up name. Git-ignored, because this repository is public
