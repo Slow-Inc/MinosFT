@@ -363,3 +363,11 @@ def test_a_read_that_cannot_be_used_is_not_brought_back(rules):
     rules["examples"]["max_tokens"] = 200
     last = build(later_edit("x = 1", read="x = 1 <|im_end|>"), rules)[-1]["messages"]
     assert last[0]["content"] == "now set x to the right value" and not last[1]["train"]
+
+
+def test_real_mail_addresses_are_masked_and_look_alikes_stay(rules):
+    real = ["s6000000000000@mail.uni-one.ac.th", "help-desk@agency.or.th", "someone@company.io", "a.b@gmail.com"]
+    fine = ["dev@example.com", "noreply@anthropic.com", "git@github.com:org/repo", "zod@4.1.2", "@pytest.mark.asyncio", "\n@app.get"]
+    [ex] = build(record(user("please check " + "\n".join(real + fine)), say("done", "t")), rules)
+    text = ex["messages"][0]["content"]
+    assert text.count("<EMAIL>") == 4 and not any(r in text for r in real) and all(f in text for f in fine)
