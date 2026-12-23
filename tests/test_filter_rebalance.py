@@ -119,6 +119,20 @@ def test_thai_prose_from_other_sources_and_cjk_are_rejected(rules):
     assert len(build(record(user(), say("สวัสดีครับ", "t"), source="antigravity"), rules)) == 1
 
 
+def test_gemini_enterprise_generated_thai_prose_and_trivial_are_kept(rules):
+    thai = "สำหรับทีมขนาดห้าคน ผมเลือก Modular Monolith เพราะแยกโมดูลได้ก่อนโดยไม่ต้องรับความซับซ้อนของ network boundary ตั้งแต่ต้น"
+    rec = record(user("ช่วยเปรียบเทียบทางเลือกสถาปัตยกรรมสำหรับทีมเริ่มต้น"), say(thai), source="gemini_enterprise", use="language_only", weight=1.5)
+    rec["metadata"]["model"] = "gemini-4-neon-enterprise"
+    [ex] = build(rec, rules)
+    assert ex["metadata"]["slice"] == "language"
+    trivial = record(user("What does HTTP 404 mean?"), say("Not Found: the server has no resource at that URL."), source="gemini_enterprise", use="full", weight=1.0)
+    trivial["metadata"]["model"] = "gemini-4-carbon-enterprise"
+    [ex2] = build(trivial, rules)
+    assert ex2["metadata"]["slice"] == "trivial"
+    flatter = record(user("ช่วยเปรียบเทียบทางเลือกสถาปัตยกรรมสำหรับทีมเริ่มต้น"), say("คำถามนี้ถูกต้องที่สุดครับ " + thai), source="gemini_enterprise", use="language_only", weight=1.5)
+    assert build(flatter, rules) == []
+
+
 def _pool(n, slice_, tokens=10, session=None):
     return [{"messages": [user(f"{slice_} {i}")], "reasoning_effort": "high", "metadata": {"slice": slice_, "weight": 1.0, "tokens": tokens,
              "source": "claude", "session": session or f"{slice_}{i}"}} for i in range(n)]

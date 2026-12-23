@@ -42,6 +42,21 @@ sources:
       "gemini-[123]*": 0.5
     rebalance_weight: 2.0
 
+  # Generated Gemini 4 prose (Neon/Argon/Carbon/Hydrogen) collected via Gemini Enterprise and validated under
+  # data/interim. This is NOT a session log: provenance stays "gemini_enterprise"; never relabel it as antigravity.
+  gemini_enterprise:
+    enabled: true
+    format: "generated_jsonl"
+    description: "Gemini 4 generated prose collected via Gemini Enterprise (language/trivial candidates; no tools, no logs)"
+    model_allowlist:
+      - "gemini-4-*"
+    model_weights:
+      "gemini-4-neon-*": 1.5
+      "gemini-4-argon-*": 1.5
+      "gemini-4-carbon-*": 1.0
+      "gemini-4-hydrogen-*": 0.6
+    rebalance_weight: 1.5
+
   claude:
     enabled: true
     path: "~/.claude/projects"
@@ -127,6 +142,7 @@ truncation:
 language_policy:
   thai_prose_allowed_sources:
     - "antigravity"
+    - "gemini_enterprise"
   drop_thai_prose_from_sources:
     - "claude"
     - "codex"
