@@ -39,7 +39,8 @@ FAILURE_RE = re.compile(
     re.MULTILINE | re.IGNORECASE)
 REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)  # Antigravity's wrapper
 NOTICE_RE = re.compile(
-    r"\s*(?:<(?:task-notification|system-reminder|local-command|command-|bash-|environment_context|recommended_plugins"
+    r"\s*(?:\[(?:SYSTEM NOTIFICATION|handback-send-enforce|Your previous response had)|# AGENTS\.md instructions|Base directory for this skill:"
+    r"|<(?:skill>|task-notification|system-reminder|local-command|command-|bash-|environment_context|recommended_plugins"
     r"|subagent_notification|hook_prompt|in-app-browser-context|turn_aborted)|This session is being continued|Another Claude session sent a message|Stop hook feedback|\[Request interrupted)")
 # These run on JSON text, so a mail may stand right after an escape such as \n
 PERSONAL_RES = ((re.compile(r"(?:(?<=\\n)|(?<=\\r)|(?<=\\t)|(?<![\\\w.+-]))(?!(?:git|no-?reply)@)[\w.+-]+@(?!example\.)(?:[\w-]+\.)+"
@@ -51,6 +52,7 @@ STAMP_RE = re.compile(r"(?:(?:Created|Completed) At: \S+\s*\n)+")  # Antigravity
 BLOCK_JOIN_RE = re.compile(r"""['"]\}, \{'type': 'input_text', 'text': ['"]""")
 # The redactor's path masks are not something a model should learn to type, so they become ordinary paths
 ROOTS = ("C:/work", "D:/projects", "C:/dev", "E:/src")
+UNIQUE_NAME_CHARS = 10  # a private name of this length cannot be part of an ordinary word
 PEOPLE = ("acme-labs", "northwind-dev", "kestrel-io", "bluefin-apps", "harborline", "tessera-hq")
 JSON_TYPES = {bool: "boolean", int: "integer", float: "number", str: "string", list: "array", dict: "object"}
 Count = Callable[..., int]
@@ -58,7 +60,8 @@ Catalog = dict[str, dict[str, dict[str, Any]]]  # source -> tool -> parameter sc
 TEMPLATE_TAG_RE = re.compile(r"<(/?)(think|tool_call|tool_response)>")  # single special tokens in the Qwen4 tokenizer
 LINE_NUMBER_RE = re.compile(r"^[ \t]*\d+(?::[ ]?|\t|→)", re.MULTILINE)  # what a read tool puts before each line
 WAITING_RE = re.compile(r"\b(?:wait(?:ing)?|still (?:running|going|paused|building)|standing by)\b|กำลังรอ|รอผล", re.IGNORECASE)
-WAITING_MAX_CHARS = 300  # a longer text that mentions waiting also reports something
+WAITING_MAX_CHARS = 300  # a longer text counts as waiting only when it ends that way
+WAITING_LAST_CHARS = 120
 MASK_RE = re.compile(r"\[REDACTED|<(?:EMAIL|HOST|REPO|WORKSPACE|USER)>")
 PICTURE_RE = re.compile(r"\.(?:png|jpe?g|webp|gif)$", re.IGNORECASE)
 PICTURE_RESULT_RE = re.compile(r"data:image/|'type': 'input_image'|captured screenshot", re.IGNORECASE)
@@ -69,6 +72,7 @@ VERIFY_RE = re.compile(r"pytest|unittest|\b(?:npm|bun|pnpm|yarn) (?:run )?(?:tes
 READ_TOOLS = ("Read", "read", "read_file", "view_file")
 CODEX_CALL_RE = re.compile(r"\btools\.(\w+)\(")
 CODEX_COMMANDS = ("exec_command", "shell_command", "apply_patch")
+CODEX_ONLY_TOOLS = ("js", "wait")  # they drive Codex's own browser and script cells
 CODEX_HEADER_RE = re.compile(r"\AScript completed\nWall time [\d.]+ seconds?\nOutput:\n+")
 BARE_KEY_RE = re.compile(r'("(?:\\.|[^"\\])*")|([{,]\s*)([A-Za-z_]\w*)\s*:', re.DOTALL)
 FLATTERY_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2705\u2728]|100%|ถูกต้อง(?:ที่สุด|เลย|แล้ว)?(?:ครับ|ค่ะ)|เฉียบ|ยอดเยี่ยม|สุดยอด|เข้าใจถูก|พูดถูก"
@@ -89,7 +93,8 @@ def _pseudonyms(session: str, rules: dict[str, Any]) -> Callable[[str], str]:
     lookup = {n.lower(): people[k % len(people)] for k, n in enumerate(names)}
     lookup |= {"<repo>": rng.choice(ROOTS), "<workspace>": f"C:/Users/{user}", "<user>": user}
     pattern = re.compile("|".join(["<REPO>", "<WORKSPACE>", "<USER>"]
-                                  + [rf"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])){re.escape(n)}(?![A-Za-z0-9])" for n in names]), re.IGNORECASE)
+                                  + [re.escape(n) if len(n) >= UNIQUE_NAME_CHARS else
+                                     rf"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])){re.escape(n)}(?![A-Za-z0-9])" for n in names]), re.IGNORECASE)
     return lambda text: pattern.sub(lambda m: lookup[m[0].lower()], text)
 
 
@@ -101,6 +106,14 @@ def _tool_text(text: str) -> str:
         except (ValueError, SyntaxError):  # cut in the middle by the normalizer
             text = BLOCK_JOIN_RE.sub("", text)[len("[{'type': 'input_text', 'text': '"):]
             text = text.replace("\\r", "").replace("\\n", "\n").replace("\\t", "\t").replace("\\'", "'")
+    if text.startswith('{"chunk_id"') and '"output":' in text:
+        head, _, body = text.partition('"output":')
+        code = re.search(r'"exit_code":\s*([1-9]\d*)', head)
+        try:
+            body = json.JSONDecoder().raw_decode(body.lstrip())[0]
+        except json.JSONDecodeError:  # cut in the middle by the normalizer
+            body = body.lstrip()[1:].replace("\\r", "").replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"')
+        text = (f"exit code: {code[1]}\n" if code else "") + body
     text = CODEX_HEADER_RE.sub("", text.replace("\r\n", "\n"))
     return STAMP_RE.sub("", text, count=1).strip("\n") or "(no output)"
 
@@ -197,6 +210,7 @@ def _portable(messages: list[dict[str, Any]], source: str, rules: dict[str, Any]
                     plain = _command_in_script(str(c["function"]["arguments"].get("input", "")))
                     program |= plain is None
                     c = c | {"function": plain or c["function"]}
+                program |= source == "codex" and c["function"]["name"] in CODEX_ONLY_TOOLS
                 calls.append(c)
             if not calls and not m["content"]:
                 continue
@@ -223,7 +237,8 @@ def _mark_weak_turns(window: list[dict[str, Any]]) -> None:
             if gap:  # it may have learned of a file in the steps that are gone
                 named = {n.lower() for c in calls if c["function"]["name"] not in WRITE_TOOLS for n in FILE_NAME_RE.findall(json.dumps(c["function"]["arguments"], ensure_ascii=False)[:2000])}
                 guessed |= any(n not in seen for n in named)
-            waits = not calls and len(m["content"]) <= WAITING_MAX_CHARS and WAITING_RE.search(m["content"])
+            text = m["content"].strip()
+            waits = not calls and WAITING_RE.search(text if len(text) <= WAITING_MAX_CHARS else text[-WAITING_LAST_CHARS:])
             if blind or guessed or waits or keys & last or MASK_RE.search(json.dumps(m, ensure_ascii=False)):
                 m["failed"] = True
             last = set() if m.get("failed") and not keys & last else keys  # to try a failed call again is not to repeat it

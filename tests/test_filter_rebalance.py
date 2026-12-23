@@ -551,3 +551,42 @@ def test_examples_that_change_and_verify_are_taken_first(rules):
     train, _, _ = fr.assemble(pool + _pool(1, "tool"), rules)
     train = [e for e in train if len(e["messages"]) > 1]
     assert len(train) == 19 and sum(e["messages"][1]["tool_calls"][0]["function"]["arguments"]["command"][:2] != "ls" for e in train) == 10
+
+
+def test_a_long_private_name_is_replaced_even_inside_a_longer_word(rules):
+    rules["examples"]["private_names"] = ["CUserssomchaiAppData", "Kit"]
+    [ex] = build(record(user("why is CUserssomchaiAppDataLocalTemp here, in my toolKits"), say("a typo", "t")), rules)
+    assert "somchai" not in json.dumps(ex) and "toolKits" in json.dumps(ex)
+
+
+@pytest.mark.parametrize("notice", ["[SYSTEM NOTIFICATION - NOT USER INPUT] a task has ended and you may read its output",
+                                    "[handback-send-enforce] Your report has not been delivered, send it now please",
+                                    "[Your previous response had no visible output] please go on with the work now",
+                                    "# AGENTS.md instructions\n\n<INSTRUCTIONS> be brief and always run the tests",
+                                    "<skill>\n<name>impeccable</name> use when the user wants to design",
+                                    "Base directory for this skill: C:/skills/x and then a long text about it"])
+def test_automatic_messages_are_not_requests(rules, notice):
+    rules["examples"]["max_tokens"] = 300
+    examples = build(record(user(notice), call(1), result(1), user("now write the release notes"), say("notes", "p")), rules)
+    assert [e["messages"][0]["content"] for e in examples] == ["now write the release notes"]
+
+
+def test_a_codex_result_in_json_shows_only_its_output():
+    text = json.dumps({"chunk_id": "a1", "wall_time_seconds": 0.2, "exit_code": 1, "original_token_count": 9, "output": "line 1\r\nno such file"})
+    assert fr._tool_text(text) == "exit code: 1\nline 1\nno such file"
+    assert fr._tool_text(text.replace('"exit_code": 1', '"exit_code": 0')) == "line 1\nno such file"
+    assert fr._tool_text(text[:-7]) == "exit code: 1\nline 1\nno such"
+
+
+def test_tools_that_only_one_harness_has_are_context(rules):
+    rules["examples"]["max_tokens"] = 200
+    msgs = [user(), named(1, "js", code="await tab.reload()"), result(1), named(2, "wait", cell_id="9"), result(2), say("done", "ok")]
+    assert [m["content"] for m in taught(build(record(*msgs, source="codex"), rules))] == ["done"]
+
+
+def test_a_longer_text_that_ends_with_waiting_is_not_taught(rules):
+    rules["examples"]["max_tokens"] = 400
+    text = "I have read the core files and the workspace setup. " * 8 + "Waiting for the other three reviews before I give the full report."
+    assert len(taught(build(record(user(), call(1), result(1), say(text, "p")), rules))) == 1
+    fixed = "The queue lost jobs while waiting for a lock. " + "I changed the order and all 12 tests pass. " * 9
+    assert len(taught(build(record(user(), call(1), result(1), say(fixed, "p")), rules))) == 2
