@@ -10,7 +10,7 @@ _(none recorded yet — add a note when a working preference or correction comes
 - [[project/sharp-progressive-reasoning]] — North star for `<think>`: sharp, direct tool-first reasoning with real tool feedback; **no flat length cap** (keep progressive long planning, cut only unnecessary/bloated pre-lookup thinking and circular loops).
 
 ## reference — pointers to external resources (URLs, dashboards, tickets)
-_(none recorded yet — add a note pointing to key dashboards, docs, or tickets)_
+- `docs/reports/2026-12-24-base-qwen4-dsh-diagnosis.md` — Evidence-backed diagnosis of base `Qwen4-35B-A3B` on Deepseek Harness (`Japanese Voxel 2`, `Voxel Pangoda 2`, `Voxel Pangoda 3`) with verbatim quotes, token/char counts, and metric blind spots.
 
 ## user — who the developer is (role, preferences)
 _(none recorded yet — add a note capturing stable developer preferences)_
