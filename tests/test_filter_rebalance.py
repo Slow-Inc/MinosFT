@@ -840,3 +840,33 @@ def test_inline_teacher_signatures_are_stripped(rules):
     dumped = json.dumps(ex, ensure_ascii=False)
     assert "Co-Authored-By" not in dumped and "Claude-Session" not in dumped and "Posted by Gemini" not in dumped
     assert "commit with" in dumped and "ok" in dumped
+
+
+def test_bloated_thinking_before_readonly_call_is_context_only_while_write_is_kept(rules):
+    rules["examples"]["max_tokens"] = 4000
+    long_think = "Analyzing repository architecture and trade-offs. " * 40  # > 1500 chars
+    msgs = [
+        user("inspect and update app.py"),
+        named(1, "run_command", CommandLine="git log -n 5 --oneline", think=long_think),
+        result(1, "abc123 feat"),
+        named(2, "read_file", Path="a.py", think=long_think),
+        result(2, "x = 1"),
+        named(3, "write_file", Path="b.py", Content="x = 2", think=long_think),
+        result(3, "ok"),
+        say("done", "p"),
+    ]
+    flags = [m["train"] for m in build(record(*msgs, source="antigravity"), rules)[0]["messages"] if m["role"] == "assistant"]
+    assert flags == [False, False, True, True]
+
+
+def test_paraphrased_restatement_loop_in_long_thinking_is_context_only(rules):
+    rules["examples"]["max_tokens"] = 4000
+    p1 = " ".join(f"word{i}" for i in range(40))
+    p2 = " ".join(f"unique{i}" for i in range(40))
+    p3 = " ".join(f"other{i}" for i in range(40))
+    filler = "\n\n".join(" ".join(f"mid{k}_{i}" for i in range(35)) for k in range(10))
+    loop_think = f"{p1}\n\n{p2}\n\n{filler}\n\n{p3}\n\n{p1}"
+    assert len(loop_think) > 2500
+    msgs = [user("design the cache"), say("Here is the design.", loop_think),
+            user("now write the release notes"), say("notes", "p")]
+    assert [m["content"] for m in taught(build(record(*msgs, source="antigravity"), rules))] == ["notes"]

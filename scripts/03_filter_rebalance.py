@@ -101,6 +101,20 @@ SKIP_PROMPT_RE = re.compile(
 )
 TANK_PROMPT_RE = re.compile(r"A tank holds \d+ litres\.")
 DOUBLE_DRIVE_URI_RE = re.compile(r"file:///([A-Za-z]):\1:/")
+READ_ONLY_TOOLS = (*READ_TOOLS, "Grep", "grep", "Glob", "glob", "manage_task")
+READ_ONLY_CMD_RE = re.compile(
+    r"^\s*(?:git\s+(?:log|status|diff)\b|Select-String\b|Get-\w+|ls\b|cat\b|head\b|tail\b|grep\b|rg\b|nvidia-smi\b|find\b|Test-Path\b|pwd\b)",
+    re.IGNORECASE,
+)
+WRITE_CMD_RE = re.compile(
+    r">|\b(?:git\s+(?:commit|push|add|checkout|reset|merge|rebase)|rm|mv|cp|mkdir|pip\s+install|npm\s+install|sed\s+-i|Set-Content|Add-Content|Out-File|New-Item|Remove-Item)\b",
+    re.IGNORECASE,
+)
+BLOAT_THINK_CHARS = 1500
+LOOP_THINK_CHARS = 2500
+LOOP_PARA_MIN_WORDS = 25
+LOOP_PARA_JACCARD = 0.45
+WORD_RE = re.compile(r"\w+")
 OPENAI_CITE_RE = re.compile(r"\ue200[^\ue201]{0,200}\ue201")
 SWARM_UI_LINK_RE = re.compile(r"\[Open the Swarm UI\]\(sidecar://swarm/[^)\n]*\)")
 THAI_WAITING_PREFIX_RE = re.compile(r"^\s*กำลัง[^\n]{5,120}(?:รอสักครู่|รอผลสักครู่|สักครู่ครับ)\s*")
@@ -282,6 +296,30 @@ def _is_waiting(text: str) -> bool:
     return bool(WAITING_RE.search(text if len(text) <= WAITING_MAX_CHARS else text[-WAITING_LAST_CHARS:]))
 
 
+def _is_readonly_call(call: dict[str, Any]) -> bool:
+    name = call["function"]["name"]
+    if name in READ_ONLY_TOOLS:
+        return True
+    if name in SHELL_TOOLS or name == "PowerShell":
+        args = call["function"]["arguments"]
+        cmd = next((str(args[k]) for k in ("command", "cmd", "CommandLine") if isinstance(args, dict) and args.get(k)), "")
+        return bool(cmd and READ_ONLY_CMD_RE.match(cmd) and not WRITE_CMD_RE.search(cmd))
+    return False
+
+
+def _has_restated_paragraph(thinking: str) -> bool:
+    if len(thinking) <= LOOP_THINK_CHARS:
+        return False
+    paras = [set(WORD_RE.findall(p.lower())) for p in thinking.split("\n\n")]
+    paras = [p for p in paras if len(p) >= LOOP_PARA_MIN_WORDS]
+    for i in range(len(paras)):
+        for j in range(i + 1, len(paras)):
+            union = paras[i] | paras[j]
+            if union and len(paras[i] & paras[j]) / len(union) >= LOOP_PARA_JACCARD:
+                return True
+    return False
+
+
 def _mark_weak_turns(window: list[dict[str, Any]]) -> None:
     """Turns that stay as context but would teach a bad habit: to wait, to repeat, to guess a path, to describe a picture it cannot see."""
     seen, last, pictures, blind = "", set(), set(), False
@@ -309,8 +347,15 @@ def _mark_weak_turns(window: list[dict[str, Any]]) -> None:
             )
             internal_path = any(CLAUDE_INTERNAL_PATH_RE.search(p) for c in calls for p in _strings(c["function"]["arguments"]))
             visual_claim = bool(VISUAL_CLAIM_RE.search(m["content"] + "\n" + (m.get("reasoning_content") or "")))
+            thinking = (m.get("reasoning_content") or "").strip()
+            bloated_readonly = (
+                not m["content"].strip() and bool(calls) and len(thinking) > BLOAT_THINK_CHARS
+                and all(_is_readonly_call(c) for c in calls)
+            )
+            restated_loop = _has_restated_paragraph(thinking)
             dumped = json.dumps(m, ensure_ascii=False)
             if (blind or guessed or waits or handback or polling or internal_path or visual_claim
+                    or bloated_readonly or restated_loop
                     or keys & last or MASK_RE.search(dumped) or FERNET_RE.search(dumped)):
                 m["failed"] = True
             last = set() if m.get("failed") and not keys & last else keys  # to try a failed call again is not to repeat it
