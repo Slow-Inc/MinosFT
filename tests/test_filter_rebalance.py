@@ -639,3 +639,103 @@ def test_encrypted_fernet_blobs_in_calls_are_context_only(rules):
     blob = "gAAAAABqqrA8MNd7JhkKbX7ryQeqpIhaXyPamfkFmDYmvVVINnJ8sn7373v87E3rDpozkiwWG1ki-bL5AJO=="
     msgs = [user(), named(1, "send_message", target="/root", message=blob), result(1), say("done", "p")]
     assert [m["content"] for m in taught(build(record(*msgs, source="codex"), rules))] == ["done"]
+
+
+@pytest.mark.parametrize("notice", [
+    "The coordinator sent a message while you were working: finish the audit now",
+    "[Usage limit reached; try again later]",
+    "Comments on artifact URI: file:///C:/Users/dev/plan.md\n<USER_REQUEST>\n</USER_REQUEST>",
+    "Continue if you have next steps, or stop and ask for clarification.",
+    "/compact",
+    "/clear",
+    "  /reset  ",
+    "/new",
+])
+def test_new_harness_notices_and_slash_commands_are_not_requests(rules, notice):
+    rules["examples"]["max_tokens"] = 300
+    examples = build(record(user(notice), call(1), result(1), user("now write the release notes"), say("notes", "p")), rules)
+    assert [e["messages"][0]["content"] for e in examples] == ["now write the release notes"]
+
+
+@pytest.mark.parametrize("prompt, source", [
+    ("You are the planning agent operating through the PAL MCP server on this task.", "antigravity"),
+    ("OpenClink handoff: review the repository state carefully.", "codex"),
+    ("=== CONVERSATION HISTORY (CONTINUATION) ===\nEarlier turn details here.", "codex"),
+    ("You are an external CLI agent operating inside the workspace.", "antigravity"),
+    ("You are the Codex CLI code reviewer operating in read-only mode.", "codex"),
+    ("Edit bench_edit.py in the scratchpad directory.", "codex"),
+    ("Reply with exactly: STDIN_OK", "codex"),
+    ("A tank holds 12 litres. Pour more until it holds 20 litres.", "qwen4-self"),
+])
+def test_wrapper_probe_and_ambiguous_tank_examples_are_dropped(rules, prompt, source):
+    rules["examples"]["max_tokens"] = 300
+    assert build(record(user(prompt), say("ok", "p"), source=source), rules) == []
+
+
+def test_claude_only_tools_are_context_only(rules):
+    rules["examples"]["max_tokens"] = 300
+    for tool_name in ("ToolSearch", "Monitor", "TaskStop", "PushNotification", "SendMessage"):
+        msgs = [user(), named(1, tool_name, target="main"), result(1), say("done", "ok")]
+        assert [m["content"] for m in taught(build(record(*msgs, source="claude"), rules))] == ["done"], tool_name
+
+
+@pytest.mark.parametrize("cmd", [
+    "until test -f ready; do sleep 5; done",
+    "while true; do sleep 2; cat out.log; done",
+    "sleep 10; tail -n 20 out.log",
+    "sleep 3 && cat out.log",
+    "echo ok",
+])
+def test_polling_loops_and_idle_echo_are_context_only(rules, cmd):
+    rules["examples"]["max_tokens"] = 300
+    msgs = [user(), named(1, "Bash", command=cmd), result(1), say("done", "ok")]
+    assert [m["content"] for m in taught(build(record(*msgs), rules))] == ["done"], cmd
+
+
+@pytest.mark.parametrize("path", [
+    "C:/Users/dev/.claude/projects/repo-x/memory/notes.md",
+    "C:\\Users\\dev\\.claude\\projects\\repo-x\\tool-results\\call_1.txt",
+])
+def test_claude_internal_memory_and_tool_results_paths_are_context_only(rules, path):
+    rules["examples"]["max_tokens"] = 300
+    msgs = [user(f"check {path}"), named(1, "Read", file_path=path), result(1, "content"), say("done", "ok")]
+    assert [m["content"] for m in taught(build(record(*msgs, source="claude"), rules))] == ["done"], path
+
+
+def test_turns_after_cleared_view_image_are_context_only(rules):
+    rules["examples"]["max_tokens"] = 300
+    msgs = [user("check the layout"), named(1, "view_image", path="a.png"), result(1, fr.CLEARED),
+            say("All 74 images look clean.", "checked"), user("now write the release notes"), say("notes", "p")]
+    assert [m["content"] for m in taught(build(record(*msgs, source="codex"), rules))] == ["", "notes"]
+
+
+@pytest.mark.parametrize("text", [
+    "จากรูปพบว่าปุ่มไม่แสดง",
+    "ในภาพนี้มีข้อความทับกัน",
+    "Visual inspection reveals a shifted border.",
+    "Formulate options indicate a dark dropdown.",
+])
+def test_silent_missing_image_claims_are_context_only(rules, text):
+    rules["examples"]["max_tokens"] = 300
+    msgs = [user("check the layout"), call(1), result(1, "html"), say(text, "p"),
+            user("now write the release notes"), say("notes", "p")]
+    assert [m["content"] for m in taught(build(record(*msgs, source="antigravity"), rules))] == ["", "notes"], text
+
+
+@pytest.mark.parametrize("err", [
+    "PreToolUse:Bash hook error: blocked by policy",
+    "Command is too complex to verify that it stays inside the worktree",
+])
+def test_hook_errors_are_recognized_as_failures(rules, err):
+    rules["examples"]["max_tokens"] = 300
+    [ex] = build(record(user(), call(0), result(0, err), call(1), result(1), say("done", "t")), rules)
+    assert ex["metadata"]["slice"] == "recovery"
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [False, True, True]
+
+
+def test_double_drive_file_uri_is_normalized(rules):
+    rules["examples"]["max_tokens"] = 300
+    [ex] = build(record(user("see file:///C:C:/Users/dev/app.py"), say("opened file:///D:D:/src/x.py", "p")), rules)
+    dumped = json.dumps(ex)
+    assert "file:///C:C:/" not in dumped and "file:///D:D:/" not in dumped
+    assert "file:///C:/Users/dev/app.py" in dumped and "file:///D:/src/x.py" in dumped

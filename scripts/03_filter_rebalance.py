@@ -35,13 +35,15 @@ CONTROL_RE = re.compile(r"<\|([a-z_]+)\|>")  # it would be tokenized as a real t
 # A failure the tool reports, not the word "error" in a file it printed
 FAILURE_RE = re.compile(
     r"^\s*(?:<tool_use_error>|(?:\w+)?(?:Error|Exception)\b\s*:|error(?:\[\w+\])?:|fatal:|Traceback \(most recent call last\)"
-    r"|Script failed\b|(?:Process |Command |The command failed with )?(?:exit(?:ed with)? code):? *[1-9]|FAILED\b)|command not found|is not recognized as",
+    r"|Script failed\b|(?:Process |Command |The command failed with )?(?:exit(?:ed with)? code):? *[1-9]|FAILED\b)|command not found|is not recognized as"
+    r"|PreToolUse:\S+\s+hook error|too complex to verify that it stays inside the worktree",
     re.MULTILINE | re.IGNORECASE)
 REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)  # Antigravity's wrapper
 NOTICE_RE = re.compile(
-    r"\s*(?:\[(?:SYSTEM NOTIFICATION|handback-send-enforce|Your previous response had)|# AGENTS\.md instructions|Base directory for this skill:"
+    r"\s*(?:\[(?:SYSTEM NOTIFICATION|handback-send-enforce|Your previous response had|Usage limit reached;)|# AGENTS\.md instructions|Base directory for this skill:"
     r"|<(?:skill>|task-notification|system-reminder|local-command|command-|bash-|environment_context|recommended_plugins"
-    r"|subagent_notification|hook_prompt|in-app-browser-context|turn_aborted)|Goal check-in:|This session is being continued|Another Claude session sent a message|Stop hook feedback|\[Request interrupted)")
+    r"|subagent_notification|hook_prompt|in-app-browser-context|turn_aborted)|Goal check-in:|This session is being continued|Another Claude session sent a message|Stop hook feedback|\[Request interrupted"
+    r"|The coordinator sent a message while you were working:|Comments on artifact URI:|Continue if you have next steps, or stop and ask for clarification|/(?:compact|clear|reset|new)\b\s*$)")
 # These run on JSON text, so a mail may stand right after an escape such as \n
 PERSONAL_RES = ((re.compile(r"(?:(?<=\\n)|(?<=\\r)|(?<=\\t)|(?<![\\\w.+-]))(?!(?:git|no-?reply)@)[\w.+-]+@(?!example\.)(?:[\w-]+\.)+"
                             r"(?:com|org|net|edu|gov|io|dev|app|ai|co|me|info|th|jp|uk|de)(?![\w-])"), "<EMAIL>"),
@@ -83,6 +85,18 @@ READ_TOOLS = ("Read", "read", "read_file", "view_file")
 CODEX_CALL_RE = re.compile(r"\btools\.(\w+)\(")
 CODEX_COMMANDS = ("exec_command", "shell_command", "apply_patch")
 CODEX_ONLY_TOOLS = ("js", "wait")  # they drive Codex's own browser and script cells
+CLAUDE_ONLY_TOOLS = ("ToolSearch", "Monitor", "TaskStop", "PushNotification", "SendMessage")
+SHELL_TOOLS = ("Bash", "bash", "exec_command", "shell_command", "run_command")
+POLL_CMD_RE = re.compile(r"\b(?:until|while)\s+.*do\s+sleep\s+\d+|^\s*sleep\s+\d+\s*(?:;|&&)|^\s*echo ok\s*$", re.IGNORECASE)
+CLAUDE_INTERNAL_PATH_RE = re.compile(r"\.claude[\\/]projects[\\/].*[\\/](?:memory|tool-results)[\\/]", re.IGNORECASE)
+VISUAL_CLAIM_RE = re.compile(r"จากรูป|ในภาพ|Visual inspection reveals|Formulate options indicate")
+SKIP_PROMPT_RE = re.compile(
+    r"PAL MCP server|OpenClink|=== CONVERSATION HISTORY \(CONTINUATION\) ==="
+    r"|You are (?:an external CLI agent|the (?:Codex CLI code reviewer|planning agent)) operating"
+    r"|bench_edit\.py|Reply with exactly:\s*STDIN_OK"
+)
+TANK_PROMPT_RE = re.compile(r"A tank holds \d+ litres\.")
+DOUBLE_DRIVE_URI_RE = re.compile(r"file:///([A-Za-z]):\1:/")
 CODEX_HEADER_RE = re.compile(r"\AScript completed\nWall time [\d.]+ seconds?\nOutput:\n+")
 BARE_KEY_RE = re.compile(r'("(?:\\.|[^"\\])*")|([{,]\s*)([A-Za-z_]\w*)\s*:', re.DOTALL)
 FLATTERY_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2705\u2728]|100%|ถูกต้อง(?:ที่สุด|เลย|แล้ว)?(?:ครับ|ค่ะ)|เฉียบ|ยอดเยี่ยม|สุดยอด|เข้าใจถูก|พูดถูก"
@@ -162,6 +176,7 @@ def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable
     text = json.dumps(m, ensure_ascii=False)
     text, tokens = CONTROL_RE.subn(r"<|\1 |>", text)
     text, tags = TEMPLATE_TAG_RE.subn(r"<\1\2 >", text)
+    text = DOUBLE_DRIVE_URI_RE.sub(r"file:///\1:/", text)
     m = json.loads(hide(text))
     if tokens + tags and m["role"] == "assistant":
         m["failed"] = True  # its text is no longer what the teacher wrote
@@ -233,6 +248,7 @@ def _portable(messages: list[dict[str, Any]], source: str, rules: dict[str, Any]
                     program |= plain is None
                     c = c | {"function": plain or c["function"]}
                 program |= source == "codex" and c["function"]["name"] in CODEX_ONLY_TOOLS
+                program |= source == "claude" and c["function"]["name"] in CLAUDE_ONLY_TOOLS
                 calls.append(c)
             if not calls and not m["content"]:
                 continue
@@ -266,12 +282,20 @@ def _mark_weak_turns(window: list[dict[str, Any]]) -> None:
                 guessed |= any(n not in seen for n in named)
             waits = not calls and _is_waiting(m["content"])
             handback = any(c["function"]["name"] == "SubagentHandback" for c in calls) and "subagenthandback" not in seen
+            polling = any(
+                c["function"]["name"] in SHELL_TOOLS
+                and any(POLL_CMD_RE.search(str(c["function"]["arguments"].get(k, ""))) for k in ("command", "cmd", "CommandLine"))
+                for c in calls
+            )
+            internal_path = any(CLAUDE_INTERNAL_PATH_RE.search(p) for c in calls for p in _strings(c["function"]["arguments"]))
+            visual_claim = bool(VISUAL_CLAIM_RE.search(m["content"] + "\n" + (m.get("reasoning_content") or "")))
             dumped = json.dumps(m, ensure_ascii=False)
-            if blind or guessed or waits or handback or keys & last or MASK_RE.search(dumped) or FERNET_RE.search(dumped):
+            if (blind or guessed or waits or handback or polling or internal_path or visual_claim
+                    or keys & last or MASK_RE.search(dumped) or FERNET_RE.search(dumped)):
                 m["failed"] = True
             last = set() if m.get("failed") and not keys & last else keys  # to try a failed call again is not to repeat it
-            pictures |= {c["id"] for c in calls if any(PICTURE_RE.search(p) for p in _strings(c["function"]["arguments"]) if len(p) < 400)
-                         and c["function"]["name"] in READ_TOOLS}
+            pictures |= {c["id"] for c in calls if c["function"]["name"] == "view_image" or (
+                c["function"]["name"] in READ_TOOLS and any(PICTURE_RE.search(p) for p in _strings(c["function"]["arguments"]) if len(p) < 400))}
         seen += _shown(m).lower()
 
 
@@ -567,6 +591,9 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         tools = _tools(window, known)
         kind, tokens = _slice(window, use, rules), count(window, tools, effort)
         if kind == "trivial" and tokens > cfg["trivial_max_tokens"]:
+            continue
+        first_user = next((m["content"] for m in window if m["role"] == "user"), "")
+        if SKIP_PROMPT_RE.search(first_user) or (meta["source"] == "qwen4-self" and TANK_PROMPT_RE.search(first_user)):
             continue
         examples.append({
             "messages": window, "tools": tools, "reasoning_effort": effort,
