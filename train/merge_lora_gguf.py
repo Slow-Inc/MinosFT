@@ -16,12 +16,6 @@ from gguf import GGUFReader
 from gguf.quants import dequantize, quantize
 
 
-def stand_alone(reader: GGUFReader) -> None:
-    """Strata takes the second shard (the engram) from --ple-gguf, and refuses a first shard that says it has a partner."""
-    if count := reader.fields.get("split.count"):
-        count.parts[count.data[0]][0] = 1
-
-
 def merge(base: Path, adapter: Path, out: Path) -> dict[str, dict[str, float]]:
     """Write `out` and return, per merged tensor, the size of the change and the rounding error relative to it."""
     lora = GGUFReader(str(adapter))
@@ -35,9 +29,7 @@ def merge(base: Path, adapter: Path, out: Path) -> dict[str, dict[str, float]]:
     alpha = float(lora.fields["adapter.lora.alpha"].contents())
 
     shutil.copyfile(base, out)
-    copy = GGUFReader(str(out), "r+")
-    stand_alone(copy)
-    tensors = {t.name: t for t in copy.tensors}
+    tensors = {t.name: t for t in GGUFReader(str(out), "r+").tensors}
     report = {}
     for name in names:
         a, b, t = parts[name + ".lora_a"], parts[name + ".lora_b"], tensors[name]
