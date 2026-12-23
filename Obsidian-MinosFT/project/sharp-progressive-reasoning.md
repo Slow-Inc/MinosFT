@@ -10,7 +10,7 @@ Locked with the developer (2026-12-24). Every future session must follow this co
 5. **Clean, readable response style like Gemini 4 / Claude** — well-structured, clear, direct prose and clean tool usage like the teacher models (avoid minified/messy output or filler).
 
 ## 2. Primary Inference Mode (Real Daily Use)
-- **Thinking ON (`high` / `medium`) is the default daily mode** across Deepseek Harness, OpenCode, and `Strata-xeno`.
+- **Thinking ON (`low` / `high` / `xhigh` — note: `Qwen4-35B-A3B` has NO `medium` level) is the default daily mode** across Deepseek Harness, OpenCode, and `Strata-xeno`.
 - Desired `<think>` shape: **short and sharp** on trivial/lookup steps (even under `high` effort); **long and progressive** on hard planning, debugging, and multi-file synthesis.
 - **No flat character cap on `<think>`:** never delete or hard-cap progressive long thinking (that degrades capability). Filter ONLY:
   1. Verbose/bloated `<think>` (>1,500 chars) attached to trivial read-only/inspection tool calls (`read_file`, `grep`, `git log/status/diff`, `Select-String`, `nvidia-smi`, etc.) with no user-facing prose.
