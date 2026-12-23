@@ -739,3 +739,22 @@ def test_double_drive_file_uri_is_normalized(rules):
     dumped = json.dumps(ex)
     assert "file:///C:C:/" not in dumped and "file:///D:D:/" not in dumped
     assert "file:///C:/Users/dev/app.py" in dumped and "file:///D:/src/x.py" in dumped
+
+
+def test_regex_cleaning_and_weak_turn_checks_are_fast_on_long_non_matching_text(rules):
+    import time
+    big = "a" * 50_000
+    cmd = ("while true; " * 2_000) + "x" * 20_000
+    path = "C:/Users/dev/.claude/projects/" + ("x" * 50_000)
+    hide = lambda s: s
+    t0 = time.perf_counter()
+    fr._clean(say(big, "p"), "claude", rules, hide, [])
+    fr._mark_weak_turns([
+        user(big),
+        named(1, "Bash", command=cmd),
+        result(1, big),
+        named(2, "Read", file_path=path),
+        result(2, big),
+    ])
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.1, f"regex scan took {elapsed:.3f}s on 50k-char non-matching text"

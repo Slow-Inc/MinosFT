@@ -70,11 +70,11 @@ PICTURE_RESULT_RE = re.compile(r"data:image/|'type': 'input_image'|captured scre
 USER_IMAGE_RE = re.compile(r"\[Image:", re.IGNORECASE)
 FERNET_RE = re.compile(r"gAAAAAB[A-Za-z0-9_-]{40,}")
 TEACHER_SIG_RE = re.compile(
-    r"(?im)[ \t]*(?:"
-    r"Co-Authored-By:[^\n'\"]*(?:Claude|Anthropic|Gemini|OpenAI|Codex)[^\n'\"]*"
+    r"(?im)^[ \t]*(?:"
+    r"Co-Authored-By:[^\n'\"]{0,120}(?:Claude|Anthropic|Gemini|OpenAI|Codex)[^\n'\"]*"
     r"|Claude-Session:[^\n'\"]*"
-    r"|[^\n'\"]*Generated with \[?Claude Code[^\n'\"]*"
-    r"|(?:\*)?Posted by [^\n'\"]*(?:Claude|Gemini|Opus|Sonnet|GPT|Codex)[^\n'\"]*"
+    r"|[^\n'\"]{0,40}Generated with \[?Claude Code[^\n'\"]*"
+    r"|(?:\*)?Posted by [^\n'\"]{0,120}(?:Claude|Gemini|Opus|Sonnet|GPT|Codex)[^\n'\"]*"
     r")[ \t]*"
 )
 WRITE_TOOLS = ("Write", "write", "write_file", "apply_patch")  # these may name a file that does not exist yet
@@ -87,8 +87,8 @@ CODEX_COMMANDS = ("exec_command", "shell_command", "apply_patch")
 CODEX_ONLY_TOOLS = ("js", "wait")  # they drive Codex's own browser and script cells
 CLAUDE_ONLY_TOOLS = ("ToolSearch", "Monitor", "TaskStop", "PushNotification", "SendMessage")
 SHELL_TOOLS = ("Bash", "bash", "exec_command", "shell_command", "run_command")
-POLL_CMD_RE = re.compile(r"\b(?:until|while)\s+.*do\s+sleep\s+\d+|^\s*sleep\s+\d+\s*(?:;|&&)|^\s*echo ok\s*$", re.IGNORECASE)
-CLAUDE_INTERNAL_PATH_RE = re.compile(r"\.claude[\\/]projects[\\/].*[\\/](?:memory|tool-results)[\\/]", re.IGNORECASE)
+POLL_CMD_RE = re.compile(r"\b(?:until|while)\s+[^\n]{0,200}do\s+sleep\s+\d+|^\s*sleep\s+\d+\s*(?:;|&&)|^\s*echo ok\s*$", re.IGNORECASE)
+CLAUDE_INTERNAL_PATH_RE = re.compile(r"\.claude[\\/]projects[\\/][^\\/\n\"']{1,160}[\\/](?:memory|tool-results)[\\/]", re.IGNORECASE)
 VISUAL_CLAIM_RE = re.compile(r"จากรูป|ในภาพ|Visual inspection reveals|Formulate options indicate")
 SKIP_PROMPT_RE = re.compile(
     r"PAL MCP server|OpenClink|=== CONVERSATION HISTORY \(CONTINUATION\) ==="
@@ -284,7 +284,7 @@ def _mark_weak_turns(window: list[dict[str, Any]]) -> None:
             handback = any(c["function"]["name"] == "SubagentHandback" for c in calls) and "subagenthandback" not in seen
             polling = any(
                 c["function"]["name"] in SHELL_TOOLS
-                and any(POLL_CMD_RE.search(str(c["function"]["arguments"].get(k, ""))) for k in ("command", "cmd", "CommandLine"))
+                and any(POLL_CMD_RE.search(str(c["function"]["arguments"].get(k, ""))[:500]) for k in ("command", "cmd", "CommandLine"))
                 for c in calls
             )
             internal_path = any(CLAUDE_INTERNAL_PATH_RE.search(p) for c in calls for p in _strings(c["function"]["arguments"]))
