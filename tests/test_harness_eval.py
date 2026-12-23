@@ -186,3 +186,20 @@ def test_replay_takes_several_turns_of_an_example(tmp_path):
     (tmp_path / "v.jsonl").write_text(json.dumps(e), encoding="utf-8")
     points = replay_points(tmp_path / "v.jsonl")
     assert len({p["turn"] for p in points}) == len({p["id"] for p in points}) == 3
+
+
+def test_a_seed_sends_the_sampling_of_real_use_and_no_seed_stays_greedy(monkeypatch):
+    import io
+    import json
+    from eval import harness_eval
+    sent = []
+
+    def answer(request, timeout):
+        sent.append(json.loads(request.data))
+        return io.BytesIO(json.dumps({"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}).encode())
+
+    monkeypatch.setattr(harness_eval.urllib.request, "urlopen", answer)
+    harness_eval.client("http://x/v1", "k")([], None)
+    harness_eval.client("http://x/v1", "k", seed=3)([], None)
+    assert sent[0]["temperature"] == 0 and "seed" not in sent[0]
+    assert {k: sent[1][k] for k in ("temperature", "top_p", "top_k", "seed")} == {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "seed": 3}

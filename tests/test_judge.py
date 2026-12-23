@@ -52,3 +52,11 @@ def test_runs_over_different_items_are_refused():
     import pytest
     with pytest.raises(SystemExit):
         judge(BASE, after(lookup__n=23))
+
+
+def test_several_runs_are_judged_on_their_mean():
+    from eval.judge import mean
+    low, high = after(replay__same_tool=74.0), after(replay__same_tool=76.0)
+    both = mean([low, high])
+    assert both["replay"]["same_tool"] == 75.0 and both["replay"]["n"] == 50
+    assert failed(low) == [2] and failed(both) == []

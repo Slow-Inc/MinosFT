@@ -1,6 +1,7 @@
 """Judge a trained model against the base with the eight criteria of issue 16.
 
     python -m eval.judge base.json trained.json
+    python -m eval.judge base1.json,base2.json trained1.json,trained2.json    (each side's runs are averaged)
 """
 from __future__ import annotations
 
@@ -10,6 +11,13 @@ from pathlib import Path
 from typing import Any
 
 KINDS = ("lookup", "recovery", "hard", "direct", "reasoning", "replay")
+
+
+def mean(runs: list[Any]) -> Any:
+    """One run whose every number is the average over `runs`."""
+    if isinstance(runs[0], dict):
+        return {k: mean([r[k] for r in runs]) for k in runs[0]}
+    return round(sum(runs) / len(runs), 4)
 
 
 def judge(base: dict[str, Any], new: dict[str, Any]) -> dict[int, tuple[bool, str]]:
@@ -38,7 +46,7 @@ def judge(base: dict[str, Any], new: dict[str, Any]) -> dict[int, tuple[bool, st
 
 
 if __name__ == "__main__":
-    results = judge(*(json.loads(Path(p).read_text(encoding="utf-8")) for p in sys.argv[1:3]))
+    results = judge(*(mean([json.loads(Path(p).read_text(encoding="utf-8")) for p in side.split(",")]) for side in sys.argv[1:3]))
     for number, (ok, numbers) in results.items():
         print(number, "PASS" if ok else "FAIL", numbers)
     sys.exit(not all(ok for ok, _ in results.values()))

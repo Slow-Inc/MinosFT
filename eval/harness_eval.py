@@ -29,9 +29,15 @@ LONG_THINKING = 2000  # characters in one reply
 Chat = Callable[..., dict[str, Any]]
 
 
-def client(url: str, key: str) -> Chat:
+REAL_USE = {"temperature": 1.0, "top_p": 0.95, "top_k": 20}  # what the server uses when a client sends no sampling
+
+
+def client(url: str, key: str, seed: int | None = None) -> Chat:
+    """Greedy without a seed; with one, the sampling of real use."""
+    sampling = {"temperature": 0} if seed is None else REAL_USE | {"seed": seed}
+
     def chat(messages: list[dict], tools: list[dict] | None, effort: str = "high", max_tokens: int = MAX_TOKENS) -> dict[str, Any]:
-        body = {"model": "local", "messages": messages, "temperature": 0, "max_tokens": max_tokens, "reasoning_effort": effort}
+        body = {"model": "local", "messages": messages, **sampling, "max_tokens": max_tokens, "reasoning_effort": effort}
         if tools:
             body["tools"] = tools
         req = urllib.request.Request(url + "/chat/completions", json.dumps(body).encode(),
@@ -176,8 +182,9 @@ def main() -> None:
     ap.add_argument("--key-file", type=Path, required=True, help="JSON config that holds api_key; the key is never printed")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--replay", type=Path)
+    ap.add_argument("--seed", type=int, help="measure with the sampling of real use instead of temperature 0")
     args = ap.parse_args()
-    chat = client(args.url.rstrip("/"), json.loads(args.key_file.read_text(encoding="utf-8"))["api_key"])
+    chat = client(args.url.rstrip("/"), json.loads(args.key_file.read_text(encoding="utf-8"))["api_key"], args.seed)
     jobs = [(run_replay, p) for p in replay_points(args.replay)] if args.replay else []
     jobs += [(run_task, t) for t in build_tasks()] + [(run_reasoning, p) for p in problems(EVAL, 8, seed=2026)]
     log = args.out.with_suffix(".jsonl")
