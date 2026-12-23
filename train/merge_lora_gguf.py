@@ -7,7 +7,9 @@ Strata has no LoRA loader. Only the tensors named by the adapter are rewritten, 
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -43,6 +45,20 @@ def merge(base: Path, adapter: Path, out: Path) -> dict[str, dict[str, float]]:
             "rounding_vs_change": float(np.linalg.norm(applied - delta)) / size if size else 0.0,
         }
     return report
+
+
+def partner_stub(second: Path, out: Path) -> None:
+    """A stand-in for the unchanged second shard (21.8 GB) beside the merged one: its header, then a hole.
+
+    Strata wants both shards in one folder. It reads the data of the real one through --ple-gguf and --native-dense-gguf.
+    """
+    start = min(t.data_offset for t in GGUFReader(str(second)).tensors)
+    with second.open("rb") as src, out.open("wb") as dst:
+        if os.name == "nt":  # without the flag Windows would write the zeros
+            subprocess.run(["fsutil", "sparse", "setflag", str(out)], check=True, capture_output=True)
+        dst.write(src.read(start))
+        dst.seek(second.stat().st_size - 1)  # truncate() would write the zeros on Windows
+        dst.write(b"\0")
 
 
 if __name__ == "__main__":

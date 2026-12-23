@@ -1,4 +1,7 @@
 """The merged GGUF must hold W + scale * B @ A, with every other byte unchanged (#12)."""
+import ctypes
+import os
+
 import numpy as np
 import pytest
 
@@ -8,8 +11,10 @@ from train.merge_lora_gguf import merge  # noqa: E402
 Q8 = gguf.GGMLQuantizationType.Q8_0
 
 
-def write(path, tensors, alpha=None):
+def write(path, tensors, alpha=None, shards=None):
     w = gguf.GGUFWriter(str(path), "qwen3")
+    if shards:
+        w.add_uint16("split.count", shards)
     if alpha is not None:
         w.add_float32("adapter.lora.alpha", alpha)
     for name, data, qtype in tensors:
@@ -18,6 +23,14 @@ def write(path, tensors, alpha=None):
     w.write_kv_data_to_file()
     w.write_tensors_to_file()
     w.close()
+
+
+def disk_bytes(path):
+    if os.name != "nt":
+        return path.stat().st_blocks * 512
+    high = ctypes.c_ulong(0)
+    low = ctypes.WinDLL("kernel32").GetCompressedFileSizeW(str(path), ctypes.byref(high))
+    return (high.value << 32) + (low & 0xFFFFFFFF)
 
 
 def read(path):
@@ -55,3 +68,15 @@ def test_adapter_tensor_missing_from_the_base_is_refused(files):
     with pytest.raises(ValueError, match="blk.9.attn_q.weight"):
         merge(d / "base.gguf", d / "bad.gguf", d / "out.gguf")
     assert not (d / "out.gguf").exists()
+
+
+def test_the_partner_stub_has_the_header_and_size_but_takes_no_space(files):
+    from train.merge_lora_gguf import partner_stub
+    d, *_ = files
+    write(d / "second.gguf", [("engram", np.ones((64, 1 << 16), np.float32), None)], shards=2)
+    partner_stub(d / "second.gguf", d / "stub.gguf")
+    real, stub = (gguf.GGUFReader(str(d / n)) for n in ("second.gguf", "stub.gguf"))
+    assert [(t.name, t.data_offset, t.n_bytes) for t in real.tensors] == [(t.name, t.data_offset, t.n_bytes) for t in stub.tensors]
+    assert stub.fields["split.count"].contents() == 2 and not stub.tensors[0].data.any()
+    assert (d / "stub.gguf").stat().st_size == (d / "second.gguf").stat().st_size
+    assert disk_bytes(d / "stub.gguf") < (d / "second.gguf").stat().st_size / 10
