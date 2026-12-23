@@ -192,7 +192,7 @@ examples:
   # One name per line; each becomes a made-up name. Git-ignored, because this repository is public
   private_names_file: data/private_names.txt
   # Weight of an example whose taught calls all change files or run tests is this many times higher, plus one
-  action_boost: 8
+  action_boost: 10
   # Two examples that share more than this of their first taught turn count as copies, and one is left out
   max_overlap: 0.6
   validation_share: 0.10
