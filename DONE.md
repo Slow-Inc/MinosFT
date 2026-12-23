@@ -6,6 +6,22 @@
 
 ---
 
+## Evaluation reports the failure modes behind the eight criteria (2026-12-24, #16, `feat/13-filter-rebalance`)
+
+**Shipped:** `eval/harness_eval.py` summary now reports the diagnostics from `docs/reports/2026-12-24-base-qwen4-dsh-diagnosis.md`: thinking chars before a read-only lookup (`inspection_thinking_median/p90/max/n`, with shell commands classified as lookup only when they clearly only read), total thinking-to-visible ratio, max single-turn thinking chars and output tokens (read from API `usage`), unverified completion claims, identical retries after a failed call, and Latin-extended characters in Thai replies. Commit `1f4d342`.
+
+**Validation:** `python -m pytest -q` → 275 passed (11 new tests in `tests/test_harness_eval.py`; existing judge and multi-run mean tests still pass). On `data/processed_r2f/val.jsonl`, 165 of 416 trained turns have at least one inspection call. Not yet run against a Round 2 model; the base result is on issue #16.
+
+---
+
+## Merge keeps a small adapter change under Q8_0 rounding (2026-12-24, #12, `feat/12-q4-training-probe`)
+
+**Shipped:** `train/merge_lora_gguf.py::round_q8` (`8ee54f5`) rounds merged weights stochastically instead of to the nearest Q8_0 step; nearest kept only 8–36% of the first trained adapter, stochastic keeps 99–100%. Non-Q8_0 tensors are refused; the merge report gains `change_kept`, `rounding_vs_change`, `noise_on_adapter_inputs`.
+
+**Validation:** `tests/test_merge_lora_gguf.py` + `tests/test_chat_mask.py` → 15 passed with the uv Python that has `gguf`; new regression `test_a_change_smaller_than_the_rounding_step_survives` (`tests/test_merge_lora_gguf.py:65`). Fixture: nearest 34.6% kept, stochastic 101.0%. Full record: `docs/reports/2026-12-24-merge-rounding.md`.
+
+---
+
 ## Redactor covers common credential formats (2026-12-22, #10, `fix/redactor-credential-formats`)
 
 **Shipped:** wider credential, private key, URL password and personal email redaction in `scripts/02_redact_normalize.py`; tool arguments are redacted by field name and stay valid JSON; `--sanitize EXPORT --out FILE` cleans an export from another machine without touching the original.

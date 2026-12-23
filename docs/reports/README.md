@@ -8,4 +8,6 @@ Engineering reports, registers, post-mortems, and scan provenance caches. Status
 |------|--------|-----------|
 | `system-impact-report.md` | LIVING | Curated register of changes affecting the running pipeline/system and tech debt |
 | `bug-case-catalog.md` | LIVING | Curated war-story catalog (symptom → root cause → fix → lesson) |
+| `2026-12-24-base-qwen4-dsh-diagnosis.md` | SNAPSHOT | Base `Qwen4-35B-A3B` failure modes on Deepseek Harness and the metric blind spots they exposed |
+| `2026-12-24-merge-rounding.md` | SNAPSHOT | Post-mortem: nearest-step Q8_0 merge dropped the first trained adapter (#12) |
 | `survey-manifest/README.md` | LIVING | Provenance cache index so future scans skip unchanged sources |
