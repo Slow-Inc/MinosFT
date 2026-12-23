@@ -50,6 +50,25 @@ Every paper or article that a MinosFT decision relies on is listed here, in the 
   - Read: search summary only.
 - **What we did:** measured it. The attention matrices in `UD-Q4_K_XL` are Q8_0. Rounding to the nearest step kept only 8 to 36% (medians per matrix type) of the first trained adapter, because the old weights sit exactly on the steps and the change is only about 0.2% of the weights. Stochastic rounding keeps 99 to 100% of it. The price is random noise of about 0.5% of the weights, and about 0.23 of the change in the directions the adapter reads.
 
+### Why round 1 looped, and what round 2 changes
+- **Qwen team, "Quickstart" (Qwen3 documentation).** [Page](https://qwen.readthedocs.io/en/latest/_sources/getting_started/quickstart.md.txt)
+  - Found: in thinking mode, do not use greedy decoding. It can lead to worse answers and endless repetitions.
+  - Read: search summary only. It is about Qwen3, not Qwen4.
+- **"Wait, Wait, Wait... Why Do Reasoning Models Loop?", 2025.** [arXiv:2512.12895](https://arxiv.org/abs/2512.12895)
+  - Found: a mismatch between the training distribution and the learned model is a key cause of loops.
+  - Read: search summary only.
+- **Li et al., "Repetition In Repetition Out: Towards Understanding Neural Text Degeneration from the Data Perspective", NeurIPS 2023.** [arXiv:2310.10226](https://arxiv.org/abs/2310.10226)
+  - Found: repetition in the training text and in the generated text are strongly correlated.
+  - Read: search summary only. **It does not explain our case:** of the 1,298 thinking texts that round 1 trained on, 1 repeats more than 5% of its 8-word sequences.
+- **Yang et al., "Self-Distillation Bridges Distribution Gap in Language Model Fine-Tuning", ACL 2024.** [arXiv:2402.13669](https://arxiv.org/abs/2402.13669)
+  - Found: letting the model rewrite the training answers in its own words reduces forgetting, and the task results stay as good or get better.
+  - Read: search summary only. Not used in round 2. It is the next option if both arms of round 2 fail.
+- **"A Pinch of SFT, A Dash of RL: When Reinforcement Learning Helps Long-Horizon Advertising Agents", 2026.** [arXiv:2609.22194](https://arxiv.org/abs/2609.22194)
+  - Found: it normalizes the loss by the number of trained tokens, so that long trajectories do not dominate the gradient.
+  - Read: search summary only.
+- **What we measured:** on 52 replay points at temperature 0, replies cut off by loops were 0 for the original model, 2 with rounding noise alone, 7 with the two-epoch adapter at half strength, and 16 at full strength. With the server's own sampling (temperature 1.0) the full-strength adapter had 0. So the adapter makes greedy loops likely, and real use hides them.
+- **What we did:** round 2 has more Claude turns, and it teaches a long turn by its first 384 tokens and its last 16. In round 1 long tool arguments were 44% of the trained characters. It runs as two arms that differ in one point: whether Gemini's thinking is taught or is only context. That the data mix causes the loops is a hypothesis, and the two arms test part of it.
+
 ### How much data
 - **Jiayi Pan, Xingyao Wang, et al., "Training Software Engineering Agents and Verifiers with SWE-Gym", ICML 2025.** [arXiv:2412.21139](https://arxiv.org/abs/2412.21139)
   - Found: 491 successful trajectories raised Qwen2.5-Coder-32B from 7.0 to 20.6 on SWE-Bench Verified, with full fine-tuning for up to 5 epochs.
