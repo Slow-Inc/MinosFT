@@ -62,6 +62,28 @@ def test_untouched_tensor_and_base_file_are_unchanged(files):
     assert np.array_equal(read(d / "out.gguf")["blk.0.attn_k.weight"], read(d / "base.gguf")["blk.0.attn_k.weight"])
 
 
+def test_a_change_smaller_than_the_rounding_step_survives(tmp_path):
+    rng = np.random.default_rng(1)
+    w = rng.normal(size=(256, 512)).astype(np.float32)
+    a, b = rng.normal(size=(2, 512)).astype(np.float32), 0.002 * rng.normal(size=(256, 2)).astype(np.float32)
+    write(tmp_path / "base.gguf", [("blk.0.attn_q.weight", w, Q8)])
+    write(tmp_path / "lora.gguf", [("blk.0.attn_q.weight.lora_a", a, None), ("blk.0.attn_q.weight.lora_b", b, None)], alpha=2.0)
+    old, change = read(tmp_path / "base.gguf")["blk.0.attn_q.weight"], b @ a
+    report = merge(tmp_path / "base.gguf", tmp_path / "lora.gguf", tmp_path / "out.gguf")["blk.0.attn_q.weight"]
+    applied = read(tmp_path / "out.gguf")["blk.0.attn_q.weight"] - old
+    kept = float((applied * change).sum() / (change * change).sum())  # 1 is the whole change, 0 is none of it
+    assert kept == pytest.approx(1, abs=0.05)
+    assert report["change_kept"] == pytest.approx(kept, abs=1e-3)
+
+
+def test_a_weight_type_without_this_rounding_is_refused(files):
+    d, w, a, b = files
+    write(d / "q4.gguf", [("blk.0.attn_q.weight", w, gguf.GGMLQuantizationType.Q4_0)])
+    with pytest.raises(ValueError, match="Q4_0"):
+        merge(d / "q4.gguf", d / "lora.gguf", d / "out.gguf")
+    assert not (d / "out.gguf").exists()
+
+
 def test_adapter_tensor_missing_from_the_base_is_refused(files):
     d, _, a, b = files
     write(d / "bad.gguf", [("blk.9.attn_q.weight.lora_a", a, None), ("blk.9.attn_q.weight.lora_b", b, None)], alpha=4.0)
