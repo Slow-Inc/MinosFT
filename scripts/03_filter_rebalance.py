@@ -66,6 +66,15 @@ MASK_RE = re.compile(r"\[REDACTED|<(?:EMAIL|HOST|REPO|WORKSPACE|USER)>")
 PICTURE_RE = re.compile(r"\.(?:png|jpe?g|webp|gif)$", re.IGNORECASE)
 PICTURE_RESULT_RE = re.compile(r"data:image/|'type': 'input_image'|captured screenshot", re.IGNORECASE)
 USER_IMAGE_RE = re.compile(r"\[Image:", re.IGNORECASE)
+FERNET_RE = re.compile(r"gAAAAAB[A-Za-z0-9_-]{40,}")
+TEACHER_SIG_RE = re.compile(
+    r"(?im)[ \t]*(?:"
+    r"Co-Authored-By:[^\n'\"]*(?:Claude|Anthropic|Gemini|OpenAI|Codex)[^\n'\"]*"
+    r"|Claude-Session:[^\n'\"]*"
+    r"|[^\n'\"]*Generated with \[?Claude Code[^\n'\"]*"
+    r"|(?:\*)?Posted by [^\n'\"]*(?:Claude|Gemini|Opus|Sonnet|GPT|Codex)[^\n'\"]*"
+    r")[ \t]*"
+)
 WRITE_TOOLS = ("Write", "write", "write_file", "apply_patch")  # these may name a file that does not exist yet
 CHANGE_TOOLS = (*WRITE_TOOLS, "Edit", "edit", "edit_file")
 VERIFY_RE = re.compile(r"pytest|unittest|\b(?:npm|bun|pnpm|yarn) (?:run )?(?:test|build)|ctest|cargo (?:test|build)|\btsc\b|\bruff\b|vitest|go test"
@@ -136,6 +145,18 @@ def _with_arguments(m: dict[str, Any]) -> dict[str, Any]:
     return m
 
 
+def _strip_sigs(value: Any) -> Any:
+    """Remove teacher-model attribution trailers so the fine-tuned model does not mimic them."""
+    if isinstance(value, dict):
+        return {k: _strip_sigs(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_strip_sigs(v) for v in value]
+    if isinstance(value, str):
+        cleaned = TEACHER_SIG_RE.sub("", value)
+        return re.sub(r"\n{3,}", "\n\n", cleaned).strip("\n") if cleaned != value else value
+    return value
+
+
 def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable[[str], str], quoted: list[str]) -> dict[str, Any]:
     """One message in the form the Qwen4 template takes. `quoted`: text that edits replace."""
     text = json.dumps(m, ensure_ascii=False)
@@ -155,7 +176,7 @@ def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable
         cut = {"truncation": {**rules["truncation"], "max_tool_result_chars": limit,
                               "head_chars": limit // 2, "tail_chars": limit // 4}}
         m["content"] = _cut_around(m["content"], quoted, limit) or norm.truncate_tool_result(m["content"], cut)[0]
-    return _with_arguments(m)
+    return _strip_sigs(_with_arguments(m))
 
 
 def _cut_around(text: str, quoted: list[str], limit: int) -> str | None:
@@ -245,7 +266,8 @@ def _mark_weak_turns(window: list[dict[str, Any]]) -> None:
                 guessed |= any(n not in seen for n in named)
             waits = not calls and _is_waiting(m["content"])
             handback = any(c["function"]["name"] == "SubagentHandback" for c in calls) and "subagenthandback" not in seen
-            if blind or guessed or waits or handback or keys & last or MASK_RE.search(json.dumps(m, ensure_ascii=False)):
+            dumped = json.dumps(m, ensure_ascii=False)
+            if blind or guessed or waits or handback or keys & last or MASK_RE.search(dumped) or FERNET_RE.search(dumped):
                 m["failed"] = True
             last = set() if m.get("failed") and not keys & last else keys  # to try a failed call again is not to repeat it
             pictures |= {c["id"] for c in calls if any(PICTURE_RE.search(p) for p in _strings(c["function"]["arguments"]) if len(p) < 400)

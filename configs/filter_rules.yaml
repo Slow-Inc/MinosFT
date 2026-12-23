@@ -173,7 +173,7 @@ examples:
   max_old_argument_chars: 400
   min_resumed_turns: 3
   # Tools that only drive the display of one harness. Their calls are removed, because no target harness has them
-  bookkeeping_tools: ["update_focus", "update_steps"]
+  bookkeeping_tools: ["update_focus", "update_steps", "todowrite", "TodoWrite"]
   # A longer answer without tools or thinking is not a trivial request, and its missing thinking matters
   trivial_max_tokens: 1500
   target_tokens: 10000000

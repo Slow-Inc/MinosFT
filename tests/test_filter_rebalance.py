@@ -618,3 +618,24 @@ def test_thai_prose_inside_handback_from_a_dropped_source_is_rejected(rules):
     rules["examples"]["max_tokens"] = 300
     msgs = [user("Finish and call SubagentHandback."), named(1, "SubagentHandback", message="รีวิวเสร็จแล้ว ผ่านทุกข้อ ไม่มีปัญหาเพิ่มเติม")]
     assert build(record(*msgs, source="claude"), rules) == []
+
+
+def test_teacher_model_signatures_are_stripped(rules):
+    rules["examples"]["max_tokens"] = 300
+    cmd = (
+        "git commit -m 'fix: bug\n\n"
+        "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n"
+        "Claude-Session: https://claude.ai/code/session_01CwrtSHuAJPYfyeLDcykmdP'\n"
+    )
+    pr = "Done.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)"
+    [ex] = build(record(user("commit and open PR"), named(1, "Bash", command=cmd), result(1), say(pr, "p")), rules)
+    dumped = json.dumps(ex, ensure_ascii=False)
+    assert "Co-Authored-By" not in dumped and "Claude-Session" not in dumped and "Generated with" not in dumped
+    assert "fix: bug" in dumped and "Done." in dumped
+
+
+def test_encrypted_fernet_blobs_in_calls_are_context_only(rules):
+    rules["examples"]["max_tokens"] = 300
+    blob = "gAAAAABqqrA8MNd7JhkKbX7ryQeqpIhaXyPamfkFmDYmvVVINnJ8sn7373v87E3rDpozkiwWG1ki-bL5AJO=="
+    msgs = [user(), named(1, "send_message", target="/root", message=blob), result(1), say("done", "p")]
+    assert [m["content"] for m in taught(build(record(*msgs, source="codex"), rules))] == ["done"]
