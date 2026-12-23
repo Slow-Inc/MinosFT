@@ -2,8 +2,8 @@
 """Turn normalized sessions into Qwen4 training examples (#13).
 
 An example is a run of messages from a self-contained starting point: the start of a session, or a later user turn long
-enough to stand alone. Windows never start in the middle of a task, because the model would then learn to act on tool
-results it cannot see.
+enough to stand alone. A task that is longer than one example goes on in further ones, each of which first shows the
+request and every call so far (`history`), so that the model does not learn to act on things it cannot see.
 
 Each output line: {"messages", "tools", "reasoning_effort", "metadata"}. An assistant message carries `train`: false when
 the log did not record its thinking, so that a gap in the log is not taught as a decision not to think.
@@ -31,11 +31,11 @@ norm = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(norm)
 load_rules = norm.load_rules
 
-CONTROL_RE = re.compile(r"<\|[a-z_]+\|>")
+CONTROL_RE = re.compile(r"<\|([a-z_]+)\|>")  # it would be tokenized as a real turn boundary
 # A failure the tool reports, not the word "error" in a file it printed
 FAILURE_RE = re.compile(
     r"^\s*(?:<tool_use_error>|(?:\w+)?(?:Error|Exception)\b\s*:|error(?:\[\w+\])?:|fatal:|Traceback \(most recent call last\)"
-    r"|(?:Process |Command |The command failed with )?(?:exit(?:ed with)? code):? *[1-9]|FAILED\b)|command not found|is not recognized as",
+    r"|Script failed\b|(?:Process |Command |The command failed with )?(?:exit(?:ed with)? code):? *[1-9]|FAILED\b)|command not found|is not recognized as",
     re.MULTILINE | re.IGNORECASE)
 REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)  # Antigravity's wrapper
 NOTICE_RE = re.compile(
@@ -57,6 +57,26 @@ Count = Callable[..., int]
 Catalog = dict[str, dict[str, dict[str, Any]]]  # source -> tool -> parameter schemas
 TEMPLATE_TAG_RE = re.compile(r"<(/?)(think|tool_call|tool_response)>")  # single special tokens in the Qwen4 tokenizer
 LINE_NUMBER_RE = re.compile(r"^[ \t]*\d+(?::[ ]?|\t|→)", re.MULTILINE)  # what a read tool puts before each line
+WAITING_RE = re.compile(r"\b(?:wait(?:ing)?|still (?:running|going|paused|building)|standing by)\b|กำลังรอ|รอผล", re.IGNORECASE)
+WAITING_MAX_CHARS = 300  # a longer text that mentions waiting also reports something
+MASK_RE = re.compile(r"\[REDACTED|<(?:EMAIL|HOST|REPO|WORKSPACE|USER)>")
+PICTURE_RE = re.compile(r"\.(?:png|jpe?g|webp|gif)$", re.IGNORECASE)
+PICTURE_RESULT_RE = re.compile(r"data:image/|'type': 'input_image'|captured screenshot", re.IGNORECASE)
+WRITE_TOOLS = ("Write", "write", "write_file", "apply_patch")  # these may name a file that does not exist yet
+CHANGE_TOOLS = (*WRITE_TOOLS, "Edit", "edit", "edit_file")
+VERIFY_RE = re.compile(r"pytest|unittest|\b(?:npm|bun|pnpm|yarn) (?:run )?(?:test|build)|ctest|cargo (?:test|build)|\btsc\b|\bruff\b|vitest|go test"
+                       r"|\bmake\b|playwright", re.IGNORECASE)
+READ_TOOLS = ("Read", "read", "read_file", "view_file")
+CODEX_CALL_RE = re.compile(r"\btools\.(\w+)\(")
+CODEX_COMMANDS = ("exec_command", "shell_command", "apply_patch")
+CODEX_HEADER_RE = re.compile(r"\AScript completed\nWall time [\d.]+ seconds?\nOutput:\n+")
+BARE_KEY_RE = re.compile(r'("(?:\\.|[^"\\])*")|([{,]\s*)([A-Za-z_]\w*)\s*:', re.DOTALL)
+FLATTERY_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2705\u2728]|100%|ถูกต้อง(?:ที่สุด|เลย|แล้ว)?(?:ครับ|ค่ะ)|เฉียบ|ยอดเยี่ยม|สุดยอด|เข้าใจถูก|พูดถูก"
+                         r"|game.?changer|great question", re.IGNORECASE)
+CLEARED = "[Old tool result content cleared]"  # what Claude Code puts in place of old results in a long task
+OMITTED = "[Earlier steps of this task were removed to save space.]"
+MIN_LATEST_STEPS = 5  # fewer than these do not show what the work is about
+FILE_NAME_RE = re.compile(r"[\w-]+\.(?:py|pyi|ipynb|tsx?|jsx?|mjs|cjs|json|jsonl|md|ya?ml|toml|cpp|cc|c|h|hpp|cu|css|html|sh|ps1|bat|sql|txt|log)\b", re.IGNORECASE)
 CUT = "\n...[TRUNCATED]...\n"
 OLD_TEXT_KEYS = ("old_string", "old_str", "Target", "TargetContent")
 
@@ -81,7 +101,8 @@ def _tool_text(text: str) -> str:
         except (ValueError, SyntaxError):  # cut in the middle by the normalizer
             text = BLOCK_JOIN_RE.sub("", text)[len("[{'type': 'input_text', 'text': '"):]
             text = text.replace("\\r", "").replace("\\n", "\n").replace("\\t", "\t").replace("\\'", "'")
-    return STAMP_RE.sub("", text.replace("\r\n", "\n"), count=1).strip("\n") or "(no output)"
+    text = CODEX_HEADER_RE.sub("", text.replace("\r\n", "\n"))
+    return STAMP_RE.sub("", text, count=1).strip("\n") or "(no output)"
 
 
 def _with_arguments(m: dict[str, Any]) -> dict[str, Any]:
@@ -101,14 +122,13 @@ def _with_arguments(m: dict[str, Any]) -> dict[str, Any]:
     return m
 
 
-def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable[[str], str], quoted: list[str]) -> dict[str, Any] | None:
-    """One message in the form the Qwen4 template takes; None when it cannot be used. `quoted`: text that edits replace."""
+def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable[[str], str], quoted: list[str]) -> dict[str, Any]:
+    """One message in the form the Qwen4 template takes. `quoted`: text that edits replace."""
     text = json.dumps(m, ensure_ascii=False)
-    if CONTROL_RE.search(text):
-        return None  # it would be tokenized as a real turn boundary
+    text, tokens = CONTROL_RE.subn(r"<|\1 |>", text)
     text, tags = TEMPLATE_TAG_RE.subn(r"<\1\2 >", text)
     m = json.loads(hide(text))
-    if tags and m["role"] == "assistant":
+    if tokens + tags and m["role"] == "assistant":
         m["failed"] = True  # its text is no longer what the teacher wrote
     if m["role"] == "user":
         m["content"] = _request(m["content"])
@@ -148,6 +168,70 @@ def _request(text: str) -> str:
     return match[1] if match and match[1] else text  # an approval button sends an empty request
 
 
+def _command_in_script(script: str) -> dict[str, Any] | None:
+    """The one command that a Codex script runs, as a plain call; None when the script is a program of its own."""
+    found = CODEX_CALL_RE.findall(script)
+    if len(found) != 1 or found[0] not in CODEX_COMMANDS:
+        return None
+    text = script[script.index(f"tools.{found[0]}(") + len(f"tools.{found[0]}("):]
+    try:
+        value, _ = json.JSONDecoder().raw_decode(BARE_KEY_RE.sub(lambda m: m[1] or f'{m[2]}"{m[3]}":', text))
+    except json.JSONDecodeError:
+        return None
+    return {"name": found[0], "arguments": value if isinstance(value, dict) else {"input": value}}
+
+
+def _portable(messages: list[dict[str, Any]], source: str, rules: dict[str, Any]) -> list[dict[str, Any]]:
+    """The session without what only its own harness has: bookkeeping tools, and Codex's scripts around single commands."""
+    skip, dropped, kept = set(rules["examples"]["bookkeeping_tools"]), set(), []
+    for m in messages:
+        if m["role"] == "tool" and m["tool_call_id"] in dropped:
+            continue
+        if m.get("tool_calls"):
+            dropped |= {c["id"] for c in m["tool_calls"] if c["function"]["name"] in skip}
+            calls, program = [], False
+            for c in _with_arguments(m)["tool_calls"]:
+                if c["id"] in dropped:
+                    continue
+                if source == "codex" and c["function"]["name"] == "exec":
+                    plain = _command_in_script(str(c["function"]["arguments"].get("input", "")))
+                    program |= plain is None
+                    c = c | {"function": plain or c["function"]}
+                calls.append(c)
+            if not calls and not m["content"]:
+                continue
+            m = {k: v for k, v in m.items() if k != "tool_calls"} | ({"tool_calls": calls} if calls else {}) | ({"failed": True} if program else {})
+        kept.append(m)
+    return kept
+
+
+def _mark_weak_turns(window: list[dict[str, Any]]) -> None:
+    """Turns that stay as context but would teach a bad habit: to wait, to repeat, to guess a path, to describe a picture it cannot see."""
+    seen, last, pictures, blind = "", set(), set(), False
+    gap = any(m["content"] == OMITTED for m in window)
+    for m in window:
+        calls = [c for c in m.get("tool_calls") or []]
+        if m["role"] == "user":
+            blind = False
+        elif m["role"] == "tool":
+            blind |= m["tool_call_id"] in pictures or bool(PICTURE_RESULT_RE.search(m["content"]))
+        else:
+            keys = {json.dumps(c["function"], sort_keys=True) for c in calls}
+            paths = [str(v) for c in calls if c["function"]["name"] in READ_TOOLS for v in c["function"]["arguments"].values()
+                     if isinstance(v, str) and re.search(r"[\\/]", v)]
+            guessed = any(re.split(r"[\\/]", p)[-1].lower() not in seen for p in paths)
+            if gap:  # it may have learned of a file in the steps that are gone
+                named = {n.lower() for c in calls if c["function"]["name"] not in WRITE_TOOLS for n in FILE_NAME_RE.findall(json.dumps(c["function"]["arguments"], ensure_ascii=False)[:2000])}
+                guessed |= any(n not in seen for n in named)
+            waits = not calls and len(m["content"]) <= WAITING_MAX_CHARS and WAITING_RE.search(m["content"])
+            if blind or guessed or waits or keys & last or MASK_RE.search(json.dumps(m, ensure_ascii=False)):
+                m["failed"] = True
+            last = set() if m.get("failed") and not keys & last else keys  # to try a failed call again is not to repeat it
+            pictures |= {c["id"] for c in calls if any(PICTURE_RE.search(p) for p in _strings(c["function"]["arguments"]) if len(p) < 400)
+                         and c["function"]["name"] in READ_TOOLS}
+        seen += _shown(m).lower()
+
+
 def _with_known_results(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Drop tool results whose call is not there, and mark each call that its result reports as failed."""
     called, kept = set(), []
@@ -164,8 +248,24 @@ def _lead(messages: list[dict[str, Any]], anchor: int | None, i: int) -> list[di
     """What a short request ("do it all") refers to: the last full request and the reply that came right before."""
     if anchor is None or i == 0 or messages[i - 1]["role"] != "assistant":
         return None
+    if any(m["role"] == "user" for m in messages[anchor + 1:i]):
+        return None  # other requests came in between, so the first one no longer says what is meant
     reply = messages[i - 1]
     return None if reply.get("tool_calls") or not reply["content"] else [messages[anchor], reply]
+
+
+def _shortened(m: dict[str, Any], limit: int) -> dict[str, Any]:
+    """An old call without the middle of its long arguments, such as the file it wrote."""
+    def cut(v: Any) -> Any:
+        if isinstance(v, dict):
+            return {k: cut(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [cut(x) for x in v]
+        return v[:limit * 3 // 4] + CUT + v[-limit // 4:] if isinstance(v, str) and len(v) > limit else v
+
+    if not m.get("tool_calls"):
+        return m
+    return m | {"tool_calls": [c | {"function": c["function"] | {"arguments": cut(c["function"]["arguments"])}} for c in m["tool_calls"]]}
 
 
 def _one_turn_each(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -286,7 +386,10 @@ def _breaks_policy(messages: list[dict[str, Any]], source: str, rules: dict[str,
 
 def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, catalog: Catalog | None = None) -> list[dict[str, Any]]:
     cfg, meta = rules["examples"], record["metadata"]
-    source_msgs = _with_known_results(_one_turn_each(record["messages"]))
+    source_msgs = _with_known_results(_one_turn_each(_portable(record["messages"], meta["source"], rules)))
+    if not source_msgs or meta.get("training_use") == "language_only" and (
+            len(_request(source_msgs[0]["content"])) < cfg["min_anchor_chars"] or any(FLATTERY_RE.search(m["content"]) for m in source_msgs[1:])):
+        return []
     known = (catalog or {}).get(meta["source"]) if meta.get("training_use", "full") == "full" else None
     session = hashlib.sha256(source_msgs[0]["content"].encode()).hexdigest()[:16]
     use = meta.get("training_use", "full")
@@ -300,12 +403,34 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
     quoted = [json.loads(hide(json.dumps(t, ensure_ascii=False))) for t in dict.fromkeys(t for m in source_msgs for t in _edited(m))]
     shown = [_shown(m) for m in source_msgs] if quoted else []
 
-    def clean(m: dict[str, Any]) -> dict[str, Any] | None:
+    def clean(m: dict[str, Any]) -> dict[str, Any]:
         return _clean(m, meta["source"], rules, hide, quoted)
 
     full = [k for k, m in enumerate(source_msgs) if m["role"] == "user" and not NOTICE_RE.match(m["content"])
             and (k == 0 or len(_request(m["content"])) >= cfg["min_anchor_chars"])]
     examples, i, anchor = [], 0, None
+
+    def history(end: int) -> list[dict[str, Any]] | None:
+        """The task so far, for an example that goes on in the middle: all of its calls, and only the results still needed."""
+        start = max((k for k in full if k < end), default=None)
+        if start is None:
+            return None
+        results = [k for k in range(start, end) if source_msgs[k]["role"] == "tool"]
+        needed = {t for m in source_msgs[end:end + 40] for t in _edited(m)}
+        old = {k for k in results[:-cfg["keep_results"]] if not any(t in _shown(source_msgs[k]) for t in needed)}
+        recent = results[-cfg["keep_results"]] if len(results) > cfg["keep_results"] else start
+        past = [clean(m | {"content": CLEARED} if k in old else m) for k, m in enumerate(source_msgs[start:end], start)]
+        past = [_shortened(m, cfg["max_old_argument_chars"]) if start + n < recent - 1 else m for n, m in enumerate(past)]
+        room = cfg["max_tokens"] // 2
+        if count(past) <= room:
+            return past
+        turns = [n for n, m in enumerate(past) if m["role"] == "assistant"]
+        if len(turns) < MIN_LATEST_STEPS:
+            return None
+        head = [*past[:turns[0]], {"role": "user", "content": OMITTED}]
+        room -= count(head)
+        first = next((n for n in turns[1:] if count(past[n:]) <= room), None)
+        return None if first is None or turns.index(first) > len(turns) - MIN_LATEST_STEPS else head + past[first:]
 
     def trainable(m: dict[str, Any], effort: str) -> bool:
         """Not the reply a short request refers to, not a failed action, and not a turn whose thinking the log lost."""
@@ -314,34 +439,39 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
 
     while i < len(source_msgs):
         first = source_msgs[i]
-        if first["role"] != "user" or NOTICE_RE.match(first["content"]):
+        resumed = first["role"] == "assistant"
+        if not resumed and (first["role"] != "user" or NOTICE_RE.match(first["content"])):
             i += 1
             continue
         lead: list[dict[str, Any]] | None = []
-        if i == 0 or len(_request(first["content"])) >= cfg["min_anchor_chars"]:
+        if resumed:
+            lead = history(i)
+            if lead is None:  # the task only grows from here, so look for the next one
+                i = next((k for k in range(i, len(source_msgs)) if source_msgs[k]["role"] == "user"), len(source_msgs))
+                continue
+        elif i == 0 or len(_request(first["content"])) >= cfg["min_anchor_chars"]:
             anchor = i
         else:
             lead = _lead(source_msgs, anchor, i)
-        lead = None if lead is None else [clean(m) for m in lead]
-        if lead is None or None in lead or (lead and count(lead) > cfg["max_tokens"] // 2):
+        lead = lead if lead is None or resumed else [clean(m) for m in lead]
+        if lead is None or (lead and count(lead) > cfg["max_tokens"] // 2):
             i += 1
             continue
         for m in lead:
             m["context_only"] = True
         window, size, end, seen, back = [], count(lead) if lead else 0, i, "", {}
-        while end < len(source_msgs):
+        stop = next((k for k in full if k > i), len(source_msgs)) if resumed else len(source_msgs)  # the next task starts its own
+        while end < stop:
             m = clean(source_msgs[end])
-            if m is None:
-                break
             size += count([m])
             if size > cfg["max_tokens"]:
                 break
-            for old in _edited(source_msgs[end]):
+            for old in [] if resumed else _edited(source_msgs[end]):
                 if old in seen or any(old in _shown(x) for _, pair in back.values() for x in pair):
                     continue
                 at, pair = _call_that_showed(old, source_msgs[:i], shown[:i]) or (0, [])
-                usable = [c for c in map(clean, pair) if c]
-                if len(usable) == 2 and size + count(usable) <= cfg["max_tokens"] and any(k <= at for k in full):
+                usable = [clean(m) for m in pair]
+                if usable and size + count(usable) <= cfg["max_tokens"] and any(k <= at for k in full):
                     back[pair[0]["tool_calls"][0]["id"]] = at, pair
                     size += count(usable)
             if quoted:
@@ -357,12 +487,13 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
                 before.setdefault(anchor, [source_msgs[anchor]])
             if source_msgs[i - 1]["role"] == "assistant" and not source_msgs[i - 1].get("tool_calls"):
                 before.setdefault(i - 1, [source_msgs[i - 1]])
-            lead = [c for k in sorted(before) for c in map(clean, before[k]) if c]
+            lead = [c for k in sorted(before) for c in map(clean, before[k])]
             for m in lead:
                 m["context_only"] = True
         window = lead + window
         start, led = i, len(lead)
         _mark_blind_edits(window)
+        _mark_weak_turns(window)
 
         while window:
             effort = "high" if any(trainable(m, "high") for m in window) else "off"
@@ -378,6 +509,9 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         for m in window:
             if m["role"] == "assistant":
                 m["train"] = trainable(m, effort)
+        if resumed and sum(m.get("train", False) for m in window) < cfg["min_resumed_turns"]:
+            i = max(i, stop)
+            continue  # too little to teach for the context it needs
         window = _with_known_results(window)
         for m in window:
             m.pop("context_only", None)
@@ -395,6 +529,24 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
     return examples
 
 
+def _grams(e: dict[str, Any]) -> set[str]:
+    """Pieces of what an example teaches first and of what it answers there."""
+    at = next((i for i, m in enumerate(e["messages"]) if m.get("train")), None)
+    if at is None:
+        return set()
+    m = e["messages"][at]
+    parts = (e["messages"][at - 1]["content"], m["content"], json.dumps(m.get("tool_calls") or "", ensure_ascii=False))
+    text = re.sub(r"\s+", " ", " ".join(p[:600] for p in parts)).lower()
+    return {text[i:i + 5] for i in range(len(text) - 4)}
+
+
+def _action_share(e: dict[str, Any]) -> float:
+    """How many of the taught calls change a file or run a test: the steps that the logs hold least of."""
+    calls = [c["function"] for m in e["messages"] if m.get("train") for c in m.get("tool_calls") or []]
+    acts = [f["name"] in CHANGE_TOOLS or bool(VERIFY_RE.search(json.dumps(f["arguments"]))) for f in calls]
+    return sum(acts) / max(len(acts), 1)
+
+
 def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, list, dict[str, Any]]:
     """Weighted sampling without replacement up to each slice's token target, then a split by session.
 
@@ -403,14 +555,20 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
     """
     cfg = rules["examples"]
     rng = random.Random(cfg["seed"])
-    shuffled = sorted(pool, key=lambda e: rng.random() ** (1 / max(e["metadata"]["weight"], 1e-6)), reverse=True)
+    shuffled = sorted(pool, key=lambda e: rng.random() ** (1 / max(e["metadata"]["weight"] * (1 + cfg["action_boost"] * _action_share(e)), 1e-6)), reverse=True)
     targets = {name: int(cfg["target_tokens"] * share) for name, share in cfg["slice_shares"].items()}
     taken: dict[str, list] = {name: [] for name in targets}
 
     room = {e["metadata"]["session"]: cfg.get("max_session_share", 1.0) * cfg["target_tokens"] for e in pool}
 
+    grams: list[set[str]] = []
+
     def fits(e: dict[str, Any]) -> bool:
-        """Keep one long session from setting the style of the whole dataset."""
+        """Not a near copy of an example already taken, and not too much of one session, which would set the style of all."""
+        new = _grams(e)
+        if new and any(len(new & g) > cfg["max_overlap"] * len(new | g) for g in grams if len(new) < 2 * len(g) < 4 * len(new)):
+            return False
+        grams.append(new)
         room[e["metadata"]["session"]] -= e["metadata"]["tokens"]
         return room[e["metadata"]["session"]] >= 0
 
@@ -481,7 +639,7 @@ def _rules(config: Path) -> dict[str, Any]:
     return rules
 
 
-def _catalog(paths: list[Path], keep: int) -> Catalog:
+def _catalog(paths: list[Path], keep: int, rules: dict[str, Any]) -> Catalog:
     """Each source's most used tools, with every parameter that the logs show for them."""
     uses: dict[str, Counter] = defaultdict(Counter)
     params: dict[tuple[str, str], Counter] = defaultdict(Counter)
@@ -490,7 +648,7 @@ def _catalog(paths: list[Path], keep: int) -> Catalog:
         with path.open(encoding="utf-8") as f:
             for record in map(json.loads, f):
                 source = record["metadata"]["source"]
-                for m in record["messages"]:
+                for m in _portable(record["messages"], source, rules):
                     for tool in _tools([_with_arguments(m)]) if m.get("tool_calls") else []:
                         name, props = tool["function"]["name"], tool["function"]["parameters"]["properties"]
                         uses[source][name] += 1
@@ -515,11 +673,12 @@ def main() -> int:
     ap.add_argument("--tokenizer", type=Path, required=True, help="folder with tokenizer.json and chat_template.jinja")
     ap.add_argument("--config", type=Path, default=norm.DEFAULT_CONFIG_PATH)
     ap.add_argument("--out", type=Path, default=ROOT / "data" / "processed")
+    ap.add_argument("--pool", type=Path, help="also write every example that was available to choose from")
     ap.add_argument("--workers", type=int, default=6)
     args = ap.parse_args()
     rules = load_rules(args.config)
 
-    catalog = _catalog(args.inputs, rules["examples"]["declared_tools"])
+    catalog = _catalog(args.inputs, rules["examples"]["declared_tools"], rules)
     pool, seen = [], set()
     with ProcessPoolExecutor(args.workers, initializer=_start_worker, initargs=(args.config, args.tokenizer, catalog)) as workers:
         for path in args.inputs:
@@ -530,6 +689,8 @@ def main() -> int:
                         if key not in seen:
                             seen.add(key)
                             pool.append(e)
+    if args.pool:
+        args.pool.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in pool), encoding="utf-8", newline="\n")
     train, val, manifest = assemble(pool, rules)
     available = defaultdict(lambda: {"examples": 0, "tokens": 0})
     for e in pool:

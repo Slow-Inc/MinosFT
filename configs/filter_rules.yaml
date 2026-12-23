@@ -168,6 +168,12 @@ examples:
   planning_min_chars: 600
   # Every example declares this many of its source's most used tools, whether it calls them or not
   declared_tools: 12
+  # A long task goes on in a further example, which shows every earlier call but only this many of the latest results
+  keep_results: 3
+  max_old_argument_chars: 400
+  min_resumed_turns: 3
+  # Tools that only drive the display of one harness. Their calls are removed, because no target harness has them
+  bookkeeping_tools: ["update_focus", "update_steps"]
   # A longer answer without tools or thinking is not a trivial request, and its missing thinking matters
   trivial_max_tokens: 1500
   target_tokens: 10000000
@@ -185,5 +191,9 @@ examples:
   max_session_share: 0.03
   # One name per line; each becomes a made-up name. Git-ignored, because this repository is public
   private_names_file: data/private_names.txt
+  # Weight of an example whose taught calls all change files or run tests is this many times higher, plus one
+  action_boost: 8
+  # Two examples that share more than this of their first taught turn count as copies, and one is left out
+  max_overlap: 0.6
   validation_share: 0.10
   seed: 3407

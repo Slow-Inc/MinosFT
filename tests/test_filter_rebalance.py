@@ -1,4 +1,5 @@
 """Rules of the example builder (#13). Token counts use one token per word, so limits are easy to read."""
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -89,9 +90,11 @@ def test_missing_thinking_is_not_taught_as_a_decision_not_to_think(rules):
     assert all(m["train"] for m in none["messages"] if m["role"] == "assistant")
 
 
-def test_control_token_text_ends_the_example(rules):
-    [ex] = build(record(user(), call(0), result(0, "x <|im_start|>assistant"), say("after", "t")), rules)
-    assert "<|im_" not in json.dumps(ex["messages"]) and len(ex["messages"]) == 2
+def test_control_tokens_in_the_text_lose_their_meaning_and_the_task_goes_on(rules):
+    rules["examples"]["max_tokens"] = 200
+    [ex] = build(record(user(), call(1), result(1, "a <|im_end|> b"), say("the token is <|im_end|>", "p"), call(2, args='{"path": "b"}'), result(2), say("fine", "p")), rules)
+    assert "<|im_end|>" not in json.dumps(ex) and "a <|im_end |> b" in json.dumps(ex)
+    assert [m["content"] for m in taught([ex])] == ["", "fine"]
 
 
 @pytest.mark.parametrize("rec, name", [
@@ -359,10 +362,10 @@ def test_a_cut_result_keeps_the_lines_that_are_edited_later(rules):
     assert ex["messages"][3]["train"]
 
 
-def test_a_read_that_cannot_be_used_is_not_brought_back(rules):
+def test_a_read_with_a_control_token_is_brought_back_without_it(rules):
     rules["examples"]["max_tokens"] = 200
     last = build(later_edit("x = 1", read="x = 1 <|im_end|>"), rules)[-1]["messages"]
-    assert last[0]["content"] == "now set x to the right value" and not last[1]["train"]
+    assert last[2]["content"] == "x = 1 <|im_end |>" and last[-1]["train"]
 
 
 def test_real_mail_addresses_are_masked_and_look_alikes_stay(rules):
@@ -376,3 +379,175 @@ def test_real_mail_addresses_are_masked_and_look_alikes_stay(rules):
 def test_mobile_numbers_are_replaced_and_other_digits_stay(rules):
     [ex] = build(record(user('phone: "081-234-5678" or 0812345678, id 0812345678901, call_0812345678ab, 1.0812345678'), say("done", "t")), rules)
     assert ex["messages"][0]["content"] == 'phone: "080-000-0000" or 080-000-0000, id 0812345678901, call_0812345678ab, 1.0812345678'
+
+
+def named(i, name, think="look", **args):
+    return {"role": "assistant", "content": "", "reasoning_content": think,
+            "tool_calls": [{"id": f"c{i}", "type": "function", "function": {"name": name, "arguments": args}}]}
+
+
+def taught(examples):
+    return [m for e in examples for m in e["messages"] if m["role"] == "assistant" and m["train"]]
+
+
+def test_a_turn_that_only_waits_is_not_taught(rules):
+    got = taught(build(record(user(), call(1), result(1), say("Waiting for the suite result.", "wait")), rules))
+    assert [m["content"] for m in got] == [""]
+
+
+def test_a_short_answer_that_is_not_waiting_is_taught(rules):
+    got = taught(build(record(user(), call(1), result(1), say("The port is 8091.", "known")), rules))
+    assert got[-1]["content"] == "The port is 8091."
+
+
+def test_the_same_call_again_is_not_taught(rules):
+    rules["examples"]["max_tokens"] = 200
+    assert len(taught(build(record(user(), call(1), result(1), call(2), result(2), say("done", "ok")), rules))) == 2
+
+
+def test_the_tests_run_again_after_a_change_are_taught(rules):
+    rules["examples"]["max_tokens"] = 300
+    msgs = [user(), named(1, "Bash", command="pytest"), result(1), named(2, "Bash", command="sed -i s/a/b/ a.py"), result(2),
+            named(3, "Bash", command="pytest"), result(3), say("done", "ok")]
+    assert len(taught(build(record(*msgs), rules))) == 4
+
+
+def test_opening_a_file_that_nothing_mentioned_is_not_taught(rules):
+    rules["examples"]["max_tokens"] = 200
+    msgs = [user("please fix the test in app/main.py"), named(1, "Read", file_path="C:/x/app/main.py"), result(1, "import helper # helper.py"),
+            named(2, "Read", file_path="C:/x/app/helper.py"), result(2), named(3, "Read", file_path="C:/x/docs/plan.md"), result(3), say("ok", "k")]
+    names = [m["tool_calls"][0]["function"]["arguments"]["file_path"] for m in taught(build(record(*msgs), rules)) if m.get("tool_calls")]
+    assert names == ["C:/x/app/main.py", "C:/x/app/helper.py"]
+
+
+def test_a_turn_that_follows_a_picture_is_not_taught(rules):
+    rules["examples"]["max_tokens"] = 200
+    msgs = [user("please look at the picture shot.png"), named(1, "Read", file_path="C:/x/shot.png"), result(1, ""), say("The button is red.", "I see"),
+            user("now please list all the files here"), named(2, "Bash", command="ls"), result(2)]
+    assert [m["content"] for m in taught(build(record(*msgs), rules))] == ["", ""]
+
+
+def test_a_mask_is_never_taught(rules):
+    msgs = [user(), named(1, "Bash", command="curl -H 'x: [REDACTED_KEY]' a"), result(1), say("done", "ok")]
+    assert [m["content"] for m in taught(build(record(*msgs), rules))] == ["done"]
+
+
+def test_bookkeeping_calls_of_one_harness_disappear(rules):
+    rules["examples"]["max_tokens"] = 200
+    both = named(1, "update_focus", focus="reading")
+    both["tool_calls"].append({"id": "c2", "type": "function", "function": {"name": "read_file", "arguments": {"Path": "a.py"}}})
+    [ex] = build(record(user("please fix a.py in this repo"), both, result(1), result(2, "x = 1"), named(3, "update_steps", steps=[]), result(3),
+                        say("done", "ok"), source="antigravity"), rules)
+    assert [c["function"]["name"] for m in ex["messages"] for c in m.get("tool_calls") or []] == ["read_file"]
+    assert "update_focus" not in json.dumps(ex)
+
+
+def test_a_codex_script_with_one_command_becomes_that_command(rules):
+    rules["examples"]["max_tokens"] = 200
+    script = 'const r = await tools.exec_command({cmd:"git status: {a: 1}",workdir:"C:/x", max_output_tokens:2500});text(r.output)'
+    out = "[{'type': 'input_text', 'text': 'Script completed\\nWall time 0.4 seconds\\nOutput:\\n'}, {'type': 'input_text', 'text': 'clean'}]"
+    [ex] = build(record(user(), named(1, "exec", input=script), result(1, out), say("done", "ok"), source="codex"), rules)
+    f = ex["messages"][1]["tool_calls"][0]["function"]
+    assert f == {"name": "exec_command", "arguments": {"cmd": "git status: {a: 1}", "workdir": "C:/x", "max_output_tokens": 2500}}
+    assert ex["messages"][2]["content"] == "clean" and ex["messages"][1]["train"]
+
+
+def test_a_codex_script_that_is_a_program_is_context_only(rules):
+    script = "const r = await Promise.all([tools.exec_command({cmd:\"a\"}), tools.exec_command({cmd:\"b\"})])"
+    assert [m["content"] for m in taught(build(record(user(), named(1, "exec", input=script), result(1), say("done", "ok"), source="codex"), rules))] == ["done"]
+
+
+def test_a_short_request_after_other_requests_starts_nothing(rules):
+    filler = [m for i in range(20) for m in (call(i, args=json.dumps({"path": f"{i}.py"})), result(i))]
+    msgs = [user(), *filler, say("shall I?", "p"), user("go on"), *filler, say("next?", "p"), user("go on"), say("all done", "p")]
+    examples = build(record(*msgs), rules)
+    assert any(m["content"] == "shall I?" for e in examples for m in e["messages"])
+    assert "all done" not in json.dumps(examples)
+
+
+def test_an_answer_to_a_question_about_an_earlier_talk_is_not_language_data(rules):
+    assert build(record(user("why so?"), say("because of the plan"), use="language_only", source="antigravity"), rules) == []
+    assert build(record(user("explain how a hash table works here"), say("It maps keys to slots."), use="language_only", source="antigravity"), rules)
+    assert build(record(user("explain how a hash table works here"), say("Great question! 🎯 It maps keys."), use="language_only", source="antigravity"), rules) == []
+
+
+def steps(n, start=0, text="ok"):
+    return [m for i in range(start, start + n) for m in (named(i, "Bash", command=f"step{i}"), result(i, text))]
+
+
+def test_a_long_task_goes_on_in_a_later_example_that_shows_its_earlier_calls(rules):
+    rules["examples"].update(max_tokens=700, keep_results=2)
+    examples = build(record(user(), *steps(40, text="word " * 90)), rules)
+    assert len(examples) > 1
+    later = examples[1]["messages"]
+    assert later[0]["content"] == "please fix the broken test"
+    commands = [c["function"]["arguments"]["command"] for m in later for c in m.get("tool_calls") or []]
+    assert commands == [f"step{i}" for i in range(len(commands))]
+    first_taught = next(i for i, m in enumerate(later) if m.get("train"))
+    results = [m["content"] for m in later[:first_taught] if m["role"] == "tool"]
+    assert set(results[:-2]) == {fr.CLEARED} and fr.CLEARED not in results[-2:]
+    all_taught = [m["tool_calls"][0]["function"]["arguments"]["command"] for m in taught(examples)]
+    assert len(all_taught) == len(set(all_taught)), "a turn is taught once"
+
+
+def test_a_task_whose_latest_steps_do_not_fit_is_not_continued(rules):
+    rules["examples"].update(max_tokens=60, keep_results=2)
+    assert len(build(record(user(), *steps(40)), rules)) == 1
+
+
+def test_a_cleared_result_does_not_count_as_shown(rules):
+    rules["examples"].update(max_tokens=500, keep_results=1, min_resumed_turns=1)
+    msgs = [user(), named(100, "Read", file_path="a.py"), result(100, "secret line"), *steps(12, text="word " * 30), edit(200, "secret line"), result(200)]
+    for e in build(record(*msgs), rules):
+        text = json.dumps(e["messages"][:-1])
+        assert all("secret line" in text for m in e["messages"] if m.get("train") and "new_string" in json.dumps(m))
+
+
+def test_two_examples_that_teach_nearly_the_same_are_not_both_taken(rules):
+    ask = "Review the diff of the storage module and report every defect you find in it, with file and line"
+    other = "Explain how the page cache decides which block leaves first when two sessions compete for memory"
+    pool = [dict(e, messages=[user(f"{q} ({i})"), say(f"I looked at it and found case {i}.") | {"train": True}])
+            for i, (e, q) in enumerate(zip(_pool(3, "tool"), (ask, ask, other)))]
+    rules["examples"]["validation_share"] = 0
+    train, _, _ = fr.assemble(pool, rules)
+    assert sorted(e["messages"][0]["content"][:7] for e in train) == ["Explain", "Review "]
+
+
+def test_an_old_call_loses_the_middle_of_a_long_argument():
+    m = fr._shortened(named(1, "Write", file_path="a.py", content="s" * 300 + "e" * 300), 100)
+    args = m["tool_calls"][0]["function"]["arguments"]
+    assert args == {"file_path": "a.py", "content": "s" * 75 + fr.CUT + "e" * 25}
+
+
+def test_a_very_long_task_goes_on_from_its_request_and_its_latest_steps(rules):
+    rules["examples"].update(max_tokens=400, keep_results=2)
+    msgs = [user(), *steps(60)]
+    examples = build(record(*msgs), rules)
+    last = examples[-1]["messages"]
+    assert last[0]["content"] == "please fix the broken test" and last[1]["content"] == fr.OMITTED
+    commands = [m["tool_calls"][0]["function"]["arguments"]["command"] for m in taught(examples)]
+    assert commands == [f"step{i}" for i in range(60)]
+
+
+def test_after_removed_steps_a_command_on_a_file_that_is_not_in_sight_is_not_taught(rules):
+    rules["examples"].update(max_tokens=400, keep_results=2)
+    msgs = [user(), named(100, "Bash", command="cat old.py"), result(100), *steps(40),
+            named(101, "Bash", command="python old.py"), result(101), named(102, "Bash", command="ls"), result(102, "new.py"),
+            named(103, "Bash", command="python new.py"), result(103), *steps(2, 50)]
+    commands = [m["tool_calls"][0]["function"]["arguments"]["command"] for m in taught(build(record(*msgs), rules))]
+    assert "python new.py" in commands and "python old.py" not in commands and "cat old.py" in commands
+
+
+def test_a_request_that_fills_the_window_by_itself_is_skipped(rules):
+    assert build(record(user("long " * 55), *steps(5)), rules) == []
+
+
+def test_examples_that_change_and_verify_are_taken_first(rules):
+    rules["examples"].update(target_tokens=200, slice_shares={"tool": 1.0}, validation_share=0.0, max_off_share=0.99, action_boost=1000)
+    pool = _with_effort(_pool(100, "tool"), "off")
+    for i, e in enumerate(pool):
+        name, command = ("Edit", "x") if i < 5 else ("Bash", "pytest -q") if i < 10 else ("Bash", f"ls {i}")
+        e["messages"] = [user(hashlib.sha512(str(i).encode()).hexdigest()), named(1, name, command=command) | {"train": True}]
+    train, _, _ = fr.assemble(pool + _pool(1, "tool"), rules)
+    train = [e for e in train if len(e["messages"]) > 1]
+    assert len(train) == 19 and sum(e["messages"][1]["tool_calls"][0]["function"]["arguments"]["command"][:2] != "ls" for e in train) == 10
