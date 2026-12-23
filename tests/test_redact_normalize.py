@@ -130,6 +130,19 @@ def test_redacts_named_assignments_url_passwords_and_personal_email():
         assert mod.redact_text(raw)[0] == expected
 
 
+@pytest.mark.parametrize("raw, secret", [
+    ("ssh -L 8888:node:8888 user@hpc.example.edu", "user@hpc.example.edu"),
+    ("scp script.py alice.smith@cluster.cse.example.ac.th:/tmp/", "alice.smith@cluster.cse.example.ac.th"),
+    ("mail ops@lab.research.go.th now", "ops@lab.research.go.th"),
+])
+def test_redacts_institutional_email_and_ssh_login(raw, secret):
+    mod = load_norm_module()
+    cleaned, hits = mod.redact_text(raw)
+    assert hits >= 1
+    assert secret not in cleaned
+    assert "<EMAIL>" in cleaned
+
+
 def test_redaction_leaves_ordinary_code_unchanged():
     mod = load_norm_module()
     for code in (

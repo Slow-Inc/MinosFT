@@ -117,6 +117,15 @@ SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         ),
         "<EMAIL>",
     ),
+    # Institutional staff/student accounts (including HPC SSH logins), not just consumer webmail.
+    (
+        re.compile(
+            rf"(?:{_ESCAPED}|(?<![\w.+\\-]))[\w.+-]{{1,64}}(?:\\{{1,8}}[rn]){{0,4}}"
+            r"@(?:[A-Za-z0-9-]+\.)+(?:edu|ac|gov|mil|sch|nic|or|co|go|in)(?:\.[A-Za-z]{2,})?\b",
+            re.IGNORECASE,
+        ),
+        "<EMAIL>",
+    ),
 ]
 
 SECRET_NAME_RE = re.compile(_SECRET_NAME + r"$", re.IGNORECASE)
