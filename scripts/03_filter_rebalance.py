@@ -40,10 +40,10 @@ FAILURE_RE = re.compile(
     re.MULTILINE | re.IGNORECASE)
 REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)  # Antigravity's wrapper
 NOTICE_RE = re.compile(
-    r"\s*(?:\[(?:SYSTEM NOTIFICATION|handback-send-enforce|Your previous response had|Usage limit reached;)|# AGENTS\.md instructions|Base directory for this skill:"
+    r"\s*(?:\[(?:SYSTEM NOTIFICATION|handback-send-enforce|Your previous response had|Usage limit reached;|Earlier usage-limit notes)|# AGENTS\.md instructions|Base directory for this skill:"
     r"|<(?:skill>|task-notification|system-reminder|local-command|command-|bash-|environment_context|recommended_plugins"
     r"|subagent_notification|hook_prompt|in-app-browser-context|turn_aborted)|Goal check-in:|This session is being continued|Another Claude session sent a message|Stop hook feedback|\[Request interrupted"
-    r"|The coordinator sent a message while you were working:|Comments on artifact URI:|Continue if you have next steps, or stop and ask for clarification|/(?:compact|clear|reset|new)\b\s*$)")
+    r"|The coordinator sent a message while you were working:|Comments on artifact URI:|Continue if you have next steps, or stop and ask for clarification|\(Re-invocation of /|/(?:compact|clear|reset|new)\b\s*$)")
 # These run on JSON text, so a mail may stand right after an escape such as \n
 PERSONAL_RES = ((re.compile(r"(?:(?<=\\n)|(?<=\\r)|(?<=\\t)|(?<![\\\w.+-]))(?!(?:git|no-?reply)@)[\w.+-]+@(?!example\.)(?:[\w-]+\.)+"
                             r"(?:com|org|net|edu|gov|io|dev|app|ai|co|me|info|th|jp|uk|de)(?![\w-])"), "<EMAIL>"),
@@ -70,12 +70,11 @@ PICTURE_RESULT_RE = re.compile(r"data:image/|'type': 'input_image'|captured scre
 USER_IMAGE_RE = re.compile(r"\[Image:", re.IGNORECASE)
 FERNET_RE = re.compile(r"gAAAAAB[A-Za-z0-9_-]{40,}")
 TEACHER_SIG_RE = re.compile(
-    r"(?im)^[ \t]*(?:"
-    r"Co-Authored-By:[^\n'\"]{0,120}(?:Claude|Anthropic|Gemini|OpenAI|Codex)[^\n'\"]*"
-    r"|Claude-Session:[^\n'\"]*"
-    r"|[^\n'\"]{0,40}Generated with \[?Claude Code[^\n'\"]*"
-    r"|(?:\*)?Posted by [^\n'\"]{0,120}(?:Claude|Gemini|Opus|Sonnet|GPT|Codex)[^\n'\"]*"
-    r")[ \t]*"
+    r"(?im)"
+    r"Co-Authored-By:[^\n'\",`]{0,80}(?:Claude|Anthropic|Gemini|OpenAI|Codex)[^\n'\",`]*"
+    r"|Claude-Session:\s*\S+"
+    r"|^[ \t]*[^\n'\"]{0,40}Generated with \[?Claude Code[^\n'\"]*"
+    r"|(?:\*)?Posted by [^\n'\",`*]{0,80}(?:Claude|Gemini|Opus|Sonnet|GPT|Codex)[^\n'\",`*]*(?:\*)?"
 )
 WRITE_TOOLS = ("Write", "write", "write_file", "apply_patch")  # these may name a file that does not exist yet
 CHANGE_TOOLS = (*WRITE_TOOLS, "Edit", "edit", "edit_file")
@@ -84,11 +83,16 @@ VERIFY_RE = re.compile(r"pytest|unittest|\b(?:npm|bun|pnpm|yarn) (?:run )?(?:tes
 READ_TOOLS = ("Read", "read", "read_file", "view_file")
 CODEX_CALL_RE = re.compile(r"\btools\.(\w+)\(")
 CODEX_COMMANDS = ("exec_command", "shell_command", "apply_patch")
-CODEX_ONLY_TOOLS = ("js", "wait")  # they drive Codex's own browser and script cells
-CLAUDE_ONLY_TOOLS = ("ToolSearch", "Monitor", "TaskStop", "PushNotification", "SendMessage")
+CODEX_ONLY_TOOLS = ("js", "wait", "request_user_input_async")  # they drive Codex's own browser and script cells
+CLAUDE_ONLY_TOOLS = ("ToolSearch", "Monitor", "TaskStop", "PushNotification", "SendMessage", "ReadNotifications")
 SHELL_TOOLS = ("Bash", "bash", "exec_command", "shell_command", "run_command")
-POLL_CMD_RE = re.compile(r"\b(?:until|while)\s+[^\n]{0,200}do\s+sleep\s+\d+|^\s*sleep\s+\d+\s*(?:;|&&)|^\s*echo ok\s*$", re.IGNORECASE)
-CLAUDE_INTERNAL_PATH_RE = re.compile(r"\.claude[\\/]projects[\\/][^\\/\n\"']{1,160}[\\/](?:memory|tool-results)[\\/]", re.IGNORECASE)
+POLL_CMD_RE = re.compile(
+    r"\b(?:until|while)\s+[^\n]{0,200}do\s+sleep\s+\d+"
+    r"|\bfor\b[^\n]{0,120}\bdo\b[^\n]{0,120}\bsleep\s+\d+"
+    r"|^\s*sleep\s+\d+\s*(?:;|&&)|^\s*echo ok\s*$",
+    re.IGNORECASE,
+)
+CLAUDE_INTERNAL_PATH_RE = re.compile(r"\.claude[\\/]projects[\\/][^\\/\n\"']{1,160}[\\/](?:memory|tool-results)(?:[\\/\"'\s]|$)", re.IGNORECASE)
 VISUAL_CLAIM_RE = re.compile(r"จากรูป|ในภาพ|Visual inspection reveals|Formulate options indicate")
 SKIP_PROMPT_RE = re.compile(
     r"PAL MCP server|OpenClink|=== CONVERSATION HISTORY \(CONTINUATION\) ==="
@@ -97,6 +101,9 @@ SKIP_PROMPT_RE = re.compile(
 )
 TANK_PROMPT_RE = re.compile(r"A tank holds \d+ litres\.")
 DOUBLE_DRIVE_URI_RE = re.compile(r"file:///([A-Za-z]):\1:/")
+OPENAI_CITE_RE = re.compile(r"\ue200[^\ue201]{0,200}\ue201")
+SWARM_UI_LINK_RE = re.compile(r"\[Open the Swarm UI\]\(sidecar://swarm/[^)\n]*\)")
+THAI_WAITING_PREFIX_RE = re.compile(r"^\s*กำลัง[^\n]{5,120}(?:รอสักครู่|รอผลสักครู่|สักครู่ครับ)\s*")
 CODEX_HEADER_RE = re.compile(r"\AScript completed\nWall time [\d.]+ seconds?\nOutput:\n+")
 BARE_KEY_RE = re.compile(r'("(?:\\.|[^"\\])*")|([{,]\s*)([A-Za-z_]\w*)\s*:', re.DOTALL)
 FLATTERY_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2705\u2728]|100%|ถูกต้อง(?:ที่สุด|เลย|แล้ว)?(?:ครับ|ค่ะ)|เฉียบ|ยอดเยี่ยม|สุดยอด|เข้าใจถูก|พูดถูก"
@@ -130,6 +137,8 @@ def _tool_text(text: str) -> str:
         except (ValueError, SyntaxError):  # cut in the middle by the normalizer
             text = BLOCK_JOIN_RE.sub("", text)[len("[{'type': 'input_text', 'text': '"):]
             text = text.replace("\\r", "").replace("\\n", "\n").replace("\\t", "\t").replace("\\'", "'")
+    text = CODEX_HEADER_RE.sub("", text.replace("\r\n", "\n"))
+    text = STAMP_RE.sub("", text, count=1).lstrip("\n")
     if text.startswith('{"chunk_id"') and '"output":' in text:
         head, _, body = text.partition('"output":')
         code = re.search(r'"exit_code":\s*([1-9]\d*)', head)
@@ -138,8 +147,9 @@ def _tool_text(text: str) -> str:
         except json.JSONDecodeError:  # cut in the middle by the normalizer
             body = body.lstrip()[1:].replace("\\r", "").replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"')
         text = (f"exit code: {code[1]}\n" if code else "") + body
-    text = CODEX_HEADER_RE.sub("", text.replace("\r\n", "\n"))
-    return STAMP_RE.sub("", text, count=1).strip("\n") or "(no output)"
+        text = text.replace("\r\n", "\n")
+    stripped = text.strip("\n")
+    return "(no output)" if not stripped or stripped == "{}" else stripped
 
 
 def _with_arguments(m: dict[str, Any]) -> dict[str, Any]:
@@ -176,13 +186,22 @@ def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable
     text = json.dumps(m, ensure_ascii=False)
     text, tokens = CONTROL_RE.subn(r"<|\1 |>", text) if "<|" in text else (text, 0)
     text, tags = TEMPLATE_TAG_RE.subn(r"<\1\2 >", text) if "<" in text else (text, 0)
+    text = hide(text)
     if "file:///" in text:
         text = DOUBLE_DRIVE_URI_RE.sub(r"file:///\1:/", text)
-    m = json.loads(hide(text))
+    if "\ue200" in text:
+        text = OPENAI_CITE_RE.sub("", text)
+    if "sidecar://swarm/" in text:
+        text = SWARM_UI_LINK_RE.sub("", text)
+    m = json.loads(text)
     if tokens + tags and m["role"] == "assistant":
         m["failed"] = True  # its text is no longer what the teacher wrote
     if m["role"] == "user":
         m["content"] = _request(m["content"])
+    if m["role"] == "assistant" and isinstance(m.get("content"), str) and m["content"].lstrip().startswith("กำลัง"):
+        trimmed = THAI_WAITING_PREFIX_RE.sub("", m["content"], count=1)
+        if trimmed.strip():
+            m["content"] = trimmed
     thinking = m.get("reasoning_content") or ""
     if m["role"] == "assistant" and (HEADLINES_RE.fullmatch(thinking) or norm.should_drop_thai_prose(source, thinking, rules)):
         m["reasoning_content"] = ""

@@ -774,3 +774,69 @@ def test_history_binary_search_keeps_largest_fitting_suffix_without_mutating_cac
     taught_cmds = [m["tool_calls"][0]["function"]["arguments"]["command"] for m in taught(examples)]
     assert len(taught_cmds) == len(set(taught_cmds))
     assert taught_cmds[0] == "step0" and taught_cmds[-1] == "step27"
+
+
+@pytest.mark.parametrize("notice", [
+    "(Re-invocation of /review — the skill instructions were previously loaded; follow them.)",
+    "[Earlier usage-limit notes no longer apply; continue normally.]",
+])
+def test_round2_notices_are_not_requests(rules, notice):
+    rules["examples"]["max_tokens"] = 300
+    examples = build(record(user(notice), call(1), result(1), user("now write the release notes"), say("notes", "p")), rules)
+    assert [e["messages"][0]["content"] for e in examples] == ["now write the release notes"]
+
+
+@pytest.mark.parametrize("cmd", [
+    'cd "C:/Users/dev/.claude/projects/repo-x/memory" && ls',
+    "cd /c/Users/dev/.claude/projects/repo-x/memory && echo hi",
+    "for i in 1 2 3; do sleep 5; cat out.log; done",
+])
+def test_claude_internal_path_without_trailing_slash_and_for_sleep_loops_are_context_only(rules, cmd):
+    rules["examples"]["max_tokens"] = 300
+    msgs = [user(), named(1, "Bash", command=cmd), result(1), say("done", "ok")]
+    assert [m["content"] for m in taught(build(record(*msgs, source="claude"), rules))] == ["done"], cmd
+
+
+def test_double_drive_uri_created_by_workspace_pseudonym_is_normalized(rules):
+    rules["examples"]["max_tokens"] = 300
+    [ex] = build(record(user("check file:///C:<WORKSPACE>/.claude/projects"), say("ok", "p")), rules)
+    content = ex["messages"][0]["content"]
+    assert "file:///C:C:/" not in content and "file:///C:/Users/" in content
+
+
+def test_codex_header_before_chunk_id_json_and_empty_braces_are_unwrapped():
+    wrapped_chunk = (
+        "Script completed\nWall time 1.2 seconds\nOutput:\n"
+        + json.dumps({"chunk_id": "4b7760", "wall_time_seconds": 1.2, "exit_code": 0, "output": "SPARK PROFILE\nok"})
+    )
+    assert fr._tool_text(wrapped_chunk) == "SPARK PROFILE\nok"
+    assert fr._tool_text("{}") == "(no output)"
+
+
+def test_round2_harness_only_tools_are_context_only(rules):
+    rules["examples"]["max_tokens"] = 300
+    codex_msgs = [user(), named(1, "request_user_input_async", q="ok?"), result(1), say("done", "ok")]
+    assert [m["content"] for m in taught(build(record(*codex_msgs, source="codex"), rules))] == ["done"]
+    claude_msgs = [user(), named(1, "ReadNotifications"), result(1), say("done", "ok")]
+    assert [m["content"] for m in taught(build(record(*claude_msgs, source="claude"), rules))] == ["done"]
+
+
+def test_openai_cites_swarm_links_and_thai_leading_waiting_preamble_are_cleaned(rules):
+    rules["examples"]["max_tokens"] = 300
+    text = (
+        "กำลังตรวจสอบไฟล์ทั้งหมด รอสักครู่ครับ\n"
+        "See docs \ue200cite\ue202turn0search1\ue201 and [Open the Swarm UI](sidecar://swarm/abc123)."
+    )
+    [ex] = build(record(user("summarize the docs"), say(text, "p"), source="antigravity"), rules)
+    out = ex["messages"][1]["content"]
+    assert "\ue200" not in out and "sidecar://swarm/" not in out
+    assert not out.startswith("กำลังตรวจสอบ") and "See docs" in out
+
+
+def test_inline_teacher_signatures_are_stripped(rules):
+    rules["examples"]["max_tokens"] = 300
+    cmd = "commit with Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>, Claude-Session: https://claude.ai/code/s1, done"
+    [ex] = build(record(user("commit it"), named(1, "Bash", command=cmd), result(1), say("ok *Posted by Gemini 4 Neon*", "p")), rules)
+    dumped = json.dumps(ex, ensure_ascii=False)
+    assert "Co-Authored-By" not in dumped and "Claude-Session" not in dumped and "Posted by Gemini" not in dumped
+    assert "commit with" in dumped and "ok" in dumped
