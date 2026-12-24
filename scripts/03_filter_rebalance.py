@@ -85,6 +85,8 @@ CHANGE_TOOLS = (*WRITE_TOOLS, "Edit", "edit", "edit_file")
 VERIFY_RE = re.compile(r"pytest|unittest|\b(?:npm|bun|pnpm|yarn) (?:run )?(?:test|build)|ctest|cargo (?:test|build)|\btsc\b|\bruff\b|vitest|go test"
                        r"|\bmake\b|playwright", re.IGNORECASE)
 READ_TOOLS = ("Read", "read", "read_file", "view_file")
+OWN_MISTAKE_RE = re.compile(r"<tool_use_error>|command not found|is not recognized as|No such file or directory"
+                            r"|file or directory not found|cannot find the path|Cannot find path|unrecognized arguments", re.IGNORECASE)
 CODEX_CALL_RE = re.compile(r"\btools\.(\w+)\(")
 CODEX_COMMANDS = ("exec_command", "shell_command", "apply_patch")
 CODEX_ONLY_TOOLS = ("js", "wait", "request_user_input_async")  # they drive Codex's own browser and script cells
@@ -368,10 +370,26 @@ def _mark_weak_turns(window: list[dict[str, Any]]) -> None:
         seen += _shown(m).lower()
 
 
+def _is_check(fn: dict[str, Any]) -> bool:
+    """A call that runs tests, a build or a linter."""
+    return bool(VERIFY_RE.search(json.dumps(fn["arguments"], ensure_ascii=False)))
+
+
+def _call_was_wrong(fn: dict[str, Any] | None, failure: str) -> bool:
+    """A failure is the call's fault unless it is a check that did its job: a test or build run finds bad news (#36)."""
+    return fn is None or not _is_check(fn) or bool(OWN_MISTAKE_RE.search(failure))
+
+
 def _with_known_results(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Drop tool results whose call is not there, and mark each call that its result reports as failed."""
+    """Drop tool results whose call is not there, and mark each call that its result shows was wrong as failed."""
     called, kept = set(), []
-    broken = {m["tool_call_id"] for m in messages if _is_error(m)}
+    calls = {c["id"]: c["function"] for m in messages for c in m.get("tool_calls") or []}
+    broken = set()
+    for m in messages:
+        if m["role"] == "tool":
+            text = _tool_text(m["content"])
+            if FAILURE_RE.search(text) and _call_was_wrong(calls.get(m["tool_call_id"]), text):
+                broken.add(m["tool_call_id"])
     for m in messages:
         called.update(c["id"] for c in m.get("tool_calls") or [])
         if m["role"] != "tool" or m["tool_call_id"] in called:
@@ -707,7 +725,7 @@ def _grams(e: dict[str, Any]) -> set[str]:
 def _action_share(e: dict[str, Any]) -> float:
     """How many of the taught calls change a file or run a test: the steps that the logs hold least of."""
     calls = [c["function"] for m in e["messages"] if m.get("train") for c in m.get("tool_calls") or []]
-    acts = [f["name"] in CHANGE_TOOLS or bool(VERIFY_RE.search(json.dumps(f["arguments"]))) for f in calls]
+    acts = [f["name"] in CHANGE_TOOLS or _is_check(f) for f in calls]
     return sum(acts) / max(len(acts), 1)
 
 
@@ -731,7 +749,7 @@ def _loops(e: dict[str, Any]) -> tuple[bool, bool]:
                 fn = c["function"]
                 if fn["name"] in CHANGE_TOOLS:
                     edit_positions.append(idx)
-                if VERIFY_RE.search(json.dumps(fn["arguments"], ensure_ascii=False)):
+                if _is_check(fn):
                     verify_positions.append(idx)
     has_edit_verify = bool(edit_positions and verify_positions and max(verify_positions) > min(edit_positions))
     has_error_fix_verify = bool(
