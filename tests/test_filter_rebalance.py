@@ -178,7 +178,9 @@ def test_examples_without_thinking_stay_under_their_share(rules):
 
 
 def test_every_example_with_thinking_is_kept_even_above_its_slice_target(rules):
-    rules["examples"].update(target_tokens=100, slice_shares={"recovery": 1.0}, validation_share=0.0, max_off_share=0.3, max_session_share=10)
+    """The rule of a slice that `high_pass_share` does not name."""
+    rules["examples"].update(target_tokens=100, slice_shares={"recovery": 1.0}, validation_share=0.0, max_off_share=0.3, max_session_share=10,
+                             high_pass_share={})
     pool = _with_effort(_pool(50, "recovery", session="a"), "high") + _with_effort(_pool(50, "recovery", session="b"), "off")
     train, _, _ = fr.assemble(pool, rules)
     assert [e["reasoning_effort"] for e in train] == ["high"] * 50
@@ -1103,7 +1105,7 @@ def _loop_pool(n_plain, n_loops, effort="off", slice_="recovery"):
 def test_loop_examples_are_taken_before_other_examples_of_their_slice(rules, effort):
     """Edit->verify and error->fix->verify are the scarcest steps; a slice target must not fill up before them (#33)."""
     rules["examples"].update(target_tokens=100, slice_shares={"recovery": 0.3, "tool": 0.7}, validation_share=0.0,
-                             max_off_share=0.99, max_overlap=1.0, max_session_share=0.3, max_single_step_share=1.0)
+                             max_off_share=0.99, max_overlap=1.0, max_session_share=0.3, max_single_step_share=1.0, high_pass_share={})
     plain, loops = _loop_pool(20, 3, effort)
     for e in plain + loops:  # one session with room for 3: the high pass, which ignores targets, is bound by this cap
         e["metadata"]["session"] = "one"
@@ -1112,6 +1114,36 @@ def test_loop_examples_are_taken_before_other_examples_of_their_slice(rules, eff
     picked = {e["messages"][0]["content"] for e in train}
     assert {e["messages"][0]["content"] for e in loops} <= picked
     assert (manifest["selected"]["error_fix_verify"], manifest["selected"]["edit_verify"]) == (3, 3)
+
+
+def test_examples_with_thinking_leave_room_in_a_slice_that_bounds_them(rules):
+    """Most reactions to a failed call have no recorded thinking; a slice the thinking examples fill teaches none of them (#41)."""
+    rules["examples"].update(target_tokens=100, slice_shares={"recovery": 1.0}, validation_share=0.0, max_off_share=0.99,
+                             max_overlap=1.0, max_session_share=10, max_single_step_share=1.0, high_pass_share={"recovery": 0.5})
+    thinking, _ = _loop_pool(20, 0, "high")
+    _, loops = _loop_pool(0, 5, "off")
+    train, _, manifest = fr.assemble(thinking + loops, rules)
+    assert sum(e["metadata"]["tokens"] for e in train if e["reasoning_effort"] == "high") == 50
+    assert {e["messages"][0]["content"] for e in loops} <= {e["messages"][0]["content"] for e in train}
+    assert manifest["selected"]["error_fix_verify"] == 5
+
+
+def test_reactions_to_a_failure_are_taken_densest_first(rules):
+    """Within a slice target, the examples with the most post-error turns per token teach the most recovery (#41)."""
+    rules["examples"].update(target_tokens=60, slice_shares={"recovery": 0.5, "tool": 0.5}, validation_share=0.0, max_off_share=0.99,
+                             max_overlap=1.0, max_session_share=10, max_single_step_share=1.0)
+    sparse, _ = _loop_pool(6, 0, "off")  # one reaction in 10 tokens, heavy weight
+    dense, _ = _loop_pool(3, 0, "off")
+    for i, e in enumerate(dense):  # two reactions in 10 tokens, almost no weight
+        e["messages"] = [user(f"dense {i} " + hashlib.sha512(f"d{i}".encode()).hexdigest()),
+                         _tool_call(1, "Read", {"file_path": f"a{i}.py"}), result(1, "FAILED: no such file"),
+                         _tool_call(2, "Read", {"file_path": f"b{i}.py"}), result(2, "FAILED: no such file"),
+                         _tool_call(3, "Read", {"file_path": f"c{i}.py"}), result(3, "ok")]
+        e["metadata"].update(session=f"d{i}", weight=0.001)
+    filler = _with_effort(_pool(3, "tool", tokens=10), "high")
+    train, _, manifest = fr.assemble(sparse + dense + filler, rules)
+    assert {e["messages"][0]["content"] for e in dense} <= {e["messages"][0]["content"] for e in train}
+    assert manifest["selected"]["post_error_turns"] == 6
 
 
 def test_manifest_counts_the_loops_and_post_error_turns_it_selected(rules):

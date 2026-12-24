@@ -20,6 +20,7 @@ import ast
 import hashlib
 import importlib.util
 import json
+import math
 import random
 import re
 import sys
@@ -777,6 +778,10 @@ def _post_error_turns(e: dict[str, Any]) -> int:
     return n
 
 
+def _post_error_density(e: dict[str, Any]) -> float:
+    return _post_error_turns(e) / max(e["metadata"]["tokens"], 1)
+
+
 def _loop_rank(e: dict[str, Any]) -> int:
     """0: it edits then verifies (error->fix->verify included), 1: it reacts to a failure, 2: neither (#33).
 
@@ -805,6 +810,8 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
     """Weighted sampling without replacement up to each slice's token target, then a split by session.
 
     Examples with thinking are all kept, because they are the scarce kind (subject to single-step cap in tool slices).
+    A slice named in `high_pass_share` keeps them only up to that share of its target: most reactions to a failed call
+    have no recorded thinking, and a slice filled before them teaches none (#41).
     Examples without it then fill what is left of each target, up to `max_off_share` of all tokens, starting with the
     emptiest slice.
     """
@@ -814,6 +821,7 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
     targets = {name: int(cfg["target_tokens"] * share) for name, share in cfg["slice_shares"].items()}
     min_examples = cfg.get("slice_min_examples") or {}
     max_single = cfg.get("max_single_step_share")
+    high_room = {name: share * targets[name] for name, share in (cfg.get("high_pass_share") or {}).items() if name in targets}
     taken: dict[str, list] = {name: [] for name in targets}
 
     room = {e["metadata"]["session"]: cfg.get("max_session_share", 1.0) * cfg["target_tokens"] for e in pool}
@@ -844,18 +852,23 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
 
     # Pass 1 (high-effort): multi-step first so single-step cap has accurate multi-step counts
     high_candidates = [e for e in shuffled if e["reasoning_effort"] != "off" and e["metadata"]["slice"] in taken]
-    high_candidates.sort(key=lambda e: (e["metadata"]["slice"] in TOOL_SLICES and _taught_turn_count(e) <= 1, _loop_rank(e)))
+    high_candidates.sort(key=lambda e: (e["metadata"]["slice"] in TOOL_SLICES and _taught_turn_count(e) <= 1, _loop_rank(e),
+                                        -_post_error_density(e)))
     for e in high_candidates:
         name = e["metadata"]["slice"]
+        if high_room.get(name, math.inf) < e["metadata"]["tokens"]:
+            continue
         if single_step_allowed(name, _taught_turn_count(e) <= 1) and fits(e):
             taken[name].append(e)
+            if name in high_room:
+                high_room[name] -= e["metadata"]["tokens"]
 
     def fill_off(name: str, budget: float) -> int:
         size, added = tokens(taken[name]), 0
         cands = [e for e in shuffled if e["metadata"]["slice"] == name and e["reasoning_effort"] == "off"]
         if name in TOOL_SLICES:
             # multi-step first, as in the high pass, so the single-step cap counts right; loops lead within each (#33)
-            cands.sort(key=lambda e: (_taught_turn_count(e) <= 1, _loop_rank(e)))
+            cands.sort(key=lambda e: (_taught_turn_count(e) <= 1, _loop_rank(e), -_post_error_density(e)))
         for e in cands:
             if size + added >= targets[name] or added + e["metadata"]["tokens"] > budget:
                 break
