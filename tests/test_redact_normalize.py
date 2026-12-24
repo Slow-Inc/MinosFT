@@ -838,3 +838,13 @@ def test_cjk_leakage_filter_also_sees_hangul_and_kana(tmp_path: Path):
     assert mod.has_cjk_leakage("The file is ファイル now", "Read the file", rules) is True
     assert mod.has_cjk_leakage("정보를 저장했습니다", "정보를 저장해 주세요", rules) is False
     assert mod.has_cjk_leakage("保存しました", "保存してください", rules) is False
+
+
+def test_claude_fable_sessions_are_teacher_logs_at_the_top_weight():
+    """Fable is the top Claude model and the teacher wanted most (#53)."""
+    mod = load_norm_module()
+    rules = load_rules()
+    assert mod.is_model_allowed("claude", "claude-fable-5-2", rules) is True
+    assert mod.get_model_weight("claude", "claude-fable-5-2", rules) > mod.get_model_weight("claude", "claude-opus-5-6", rules)
+    assert mod.get_model_weight("claude", "claude-opus-5-6", rules) == mod.get_model_weight("claude", "claude-sonnet-5-6", rules)
+    assert mod.is_model_allowed("claude", "claude-haiku-5-5", rules) is False

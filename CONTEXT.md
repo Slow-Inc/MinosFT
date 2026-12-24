@@ -15,7 +15,7 @@ A logged sequence where a tool returns `is_error`, the model reads the actual er
 _Avoid_: happy-path-only sample, error log dump
 
 **Teacher logs**:
-Raw Claude Code session logs (Opus 4.6+) stored under `C:\Users\xenod\.claude\projects` that serve as the distillation source for MinosFT.
+Raw Claude Code session logs (Opus 4.6+, Fable 5+) stored under `C:\Users\xenod\.claude\projects` that serve as the distillation source for MinosFT.
 _Avoid_: synthetic transcripts, scraped chat dumps
 
 ### Example dialogue
@@ -59,7 +59,7 @@ Raw Teacher logs (data/raw/, gitignored)
 | Item | Detail |
 |---|---|
 | **Base model** | `Qwen4-35B-A3B` |
-| **Teacher logs** | Claude Code session logs (Opus 4.6+) |
+| **Teacher logs** | Claude Code session logs (Opus 4.6+, Fable 5+) |
 | **Method** | SFT / Distillation with **LoRA adapter** |
 | **Local hardware** | Intel Core i5-13500, RTX 4070 Super 12GB + RTX 5060 Ti 16GB (28GB total VRAM), DDR5 48GB |
 
@@ -123,7 +123,7 @@ _หลีกเลี่ยง_: tool-spam, blind tool calling, no-think mode
 _หลีกเลี่ยง_: happy-path-only sample, error log dump
 
 **Teacher logs**:
-ไฟล์ Claude Code session logs ดิบ (Opus 4.6+) ภายใต้ `C:\Users\xenod\.claude\projects` ที่ใช้เป็นแหล่งข้อมูลสำหรับทำ distillation ใน MinosFT
+ไฟล์ Claude Code session logs ดิบ (Opus 4.6+, Fable 5+) ภายใต้ `C:\Users\xenod\.claude\projects` ที่ใช้เป็นแหล่งข้อมูลสำหรับทำ distillation ใน MinosFT
 _หลีกเลี่ยง_: synthetic transcripts, scraped chat dumps
 
 ### ตัวอย่างบทสนทนา
@@ -167,7 +167,7 @@ Raw Teacher logs (data/raw/, gitignored)
 | รายการ | รายละเอียด |
 |---|---|
 | **Base model** | `Qwen4-35B-A3B` |
-| **Teacher logs** | Claude Code session logs (Opus 4.6+) |
+| **Teacher logs** | Claude Code session logs (Opus 4.6+, Fable 5+) |
 | **Method** | SFT / Distillation ด้วย **LoRA adapter** |
 | **Local hardware** | Intel Core i5-13500, RTX 4070 Super 12GB + RTX 5060 Ti 16GB (VRAM รวม 28GB), DDR5 48GB |
 

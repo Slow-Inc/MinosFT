@@ -63,8 +63,12 @@ sources:
     format: "claude_jsonl"
     description: "Claude Code main and subagent session logs (high recovery signal)"
     model_allowlist:
+      - "claude-fable-*"
       - "claude-opus-*"
       - "claude-sonnet-*"
+    # Fable is the top model and the teacher wanted most (#53)
+    model_weights:
+      "claude-fable-*": 1.5
     rebalance_weight: 1.5
     project_rebalance_weights:
       # Downweight heavy C++/CUDA research skew (81.0% of raw Claude bytes)
