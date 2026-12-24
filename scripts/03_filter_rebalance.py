@@ -85,6 +85,13 @@ CHANGE_TOOLS = (*WRITE_TOOLS, "Edit", "edit", "edit_file")
 VERIFY_RE = re.compile(r"pytest|unittest|\b(?:npm|bun|pnpm|yarn) (?:run )?(?:test|build)|ctest|cargo (?:test|build)|\btsc\b|\bruff\b|vitest|go test"
                        r"|\bmake\b|playwright", re.IGNORECASE)
 READ_TOOLS = ("Read", "read", "read_file", "view_file")
+# What a test, build or lint run prints when it found a problem in the code, as opposed to failing to run at all
+CHECK_FAILURE_RE = re.compile(r"^(?:FAILED|ERROR) \S+::|\b[1-9]\d* failed\b|\bAssertionError\b|ERROR collecting|^FAILED \((?:failures|errors)="
+                              r"|^ERROR: test|^FAIL\b|^--- FAIL|^\(fail\)|\b\d+ problems? \([1-9]\d* errors?|\b[1-9]\d* tests failed out of"
+                              r"|\berror TS\d+|\berror\[E\d+\]|error: could not compile|\berror CS\d+|Build FAILED"
+                              r"|\bFound [1-9]\d* errors?\b|^\S+:\d+:\d+: (?:fatal )?error:", re.MULTILINE)
+# What shows the check itself never ran properly; it outweighs anything above that the same output happens to contain
+CHECK_BROKEN_RE = re.compile(r"command not found|is not recognized as|No module named \w|INTERNALERROR|\bE902\b")
 CODEX_CALL_RE = re.compile(r"\btools\.(\w+)\(")
 CODEX_COMMANDS = ("exec_command", "shell_command", "apply_patch")
 CODEX_ONLY_TOOLS = ("js", "wait", "request_user_input_async")  # they drive Codex's own browser and script cells
@@ -368,10 +375,25 @@ def _mark_weak_turns(window: list[dict[str, Any]]) -> None:
         seen += _shown(m).lower()
 
 
+def _is_check(fn: dict[str, Any]) -> bool:
+    """A call that runs tests, a build or a linter."""
+    return bool(VERIFY_RE.search(json.dumps(fn["arguments"], ensure_ascii=False)))
+
+
+def _call_was_wrong(fn: dict[str, Any] | None, failure: str) -> bool:
+    """A failure is the call's fault unless it is a check whose output shows the problem it found (#36).
+
+    A check that did not run (a missing command, script or path, a harness denial) stays the call's fault.
+    """
+    return fn is None or not _is_check(fn) or not CHECK_FAILURE_RE.search(failure) or bool(CHECK_BROKEN_RE.search(failure))
+
+
 def _with_known_results(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Drop tool results whose call is not there, and mark each call that its result reports as failed."""
+    """Drop tool results whose call is not there, and mark each call that its result shows was wrong as failed."""
     called, kept = set(), []
-    broken = {m["tool_call_id"] for m in messages if _is_error(m)}
+    calls = {c["id"]: c["function"] for m in messages for c in m.get("tool_calls") or []}
+    broken = {m["tool_call_id"] for m in messages
+              if _is_error(m) and _call_was_wrong(calls.get(m["tool_call_id"]), _tool_text(m["content"]))}
     for m in messages:
         called.update(c["id"] for c in m.get("tool_calls") or [])
         if m["role"] != "tool" or m["tool_call_id"] in called:
@@ -707,7 +729,7 @@ def _grams(e: dict[str, Any]) -> set[str]:
 def _action_share(e: dict[str, Any]) -> float:
     """How many of the taught calls change a file or run a test: the steps that the logs hold least of."""
     calls = [c["function"] for m in e["messages"] if m.get("train") for c in m.get("tool_calls") or []]
-    acts = [f["name"] in CHANGE_TOOLS or bool(VERIFY_RE.search(json.dumps(f["arguments"]))) for f in calls]
+    acts = [f["name"] in CHANGE_TOOLS or _is_check(f) for f in calls]
     return sum(acts) / max(len(acts), 1)
 
 
@@ -731,7 +753,7 @@ def _loops(e: dict[str, Any]) -> tuple[bool, bool]:
                 fn = c["function"]
                 if fn["name"] in CHANGE_TOOLS:
                     edit_positions.append(idx)
-                if VERIFY_RE.search(json.dumps(fn["arguments"], ensure_ascii=False)):
+                if _is_check(fn):
                     verify_positions.append(idx)
     has_edit_verify = bool(edit_positions and verify_positions and max(verify_positions) > min(edit_positions))
     has_error_fix_verify = bool(
