@@ -78,7 +78,7 @@ have enough for the task** (retrieval-first — never whole-file scan):
 
 ## commands
 
-- **Fast verify:** `python -m pytest tests/ -q` (2026-12-24 on `main`: `297 passed, 1 skipped`, ~2 s). No lint or typecheck is configured yet.
+- **Fast verify:** `python -m pytest tests/ -q` (about 2 s). No lint or typecheck is configured yet.
 - **Local ship gate is still off:** `.claude/t4.json` `"verify"` is empty and CI is advisory until the Track 2 CI swap in `docs/OPEN-WORK-LEDGER.md` sets both to the command above (unit only; leave long training/eval runs out of the local merge gate).
 - Runtime: **Python** for the data/training/eval pipeline (`.github/workflows/t4-verify.yml` and `t4-e2e.yml` still carry the Bun/Playwright template and are to be swapped to Python CI).
 - Tracker: **GitHub Issues** on `Slow-Inc/MinosFT` via `gh` (see `docs/agents/issue-tracker.md`).

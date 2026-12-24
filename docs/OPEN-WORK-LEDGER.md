@@ -30,9 +30,9 @@ decision) · 🔴 **UNTRACKED** (MD-only, no GitHub issue — highest miss-risk)
 | Keep clink-delegated runs as subagent data (#25) | ✅ | Merged via PR #26 (`e34ce00`) | Done |
 | Favor multi-step edit→verify loops, protect planning rows, recalibrate slice targets, translate 2,211 Claude Thai `<think>` turns (`05_translate_claude_thinking.py`) & add reusable `ge_batch_runner.py` (#27) | ✅ | Merged via PR #28 (`06902b5`, into `feat/25-keep-clink-runs`, reached `main` with PR #26); #27 closed 2026-12-24 | Done |
 | Train Round 2g LoRA on `data/processed_r2g` and evaluate vs Base `Qwen4-35B-A3B` across all 8 criteria on Deepseek Harness / OpenCode Browser / `Strata-xeno` | 🟡 | Rebuild of `processed_r2g` from `main` after the English-prose collection | Launch Round 2g Colab A100 run & evaluate merged GGUF. Also record the three criteria carried over from closed #12: peak VRAM + seconds/step + versions per length that fits; the merged GGUF loads in Strata and gives the taught answer while the base does not; the VM is stopped after the run (budget 9 compute units) |
-| `processed_r2g` was built on the pre-merge #27 branch (`rules_sha256` = `configs/filter_rules.yaml` at `06902b5`, no `inputs` in the manifest). Selection logic matches `main` (`03` differs only by `describe_inputs`; `cjk_regex` is read only by `02`). 3 assistant messages (1 trained) carry NFD Hangul jamo inside the filename `ALALA_빵야!빵야.mp4` (#29) | 🟡 | English-prose collection finishing (`collector_en_language`) | Run the planned rebuild from a `main` checkout and confirm the manifest has `inputs`; decide whether a quoted non-Thai filename should pass the #21 gate (only a `02` re-run changes it) |
-| Retroactive `/code-review` + `/scrutinize` of `06902b5..4544746` — PRs #9–#28 merged 2026-12-24 11:52–11:56 UTC with 0 reviews | 🔴 | — | File an issue, run both reviews, file findings as issues |
-| `trivial_carbon` (76 rows) is in `processed_r2g`, but its scope was never confirmed by the developer ([[project/gemini-carbon-planning-only]]) | 🟡 | Developer decision | Confirm or drop before the Round 2g run |
+| `processed_r2g` was built on the pre-merge #27 branch (config at `06902b5`: Han-only `cjk_regex`; no `inputs` in the manifest). `03` applies `cjk_regex` (`_breaks_policy`), so a rebuild from `main` drops 3 windows with NFD Hangul jamo in a quoted filename and the counts shift — details in `DONE.md` (#29) | 🟡 | English-prose collection finishing (`collector_en_language`) | Run the planned rebuild from a `main` checkout; confirm the manifest has `inputs`; decide whether a quoted non-Thai filename should pass the #21 gate |
+| Retroactive `/code-review` + `/scrutinize` of `f577da2..4544746` — PRs #9–#26 merged into `main` 2026-12-24 11:53–11:56 UTC (#28 into `feat/25` at 11:52) with 0 reviews | 🔴 | — | File an issue, run both reviews, file findings as issues |
+| `trivial_carbon` (76 rows) is in `processed_r2g`: all 76 have empty thinking (`reasoning_effort: off`), so the rule "Carbon thinking only for multi-step planning" holds (Carbon thinking appears only in 10 `planning` rows, `high`); whether Carbon's visible prose may teach `trivial` answers was not stated by the developer ([note](../Obsidian-MinosFT/project/gemini-carbon-planning-only.md)) | 🔴 | Developer decision | Confirm or drop before the Round 2g run |
 | Recover 14 Gemini 4 sessions that start with `SYSTEM_MESSAGE` and have no user message | 🔴 | — | File issue (`data-pipeline`, `Feature`) if more Antigravity volume is needed |
 | `scripts/01_audit_logs.py` counts Claude log records as turns (96,015 vs 52,561 unique `message.id`) | 🔴 | — | File issue (`data-pipeline`, `Bug`) and update `docs/audit_report.md` |
 
@@ -44,7 +44,7 @@ decision) · 🔴 **UNTRACKED** (MD-only, no GitHub issue — highest miss-risk)
 |---|---|---|---|
 | Active-tier T4 bootstrap (`#1`) | ✅ | Merged (`a2f3287`) | Done |
 | Swap `.github/workflows/t4-verify.yml` (and `t4-e2e.yml`) from Bun/Playwright template to Python checks (`pytest`, `ruff`) | 🟢 | Unblocked: #9–#28 are on `main` | Swap the workflows to `python -m pytest tests/ -q` |
-| Arm `.claude/t4.json` `"verify"` with `python -m pytest -q` | 🟡 | CI workflow swap | Keep `.claude/t4.json` in sync with `t4-verify.yml` |
+| Arm `.claude/t4.json` `"verify"` with `python -m pytest tests/ -q` | 🟡 | CI workflow swap | Keep `.claude/t4.json` in sync with `t4-verify.yml` |
 | Create `T4 main gate` ruleset on `main` | 🟡 | First green Python CI run | Configure required status checks & disallow direct pushes |
 | Enable GitHub `security_and_analysis` (Dependabot / secret scanning / CodeQL) | 🟡 | Developer decision (optional) | Enable in GitHub repo settings if desired |
 
@@ -52,7 +52,7 @@ decision) · 🔴 **UNTRACKED** (MD-only, no GitHub issue — highest miss-risk)
 
 ## Management Plan — current execution order
 
-1. ~~**Merge stacked data-pipeline PRs**~~ — done 2026-12-24 (#9–#28 on `main` at `4544746`), with no reviews; the retroactive review row above is the follow-up. Keep the rule: retarget child PRs to `main` before merging a parent with `--delete-branch`.
+1. ~~**Merge stacked data-pipeline PRs**~~ — done 2026-12-24 (#9–#28 on `main` at `4544746`, range `f577da2..4544746`), with no reviews; the retroactive review row above is the follow-up. Keep the rule: retarget child PRs to `main` before merging a parent with `--delete-branch`.
 2. **Rebuild `processed_r2g` from `main`** after the English-prose collection, then confirm `trivial_carbon` scope with the developer.
 3. **Train & evaluate Round 2g (`data/processed_r2g`)** — run Colab A100 QLoRA, merge with stochastic Q8_0 (`train/merge_lora_gguf.py`), and score against base `Qwen4-35B-A3B` with `eval/harness_eval.py`.
 4. **Harden CI & `main` gate** — switch `t4-verify.yml` to `pytest`, arm `.claude/t4.json` `"verify"`, and activate the `T4 main gate` ruleset.

@@ -24,7 +24,7 @@ translation landed, `processed_r2g` sits at `off_share: 0.30` — no longer bind
    subagent. `SKIP_PROMPT_RE` now drops only the PAL planning role (its answers are PAL's JSON
    schema) and the `bench_edit.py` / `STDIN_OK` probes. Measured: 286/311 formerly skipped Codex
    records yield 374 examples, 4.07M tokens, all `off` — role coverage, not volume, while the off
-   budget binds.
+   budget bound (v2 pool).
 3. **Keep `max_session_share` at 3%.** Coverage of many cases beats letting one long session
    (733K high tokens in Antigravity) set the style; the 440K high tokens it costs are accepted.
 4. **Quality first: do not raise `max_off_share` to get volume.** More no-thinking examples
