@@ -98,10 +98,10 @@ POLL_CMD_RE = re.compile(
 )
 CLAUDE_INTERNAL_PATH_RE = re.compile(r"\.claude[\\/]projects[\\/][^\\/\n\"']{1,160}[\\/](?:memory|tool-results)(?:[\\/\"'\s]|$)", re.IGNORECASE)
 VISUAL_CLAIM_RE = re.compile(r"จากรูป|ในภาพ|Visual inspection reveals|Formulate options indicate")
+# A brief from an orchestrating agent is subagent work and stays (#25). Left out: the PAL planning role, whose answers
+# are PAL's own JSON schema, and probes or benchmarks that are not tasks.
 SKIP_PROMPT_RE = re.compile(
-    r"PAL MCP server|OpenClink|=== CONVERSATION HISTORY \(CONTINUATION\) ==="
-    r"|You are (?:an external CLI agent|the (?:Codex CLI code reviewer|planning agent)) operating"
-    r"|bench_edit\.py|Reply with exactly:\s*STDIN_OK"
+    r"You are the planning agent operating|bench_edit\.py|Reply with exactly:\s*STDIN_OK"
 )
 TANK_PROMPT_RE = re.compile(r"A tank holds \d+ litres\.")
 DOUBLE_DRIVE_URI_RE = re.compile(r"file:///([A-Za-z]):\1:/")
@@ -496,12 +496,14 @@ def _is_error(m: dict[str, Any]) -> bool:
     return m["role"] == "tool" and bool(FAILURE_RE.search(_tool_text(m["content"])))
 
 
-def _slice(messages: list[dict[str, Any]], use: str, rules: dict[str, Any]) -> str:
+def _slice(messages: list[dict[str, Any]], use: str, rules: dict[str, Any], source: str = "") -> str:
     if use == "language_only":
         return "language"
     assistants = [m for m in messages if m["role"] == "assistant"]
     thinking = [m.get("reasoning_content") or "" for m in assistants]
     if not any(m.get("tool_calls") for m in assistants):
+        if source == "gemini_enterprise" and max(map(len, thinking), default=0) > rules["examples"]["planning_min_chars"]:
+            return "planning"
         return "reasoning" if any(thinking) else "trivial"
     errors = [i for i, m in enumerate(messages) if _is_error(m)]
     if errors and any(m["role"] == "assistant" for m in messages[errors[0]:]):
@@ -676,7 +678,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             m.pop("context_only", None)
             m.pop("failed", None)
         tools = _tools(window, known)
-        kind, tokens = _slice(window, use, rules), count(window, tools, effort)
+        kind, tokens = _slice(window, use, rules, meta["source"]), count(window, tools, effort)
         if kind == "trivial" and tokens > cfg["trivial_max_tokens"]:
             continue
         first_user = next((m["content"] for m in window if m["role"] == "user"), "")
@@ -709,16 +711,58 @@ def _action_share(e: dict[str, Any]) -> float:
     return sum(acts) / max(len(acts), 1)
 
 
+TOOL_SLICES = ("tool", "recovery", "planning")
+
+
+def _taught_turn_count(e: dict[str, Any]) -> int:
+    return sum(1 for m in e["messages"] if m["role"] == "assistant" and m.get("train"))
+
+
+def _example_weight(e: dict[str, Any], cfg: dict[str, Any]) -> float:
+    """Sampling weight favouring ordered edit->verify / error->fix->verify loops and 3+ taught steps (#27)."""
+    base = e["metadata"]["weight"] * (1 + cfg["action_boost"] * _action_share(e))
+    first_error: int | None = None
+    edit_positions: list[int] = []
+    verify_positions: list[int] = []
+    for idx, m in enumerate(e["messages"]):
+        if _is_error(m) and first_error is None:
+            first_error = idx
+        elif m["role"] == "assistant" and m.get("train"):
+            for c in m.get("tool_calls") or []:
+                fn = c["function"]
+                if fn["name"] in CHANGE_TOOLS:
+                    edit_positions.append(idx)
+                if VERIFY_RE.search(json.dumps(fn["arguments"], ensure_ascii=False)):
+                    verify_positions.append(idx)
+    has_edit_verify = bool(edit_positions and verify_positions and max(verify_positions) > min(edit_positions))
+    has_error_fix_verify = bool(
+        first_error is not None and any(
+            ei > first_error and any(vi > ei for vi in verify_positions) for ei in edit_positions
+        )
+    )
+    bonus = 0.0
+    if has_error_fix_verify:
+        bonus += cfg.get("error_fix_verify_boost", 6.0)
+    elif has_edit_verify:
+        bonus += cfg.get("edit_verify_boost", 4.0)
+    if _taught_turn_count(e) >= 3:
+        bonus += cfg.get("multistep_boost", 2.0)
+    return max(base * (1.0 + bonus), 1e-6)
+
+
 def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, list, dict[str, Any]]:
     """Weighted sampling without replacement up to each slice's token target, then a split by session.
 
-    Examples with thinking are all kept, because they are the scarce kind. Examples without it then fill what is left of
-    each target, up to `max_off_share` of all tokens, starting with the emptiest slice.
+    Examples with thinking are all kept, because they are the scarce kind (subject to single-step cap in tool slices).
+    Examples without it then fill what is left of each target, up to `max_off_share` of all tokens, starting with the
+    emptiest slice.
     """
     cfg = rules["examples"]
     rng = random.Random(cfg["seed"])
-    shuffled = sorted(pool, key=lambda e: rng.random() ** (1 / max(e["metadata"]["weight"] * (1 + cfg["action_boost"] * _action_share(e)), 1e-6)), reverse=True)
+    shuffled = sorted(pool, key=lambda e: rng.random() ** (1 / _example_weight(e, cfg)), reverse=True)
     targets = {name: int(cfg["target_tokens"] * share) for name, share in cfg["slice_shares"].items()}
+    min_examples = cfg.get("slice_min_examples") or {}
+    max_single = cfg.get("max_single_step_share")
     taken: dict[str, list] = {name: [] for name in targets}
 
     room = {e["metadata"]["session"]: cfg.get("max_session_share", 1.0) * cfg["target_tokens"] for e in pool}
@@ -737,17 +781,34 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
     def tokens(examples: list) -> int:
         return sum(e["metadata"]["tokens"] for e in examples)
 
-    for e in shuffled:
-        if e["reasoning_effort"] != "off" and e["metadata"]["slice"] in taken and fits(e):
-            taken[e["metadata"]["slice"]].append(e)
+    def single_step_allowed(name: str, is_single: bool) -> bool:
+        if not is_single or name not in TOOL_SLICES or max_single is None or max_single >= 1.0:
+            return True
+        cur = taken[name]
+        multi_cnt = sum(1 for x in cur if _taught_turn_count(x) > 1)
+        if multi_cnt == 0:
+            return True
+        single_cnt = len(cur) - multi_cnt
+        return (single_cnt + 1) / (len(cur) + 1) <= max_single
+
+    # Pass 1 (high-effort): multi-step first so single-step cap has accurate multi-step counts
+    high_candidates = [e for e in shuffled if e["reasoning_effort"] != "off" and e["metadata"]["slice"] in taken]
+    high_candidates.sort(key=lambda e: (e["metadata"]["slice"] in TOOL_SLICES and _taught_turn_count(e) <= 1))
+    for e in high_candidates:
+        name = e["metadata"]["slice"]
+        if single_step_allowed(name, _taught_turn_count(e) <= 1) and fits(e):
+            taken[name].append(e)
 
     def fill_off(name: str, budget: float) -> int:
         size, added = tokens(taken[name]), 0
-        for e in shuffled:
-            if e["metadata"]["slice"] != name or e["reasoning_effort"] != "off":
-                continue
+        cands = [e for e in shuffled if e["metadata"]["slice"] == name and e["reasoning_effort"] == "off"]
+        if name in TOOL_SLICES:
+            cands.sort(key=lambda e: _taught_turn_count(e) <= 1)
+        for e in cands:
             if size + added >= targets[name] or added + e["metadata"]["tokens"] > budget:
                 break
+            if not single_step_allowed(name, _taught_turn_count(e) <= 1):
+                continue
             if not fits(e):
                 continue
             taken[name].append(e)
@@ -760,8 +821,16 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
     off = 0
     for name in sorted(targets, key=lambda n: tokens(taken[n]) / max(targets[n], 1)):
         off += fill_off(name, off_budget - off)
-    slices = {name: {"examples": len(ex), "tokens": tokens(ex), "target_tokens": targets[name],
-                     "short_by": max(0, targets[name] - tokens(ex))} for name, ex in taken.items()}
+    slices = {}
+    for name, ex in taken.items():
+        info: dict[str, Any] = {
+            "examples": len(ex), "tokens": tokens(ex), "target_tokens": targets[name],
+            "short_by": max(0, targets[name] - tokens(ex)),
+        }
+        if name in min_examples:
+            info["min_examples"] = min_examples[name]
+            info["examples_short_by"] = max(0, min_examples[name] - len(ex))
+        slices[name] = info
     picked = [e for ex in taken.values() for e in ex]
 
     def held_out(e: dict[str, Any]) -> bool:

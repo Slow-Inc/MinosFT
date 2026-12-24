@@ -21,7 +21,7 @@ LoRA SFT / Distillation (และ optional Stage 2 DPO/ORPO) pipeline สำห
    - เมื่อเจอ `is_error` หรือ command failure โมเดลต้องอ่าน error จริงจาก Tool output แล้วแก้จุดผิดพลาดจนผ่าน แทนการเดาซ้ำหรือเรียกคำสั่งเดิมวน
 4. **Zero CJK Leakage & Natural Thai Prose**
    - ข้อความตอบกลับและ `<think>` ในงานภาษาไทยและภาษาอังกฤษต้องไม่มีตัวอักษรจีน (CJK `\u4e00-\u9fff`) หลุดปนเข้ามา
-   - **นโยบายแหล่งภาษาไทย (Thai Prose Source Policy):** งานเขียนภาษาไทยที่เป็นธรรมชาติต้องมาจาก **Gemini 4 (`antigravity` — `Neon = Argon > Helium > Hydrogen`) เท่านั้น** และคัดคำตอบภาษาไทยจาก `claude`, `codex`, `opencode` ออก (เพราะสำนวนภาษาไทยของ Claude/GPT มักติดกลิ่นแปลตรงจากอังกฤษ — จึงเก็บไว้ใช้เฉพาะการเรียก Tool, งานเทคนิคภาษาอังกฤษ และ Error Recovery เท่านั้น)
+   - **นโยบายแหล่งภาษาไทย (Thai Prose Source Policy):** งานเขียนภาษาไทยที่เป็นธรรมชาติต้องมาจาก **Gemini 4 (`antigravity` — `Neon = Argon > Helium > Hydrogen` และ `gemini_enterprise` — `Gemini Neon` + `Gemini Carbon` prose/trivial; `Gemini Carbon` thinking สงวนไว้สำหรับ complex planning เท่านั้น)** และคัดคำตอบภาษาไทยจาก `claude`, `codex`, `opencode` ออก (ส่วน `<think>` ภาษาไทยของ Claude ถูกแปลเป็นอังกฤษกระชับด้วย `scripts/05_translate_claude_thinking.py` โดยยังคงจุดแข็งด้าน tool execution และ error recovery ไว้ครบ)
 5. **No Regression on Base Reasoning**
    - คงความสามารถ reasoning พื้นฐานของ `Qwen4-35B-A3B` ด้วย **conservative LoRA** + สัดส่วน **~15% Pure Reasoning Anchor** ในชุดเทรน
 
@@ -32,7 +32,7 @@ LoRA SFT / Distillation (และ optional Stage 2 DPO/ORPO) pipeline สำห
 | รายการ | รายละเอียด |
 | :--- | :--- |
 | **Base model** | `Qwen4-35B-A3B` (MoE 35B total / 3B active) |
-| **Teacher sources** | 4 แหล่งที่ตรวจสอบแล้ว: `antigravity` (Gemini 4), `claude` (Opus/Sonnet), `codex` (GPT-5.6/6), `opencode` (GPT-5.6-sol/luna) |
+| **Teacher sources** | 5 แหล่งหลัก: `antigravity` (Gemini 4), `gemini_enterprise` (Gemini 4 Neon/Carbon), `claude` (Opus/Sonnet), `codex` (GPT-5.6/6), `opencode` (GPT-5.6-sol/luna) |
 | **Training method** | Stage 1: Conservative LoRA/QLoRA SFT -> Optional Stage 2: DPO/ORPO จาก negative traces จริง |
 | **Target harnesses** | Deepseek Harness, OpenCode Browser, `Strata-xeno`, `xeno-skills` |
 | **Local hardware** | Intel Core i5-13500, RTX 4070 Super 12GB + RTX 5060 Ti 16GB (VRAM รวม 28GB), DDR5 48GB |
@@ -57,7 +57,7 @@ LoRA SFT / Distillation (และ optional Stage 2 DPO/ORPO) pipeline สำห
 
 - **Global model denylist (ห้ามใช้เป็น teacher เด็ดขาด):** `DeepSeek` (`deepseek*`), `GLM` (`glm*`, `*glm*`), `Qwen3.8` (`qwen3.8*`, `qwen38*`), โมเดลฟรี/ทดลอง (`space-bunny*`, `muse-spark*`, `kimi*`), โมเดล Gemini ต่ำกว่า 4 (`gemini-1*`, `gemini-2*`, `gemini-3*`), `<synthetic>` และ `<unknown>` — ยกเว้น Gemini ต่ำกว่า 4 ที่ใช้ได้**เฉพาะการเทรนภาษา** (ดู [ADR 0002](docs/adr/0002-pre4-gemini-language-only.md))
 - **`gemini_cli` ถูกปิดใช้งาน (`enabled: false`):** ไฟล์ทั้งหมด `5,102` ไฟล์ในแหล่งดังกล่าวเป็น metadata ของ `a2a-serv` โดยมี `0` chat sessions
-- **นโยบายภาษาไทย (Thai Prose Source Policy ใน `configs/filter_rules.yaml`):** อนุญาต assistant prose ภาษาไทยเฉพาะจาก `antigravity` (Gemini 4: `Neon = Argon > Helium > Hydrogen`) เท่านั้น และตัดคำตอบภาษาไทยของ `claude`, `codex`, `opencode` ออกในขั้น normalize/filter โดยเก็บทั้ง 3 แหล่งไว้สำหรับ tool execution, English technical turns และ error recovery เท่านั้น
+- **นโยบายภาษาไทย (Thai Prose Source Policy ใน `configs/filter_rules.yaml`):** อนุญาต assistant prose ภาษาไทยเฉพาะจาก `antigravity` และ `gemini_enterprise` (Gemini 4) เท่านั้น ตัดคำตอบภาษาไทยของ `claude`, `codex`, `opencode` ออกในขั้น normalize/filter และแปล `<think>` ภาษาไทยของ Claude เป็นอังกฤษกระชับด้วย `scripts/05_translate_claude_thinking.py` (เก็บไว้สำหรับ tool execution, English technical turns และ error recovery)
 - **Domain Rebalance (ฝั่ง `claude`):** ลดน้ำหนักโปรเจกต์สาย C++/CUDA research (`mip-research`, `Dynamic-KVCache` ที่กินพื้นที่ 81.0% ของ bytes ดิบ) เหลือ `0.45` และเพิ่มน้ำหนักให้ `OrionFX`, `Lynos`, `Agentic-Management` และ `xeno-skills`
 
 ---
@@ -105,39 +105,41 @@ LoRA SFT / Distillation (และ optional Stage 2 DPO/ORPO) pipeline สำห
 ```text
 MinosFT/
 ├── configs/
-│   ├── filter_rules.yaml        # กฎ denylist/allowlist, Gemini 4 tier weights, loop rules, truncation & safety
-│   └── lora_qwen4_35b_a3b.yaml  # hyperparameter สำหรับการเทรน LoRA (planned)
+│   └── filter_rules.yaml                # กฎ denylist/allowlist, slice targets, multi-step boosts, single-step cap, Thai prose & safety
 ├── scripts/
-│   ├── 01_audit_logs.py         # สแกน read-only 4 แหล่ง -> docs/audit_report.md
-│   ├── 02_redact_normalize.py   # ล้าง secret/path, กรอง CJK leakage + แปลง Qwen4 template (planned)
-│   └── 03_filter_rebalance.py   # หั่น session, truncate 20k, จัด 5-part data mix & split (planned)
-├── tests/
-│   └── test_audit_logs.py       # unit tests สำหรับ filter_rules.yaml และ 01_audit_logs.py (8/8 passing)
+│   ├── 01_audit_logs.py                 # สแกน read-only 4 แหล่ง -> docs/audit_report.md
+│   ├── 02_redact_normalize.py           # ล้าง secret/path, กรอง CJK/Hangul/Kana + แปลง Qwen4 template (+ clink subagent runs)
+│   ├── 03_filter_rebalance.py           # หั่น session, truncate 20k, multi-step/verify boost, --examples replacement & train/val split
+│   ├── 05_translate_claude_thinking.py  # export/ingest คำแปล Claude Thai <think> เป็นอังกฤษกระชับแบบ strict validation
+│   └── ge_batch_runner.py               # multi-slot zero-LLM-token batch collector สำหรับ Gemini Enterprise ผ่าน browse CLI
+├── tests/                               # unit tests ครบทั้ง pipeline, training mask/merge, eval และ batch runner (285 passing)
 ├── train/
-│   └── run_lora.py              # entry point สำหรับเทรน LoRA / optional DPO-ORPO (planned)
+│   ├── run_lora.py / merge_lora_gguf.py # เทรน LoRA/QLoRA + stochastic Q8_0 GGUF merge (#12)
+│   └── ...
 ├── eval/
-│   └── harness_eval.py          # ประเมิน 5-axis บน Deepseek Harness / OpenCode Browser (planned)
+│   └── harness_eval.py                  # ประเมิน 8 เกณฑ์ + diagnostics บน Deepseek Harness / OpenCode Browser (#16)
 ├── docs/
-│   ├── audit_report.md          # สรุปตัวเลขจริงจาก 01_audit_logs.py (privacy-safe)
-│   ├── OPEN-WORK-LEDGER.md      # ตารางติดตามงานคงค้างทั้งหมดของโปรเจกต์
-│   ├── adr/                     # Architecture Decision Records (ดู docs/adr/)
-│   └── superpowers/plans/       # แผนงานหลักและแผนย่อย (ดู docs/superpowers/plans/)
-├── data/                        # (gitignored ทั้งหมด — ห้าม commit log ดิบ)
+│   ├── audit_report.md                  # สรุปตัวเลขจริงจาก 01_audit_logs.py (privacy-safe)
+│   ├── OPEN-WORK-LEDGER.md              # ตารางติดตามงานคงค้างทั้งหมดของโปรเจกต์
+│   ├── adr/                             # Architecture Decision Records (ดู docs/adr/)
+│   ├── reports/                         # รายงานวินิจฉัยโมเดลและผล merge/eval
+│   └── superpowers/plans/               # แผนงานหลักและแผนย่อย (ดู docs/superpowers/plans/)
+├── data/                                # (gitignored ทั้งหมด — ห้าม commit log ดิบ)
 └── README.md
 ```
 
 ---
 
-## 6. สถานะและ Roadmap
+## 6. สถานะและ Roadmap (อัปเดต 2026-12-24)
 
-- [x] กำหนด 5 Core Goals (`Qwen4-35B-A3B`, Tool-first + parallel batching, Adaptive Reasoning 3 ระดับ, Recovery, Zero CJK leakage, No Regression)
-- [x] สร้าง `configs/filter_rules.yaml` (ล็อก denylist, 4 แหล่ง teacher, Gemini 4 tier priority `Neon = Argon > Helium > Hydrogen`, progressive loop rules และ safety guardrails)
-- [x] พัฒนา `scripts/01_audit_logs.py` และ `tests/test_audit_logs.py` (`8/8` tests passing)
-- [x] รัน read-only multi-source audit และสร้างรายงาน [docs/audit_report.md](docs/audit_report.md) (`1,409` ไฟล์, `4,493.84 MB`, `100,676` allowed turns, `0` privacy leaks)
-- [ ] สร้าง `scripts/02_redact_normalize.py` (secret/path redaction, CJK-leakage filter, `Qwen4-35B-A3B` chat template) และสุ่มตรวจตัวอย่างจริง
-- [ ] สร้าง `scripts/03_filter_rebalance.py` (segment, 20k truncation, 5-part data mix, session-level train/val split)
-- [ ] Benchmark memory และ throughput ของ LoRA/QLoRA บน dual-GPU 28GB VRAM / 48GB DDR5
-- [ ] เทรน Stage 1 LoRA baseline (และ Stage 2 DPO/ORPO หากจำเป็น) พร้อมประเมินครบ 5 แกนบน Deepseek Harness / OpenCode Browser / `Strata-xeno`
+- [x] กำหนด 5 Core Goals (`Qwen4-35B-A3B`, Tool-first + parallel batching, Adaptive Reasoning 3 ระดับ, Recovery, Zero CJK/Hangul/Kana leakage, No Regression)
+- [x] สร้าง `configs/filter_rules.yaml` และ `scripts/01_audit_logs.py` -> [docs/audit_report.md](docs/audit_report.md) (`#2` / PR `#3`)
+- [x] สร้าง `scripts/02_redact_normalize.py` พร้อมแก้ Claude `message.id` dedup (`#6` / PR `#7`), pre-4 Gemini language-only (`#8` / PR `#9`), credential redaction (`#10` / PR `#11`), CJK+Hangul+Kana gate (`#21` / PR `#22`), และ clink subagent runs (`#25` / PR `#26`)
+- [x] สร้าง `scripts/03_filter_rebalance.py` พร้อม `--examples` replacement (`#13` / PR `#18`, `#19` / PR `#20`), build inputs manifest (`#23` / PR `#24`), multi-step/verify boost + single-step cap + planning protection (`#27`)
+- [x] สร้าง `scripts/05_translate_claude_thinking.py` และ `scripts/ge_batch_runner.py` พร้อมแปล Claude Thai `<think>` ครบ `2,211/2,211` แถว (0 skipped) และประกอบชุดข้อมูล `data/processed_r2g` (`1,536` examples / `8.68M` tokens, `off_share: 0.30`, `edit_then_verify: 129`, `0` CJK/Hangul/Kana/Thai-in-think/flattery, `285` unit tests passing)
+- [x] สร้าง Q4 GGUF Colab probe + stochastic Q8_0 merge (`#12` / PR `#17`) และ 8-criteria eval diagnostics (`#16`)
+- [ ] เทรน Round 2g LoRA บน `data/processed_r2g` และประเมินเทียบ Base `Qwen4-35B-A3B` ครบ 8 เกณฑ์บน Deepseek Harness / OpenCode Browser / `Strata-xeno`
+- [ ] พิจารณา Stage 2 DPO/ORPO หากผลประเมินหลัง Round 2g ยังพบ overthinking loop หรือ failure mode เฉพาะจุด
 
 ดูรายละเอียดการตัดสินใจด้านสถาปัตยกรรมที่ [docs/adr/](docs/adr/) และแผนดำเนินงานเต็มที่ [docs/superpowers/plans/](docs/superpowers/plans/)
 
