@@ -41,17 +41,36 @@ LoRA SFT / Distillation (และ optional Stage 2 DPO/ORPO) pipeline สำห
 
 ---
 
-## 3. แหล่งข้อมูล Teacher และผลการ Audit ล่าสุด (`docs/audit_report.md`)
+## 3. ชุดข้อมูลเทรนล่าสุด (`data/processed_r2g` — 2026-12-24) และแหล่งข้อมูล Teacher
 
-ผลรัน `scripts/01_audit_logs.py` แบบ read-only streaming (เปิด SQLite ด้วย `?mode=ro`, รองรับ `.jsonl.zst`) จากแหล่งข้อมูลจริง 4 แหล่ง รวม **`1,409` ไฟล์ (`4,493.84 MB` / ~4.49 GB)** ได้ **`100,676` allowed turns**, **`76,584` tool calls**, **`1,521` tool errors** และ **`314` recovery sessions**:
+ชุดข้อมูลพร้อมเทรนรุ่นล่าสุด (`data/processed_r2g`, `rules_sha256: e1362f88...`) ประกอบด้วย **`1,536` examples** (`1,379` train / `157` val), **`8,681,653` tokens (~8.68M)**, **`3,801` trained turns**, **`off_share: 0.30`** (`effort.high: 571` / `effort.off: 808`), **`437` replaced prebuilt examples** (รวม `89` backfill + `55` prose_with_think + `293` translated Claude examples จากคำแปลครบ `2,211/2,211` turns), **`1,302` Claude English `<think>` turns** และ **`129` `edit_then_verify` chains**:
 
-| Source | Weight | Allowed Models | Files | Size (MB) | Allowed Turns | Excluded Turns | Tool Calls | Recovery Sessions | จุดเด่นหลัก |
-| :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| `antigravity` | `2.00` | Gemini 4 family (`Neon = Argon 1.5 > Helium 1.0 > Hydrogen 0.6`) | 77 | 38.27 | 2,952 | 2,552 | 3,896 | 4 | Gold-standard progressive thinking (เฉลี่ย 635 chars, loop เพียง 0.1%) & parallel tool batching |
-| `claude` | `1.50` | `claude-opus-*`, `claude-sonnet-*` | 646 | 1,748.86 | 96,015 | 360 | 51,158 | 302 | สัญญาณ Error Recovery สูงสุด (302 sessions, 1,380 tool errors); มี bloat (`181` base64, `187` compact, `643` `tool_result > 20k`) |
-| `codex` | `1.00` | `gpt-5.6-*`, `gpt-6*` | 685 | 1,048.09 | 1,548 | 88 | 21,263 | 5 | Trajectory การเรียก CLI/exec หนาแน่น (`2,255` `tool_result > 20k` ต้อง truncate) |
-| `opencode` | `1.00` | `gpt-5.6-sol` (116), `gpt-5.6-luna` (45) | 1 DB | 1,658.62 | 161 | 12,138 | 267 | 3 | กรองเฉพาะ GPT-5.6 teacher ออกมาจาก DB ที่ส่วนใหญ่เป็นโมเดลกลุ่ม denied |
-| **Total** | — | — | **1,409** | **4,493.84** | **100,676** | **15,138** | **76,584** | **314** | ดูรายละเอียดเต็มใน [docs/audit_report.md](docs/audit_report.md) |
+### สัดส่วนตาม Slice (`data/processed_r2g/manifest.json`)
+
+| Slice | Target Share / Floor | Examples | Tokens | Single-Step Share (cap ≤ 25%) | สถานะ |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| `tool` | `45%` (`4.50M` tok) | 333 | 4,501,416 | `11.4%` | `short_by: 0` (PASS) |
+| `recovery` | `25%` (`2.50M` tok) | 172 | 2,502,976 | `10.5%` | `short_by: 0` (PASS) |
+| `planning` | `15%` (`1.50M` tok) | 120 | 1,394,346 | `23.3%` | รวม `65` Enterprise progressive planning (PASS) |
+| `reasoning` | `5%` (Pure Anchor) | 123 | 68,499 | — | `qwen4-self` + tool-free anchor |
+| `trivial` | `5%` / `min 300 ex` | 397 | 65,910 | — | `examples_short_by: 0` (PASS) |
+| `language` | `5%` / `min 300 ex` | 391 | 148,506 | — | `examples_short_by: 0` (PASS) |
+| **Total** | **100%** | **1,536** | **8,681,653** | — | **`max_tokens: 16,384` (0 over-cap), `max_session: 299,687` (≤ 300k PASS)** |
+
+### สัดส่วน Tokens แยกตาม Source (`data/processed_r2g`)
+
+| Source | Tokens | สัดส่วน | บทบาทในชุดเทรน |
+| :--- | ---: | ---: | :--- |
+| `claude` | 5,226,247 | 60.2% | Tool execution, Error Recovery, Multi-step `edit->verify` + `1,302` English `<think>` turns (แปลจากไทยด้วย `05_translate_claude_thinking.py`) |
+| `antigravity` | 2,582,290 | 29.7% | Gemini 4 (`Neon = Argon > Helium > Hydrogen`) parallel tool batching, progressive thinking และภาษาไทยธรรมชาติ |
+| `codex` | 573,421 | 6.6% | GPT-5.6/6 CLI & exec trajectories |
+| `gemini_enterprise` | 172,327 | 2.0% | `Gemini Neon` / `Carbon` curated Thai prose, trivial calibration, progressive planning และ thinking backfill |
+| `qwen4-self` | 64,981 | 0.7% | Pure Reasoning Anchor กัน regression |
+| `opencode` | 62,387 | 0.7% | GPT-5.6-sol / luna tool trajectories |
+
+**ผลตรวจความสะอาด (Audit Gates — PASS ทุกข้อ):** `CJK / Hangul / Kana = 0`, `Thai ใน <think> = 0`, `non-Gemini Thai prose = 0`, `flattery = 0`, `examples_input.invalid = 0`
+
+*(สำหรับผลสแกน log ดิบตั้งต้นจาก `scripts/01_audit_logs.py` — `1,409` ไฟล์, `4,493.84 MB`, `76,584` tool calls — ดูรายละเอียดใน [docs/audit_report.md](docs/audit_report.md))*
 
 ### นโยบายการคัดออก (Explicit Exclusions ใน `configs/filter_rules.yaml`)
 
@@ -73,15 +92,16 @@ LoRA SFT / Distillation (และ optional Stage 2 DPO/ORPO) pipeline สำห
    - ล้าง secret, API key, token และ normalize local path เฉพาะเครื่องให้เป็น path กลาง
    - **CJK-leakage filter:** ตรวจจับและคัดออก/ทำความสะอาดข้อความที่มีตัวอักษรจีนหลุดปนในคำตอบภาษาไทย/อังกฤษ
    - แปลงเข้า chat template และ tool-call format ของ `Qwen4-35B-A3B`
-3. **Segment, Truncate, Filter & 5-Part Rebalance (`scripts/03_filter_rebalance.py`)**
-   - หั่น long session ตาม compact/task boundary และ truncate `tool_result` ที่เกิน `20,000` chars โดยเก็บหัว (`8k`), ท้าย (`8k`) และบรรทัด error สำคัญ
-   - ประกอบชุดเทรนแบบ **5-Part Balanced Data Mix**:
-     1. **Tool-first & Parallel Batching trajectories** (น้ำหนักหลักจาก `antigravity` Gemini 4 `Neon = Argon > Helium > Hydrogen` + `claude` / `codex` / `opencode`)
-     2. **Error Recovery trajectories** (ตัวอย่าง `is_error -> observe -> fix -> pass` โดย upweight จาก 314+ sessions)
-     3. **Complex Progressive Planning trajectories** (การวางแผนยาวแบบมีโครงสร้าง ไม่มี self-check loop)
-     4. **Trivial-prompt Calibration** (คำถามง่าย/ทักทายเช่น `"สวัสดี"` ที่ `<think>` ว่างหรือ `< 50` chars)
-     5. **Pure Reasoning Anchor (~15%)** (โจทย์ใช้เหตุผล/คณิต/โค้ดที่ไม่ต้องเรียก Tool เพื่อกัน regression)
-   - แยก `train` / `val` ในระดับ session เพื่อกัน data leakage
+3. **Segment, Truncate, Filter & 6-Slice Rebalance (`scripts/03_filter_rebalance.py`)**
+   - หั่น long session ตาม compact/task boundary, จำกัด `max_tokens: 16,384` และ `max_session_share` (≤ 300k tokens/session), และ truncate `tool_result` ที่เกิน `20,000` chars โดยเก็บหัว (`8k`), ท้าย (`8k`) และบรรทัด error สำคัญ
+   - ประกอบชุดเทรนแบบ **6-Slice Balanced Data Mix** พร้อม multi-step weighting (`edit->verify 4.0x`, `error->fix->verify 6.0x`, `3+ steps 2.0x`) และ `max_single_step_share: 0.25`:
+     1. **`tool` (`45%`):** Tool-first & Parallel Batching trajectories
+     2. **`recovery` (`25%`):** Error Recovery trajectories (`is_error -> observe -> fix -> verify`)
+     3. **`planning` (`15%`):** Complex Progressive Planning trajectories (รวม curated Enterprise planning rows)
+     4. **`reasoning` (`5%`):** Pure Reasoning Anchor (`qwen4-self` + tool-free) กัน regression
+     5. **`trivial` (`5%` / `min 300 ex`):** Trivial-prompt Calibration (`<think>` ว่างหรือสั้นมาก)
+     6. **`language` (`5%` / `min 300 ex`):** Natural Thai prose จาก Gemini 4 (`antigravity` + `gemini_enterprise`)
+   - รองรับ `--examples` เพื่อแทนที่แถวใน pool ด้วย backfill (`89`), `prose_with_think` (`55`) และ Claude translated thinking (`05_translate_claude_thinking.py`) พร้อมแยก `train` / `val` ในระดับ session เพื่อกัน data leakage
 
 ### 4.2 Two-Stage Training Strategy
 
