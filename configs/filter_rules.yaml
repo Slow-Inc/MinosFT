@@ -212,8 +212,10 @@ examples:
   # bounded (#47): `recovery: 0.5` gave 55 more error->fix->verify loops and cost 196 of 2,322 taught turns with thinking,
   # and base Qwen4 already recovers from failed calls; what it lacks is a short thought before the action
   high_pass_share: {}
-  # Largest share of target_tokens from one session (ADR 0001 asks for a per-session cap)
-  max_session_share: 0.03
+  # Largest share of target_tokens from one session (ADR 0001 asks for a per-session cap). 0.06, up from 0.03: seven
+  # Claude sessions with thinking were above the cap, and Claude's thinking is the first thing this set must teach.
+  # Selected taught turns with thinking 2,322 -> 2,637 (Claude 1,300 -> 1,498); the top three sessions hold 19.7%
+  max_session_share: 0.06
   # One name per line; each becomes a made-up name. Git-ignored, because this repository is public
   private_names_file: data/private_names.txt
   # Weight of an example whose taught calls all change files or run tests is this many times higher, plus one
