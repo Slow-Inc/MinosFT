@@ -138,14 +138,12 @@ Case-insensitive glob matching (`fnmatch`). Check **global denylist FIRST** — 
 Apply in this exact order (matches `scripts/02_redact_normalize.py`):
 
 1. **Secrets & API tokens:**
-   - `Bearer <token>` (case-insensitive) → `Bearer [REDACTED]`
-   - `sk-[A-Za-z0-9_\-]{10,}` → `[REDACTED]`
-   - `ghp_[A-Za-z0-9]{20,}` → `[REDACTED]`
-   - `gho_[A-Za-z0-9]{20,}` → `[REDACTED]`
-   - `AIza[0-9A-Za-z\-_]{20,}` → `[REDACTED]`
-   - `hf_[A-Za-z0-9]{20,}` → `[REDACTED]`
-   - `xoxb-[0-9A-Za-z\-]{10,}` → `[REDACTED]`
-   - Also check/redact any machine-specific secrets you spot (`AKIA[0-9A-Z]{16}`, `glpat-[A-Za-z0-9\-_]{20,}`, private key blocks `-----BEGIN .* PRIVATE KEY-----`).
+   - `Bearer <token>` (case-insensitive; the value has a digit or 20+ characters, so prose such as "Bearer authentication" stays) → `Bearer [REDACTED]`
+   - Replace with `[REDACTED]`: `sk-…`, `sk_live_…`/`rk_live_…` (and `_test_`), `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_…`, `github_pat_…`, `glpat-…`, `npm_…`, `AIza…`, `ya29.…`, `GOCSPX-…`, `hf_…`, `xox?-…`/`xapp-…`, `AKIA…`/`ASIA…`, `1//0…`, JWTs (`eyJ….eyJ….…`), and whole private key blocks (also encrypted, PGP, cut off, or printed with line numbers).
+   - A value of 20+ characters with letters and digits assigned to a name ending in `api_key`, `access_key`, `secret_key`, `private_key`, `token`, `secret`, or `password`, or passed as `--token VALUE` → keep the name, replace the value.
+   - Tool arguments that are a JSON string: parse them first, redact keys and values (a secret-named field counts as an assignment), then serialize again.
+   - The password in `scheme://user:password@host` → `[REDACTED]`. Personal email addresses → `<EMAIL>`.
+   - A key can directly follow a literal `\n`, `\r`, or `\t` in escaped text, where `\b` does not match. Copy `SECRET_PATTERNS` from `scripts/02_redact_normalize.py` if you have the repo; it is the source of truth.
 2. **Personal filesystem paths** (normalize backslashes `\` to `/`; stop before escaped `\r`, `\n`, `\t`, quotes, or whitespace so adjacent paths are not swallowed):
    - `<drive>:\Users\<name>\...` or `<drive>:/Users/<name>/...` → `<WORKSPACE>/...`
    - `/Users/<name>/...` or `/home/<name>/...` → `<WORKSPACE>/...`
@@ -173,13 +171,16 @@ leak_checks = {
     "posix_user_path": re.compile(r"(?<![A-Za-z0-9.])/(?:Users|home)/(?!<)[^/\s\"'`]+"),
     "github_path": re.compile(r"[A-Za-z]:(?:\\+|/)Github(?:\\+|/)", re.I),
     "sk_token": re.compile(r"\bsk-[A-Za-z0-9_\-]{10,}"),
-    "gh_token": re.compile(r"\b(?:ghp|gho)_[A-Za-z0-9]{20,}"),
+    "gh_token": re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"),
+    "jwt": re.compile(r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}"),
+    "named_secret": re.compile(r"(?:(?:(?:api|access|secret|private)[_-]?key|token(?:[_-]?value)?|secret|password)\\{0,4}[\"']?\s{0,3}[:=]\s{0,3}|--(?:token|api-key|secret|password)\s)\\{0,4}[\"']?(?=[\w\-+/=]*[0-9])(?=[\w\-+/=]*[A-Za-z])[\w\-+/=]{20,}(?![\w\-+/=]|\.\w|\()", re.I),
+    "personal_email": re.compile(r"@(?:gmail|hotmail|outlook|yahoo|icloud)\.com\b", re.I),
     "google_key": re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}"),
     "hf_token": re.compile(r"\bhf_[A-Za-z0-9]{20,}"),
-    "slack_token": re.compile(r"\bxoxb-[0-9A-Za-z\-]{10,}"),
+    "slack_token": re.compile(r"\b(?:xox[a-z]|xapp)-[0-9A-Za-z\-]{10,}"),
     "aws_key": re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-    "private_key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    "bearer_raw": re.compile(r"\bBearer\s+(?!\[REDACTED\])[A-Za-z0-9\-._~+/]{12,}", re.I),
+    "private_key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:\\+[nrt]|[\s\d→])*[A-Za-z0-9+/]{24}"),
+    "bearer_raw": re.compile(r"\bBearer\s+(?=[A-Za-z\-._~+/]*[0-9]|[A-Za-z\-._~+/]{20})[A-Za-z0-9\-._~+/]{12,}", re.I),
     "base64_img": re.compile(r"data:image/[^;]+;base64,", re.I),
 }
 if username and len(username) >= 3:
@@ -329,4 +330,8 @@ Emit the exact keys produced by `scripts/02_redact_normalize.py`:
    - `data/interim/remote_<label>_normalized.jsonl.zst`
    - `data/interim/remote_<label>_manifest.json`
    - `data/interim/remote_<label>_rejected.jsonl.zst` *(optional)*
+5. Clean the export again with this repo's redactor, then remove the original `.zst` from `data/interim/` so only the cleaned file is used:
+   ```bash
+   python scripts/02_redact_normalize.py --sanitize data/interim/remote_<label>_normalized.jsonl.zst --out data/interim/remote_<label>_normalized.jsonl
+   ```
    *(Remember: `data/` is strictly gitignored — never commit exported logs to Git.)*

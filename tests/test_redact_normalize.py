@@ -74,6 +74,233 @@ def test_secret_and_personal_path_redaction():
         assert "<USER>" in bare_clean
 
 
+# Fake values are assembled at runtime so secret scanners do not flag this file
+_BODY = "Ab3dEf6hIj9kLmN2pQrS5tUvWx8z"
+FAKE_CREDENTIALS = {
+    "github_fine_grained": "github_" + "pat_11" + _BODY + "_" + _BODY,
+    "github_server": "gh" + "s_" + _BODY,
+    "aws_key_id": "AK" + "IA" + "Z7Q2M4N6P8R3T5V9",
+    "jwt": "ey" + "JhbGciOiJIUzI1NiJ9" + ".ey" + "JzdWIiOiIxMjM0NTY3ODkwIn0" + "." + _BODY,
+    "slack_user": "xo" + "xp-123456789012-" + _BODY,
+    "gitlab": "gl" + "pat-" + _BODY,
+    "npm": "np" + "m_" + (_BODY * 2)[:36],
+    "stripe": "sk" + "_live_" + _BODY,
+    "google_oauth": "ya" + "29." + _BODY,
+}
+
+
+@pytest.mark.parametrize("name", FAKE_CREDENTIALS)
+@pytest.mark.parametrize("prefix", ["key: ", r"first line\n", '"'])
+def test_redacts_credential_formats(name, prefix):
+    mod = load_norm_module()
+    secret = FAKE_CREDENTIALS[name]
+    cleaned, hits = mod.redact_text(f'{prefix}{secret}" tail')
+    assert secret[-12:] not in cleaned
+    assert cleaned.endswith('" tail')
+    assert hits >= 1
+
+
+def test_redacts_known_prefix_after_escaped_newline():
+    mod = load_norm_module()
+    for secret in ("gh" + "p_" + _BODY, "h" + "f_" + _BODY, "s" + "k-" + _BODY, "AI" + "za" + _BODY):
+        assert secret not in mod.redact_text("line\\n" + secret)[0]
+
+
+@pytest.mark.parametrize("newline", ["\n", r"\n"])
+def test_redacts_private_key_block_only(newline):
+    mod = load_norm_module()
+    label = "PRIVATE " + "KEY-----"
+    block = newline.join(["-----BEGIN RSA " + label, "MIIE" + _BODY * 2, "Zz9=", "-----END RSA " + label])
+    cleaned, _ = mod.redact_text(f"before{newline}{block}{newline}after")
+    assert cleaned == f"before{newline}[REDACTED]{newline}after"
+    # Prose that only mentions the header keeps its text
+    assert mod.redact_text("Look for -----BEGIN " + label + " in the repo")[0].endswith("in the repo")
+
+
+def test_redacts_named_assignments_url_passwords_and_personal_email():
+    mod = load_norm_module()
+    cases = {
+        f'HOSTING_API_TOKEN = "{_BODY}"': 'HOSTING_API_TOKEN = "[REDACTED]"',
+        f'{{\\"SERVICE_API_KEY\\": \\"{_BODY}\\"}}': '{\\"SERVICE_API_KEY\\": \\"[REDACTED]\\"}',
+        f"http://127.0.0.1:9036/?token={_BODY}&x=1": "http://127.0.0.1:9036/?token=[REDACTED]&x=1",
+        "postgres://app:s3cretpw@db:5432/x": "postgres://app:[REDACTED]@db:5432/x",
+        "mail someone.name+x@gmail.com now": "mail <EMAIL> now",
+    }
+    for raw, expected in cases.items():
+        assert mod.redact_text(raw)[0] == expected
+
+
+def test_redaction_leaves_ordinary_code_unchanged():
+    mod = load_norm_module()
+    for code in (
+        "token = get_token()",
+        "api_key = os.environ['SERVICE_API_KEY']",
+        "max_tokens=16384, token_count: 1234567",
+        "secret = settings.auth.current_session_secret",
+        "git@github.com:Slow-Inc/MinosFT.git",
+        "task-1234567890abcdef",
+        "Co-Authored-By: Claude <noreply@anthropic.com>",
+        "http://localhost:3000/a@b",
+    ):
+        assert mod.redact_text(code) == (code, 0)
+
+
+def test_sanitize_cleans_exported_file_and_keeps_arguments_valid_json(tmp_path: Path):
+    mod = load_norm_module()
+    secret = FAKE_CREDENTIALS["github_fine_grained"]
+    call = {
+        "id": "c1",
+        "type": "function",
+        "function": {"name": "write", "arguments": json.dumps({"env": f'TOKEN="{secret}"\n'})},
+    }
+    record = {
+        "messages": [
+            {"role": "user", "content": f"use {secret}"},
+            {"role": "assistant", "content": "", "reasoning_content": secret, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "c1", "content": secret},
+        ],
+        "metadata": {"source": "codex", "model": "gpt-6-sol"},
+    }
+    src = tmp_path / "remote_x_normalized.jsonl.zst"
+    src.write_bytes(zstd.ZstdCompressor().compress((json.dumps(record) + "\n").encode()))
+    before = src.read_bytes()
+    out = tmp_path / "clean.jsonl"
+
+    assert mod.main(["--sanitize", str(src), "--out", str(out)]) == 0
+
+    text = out.read_text(encoding="utf-8")
+    assert secret not in text
+    clean = json.loads(text)
+    assert json.loads(clean["messages"][1]["tool_calls"][0]["function"]["arguments"]) == {"env": 'TOKEN="[REDACTED]"\n'}
+    assert clean["metadata"] == record["metadata"]
+    assert src.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "AWS_SECRET_ACCESS_KEY=" + _BODY + "/" + _BODY[:11],
+        '{"SecretAccessKey": "' + _BODY + '"}',
+        "SECRET_KEY=" + _BODY,
+        "PRIVATE_KEY=0x" + "3f9a" * 12 + _BODY,
+        "tool --token " + _BODY,
+        'tool --api-key "' + _BODY + '"',
+        'MAIL_API_KEY="SG.' + _BODY[:22] + "." + _BODY + '"',
+        "BOT_TOKEN=" + _BODY[:24] + ".Gh3kLm." + _BODY,
+        "CHAT_BOT_TOKEN=1234567890:" + _BODY,
+        'api_token: str = "' + _BODY + '"',
+        r'{"a":"API_TOKEN\u003d' + _BODY + '"}',
+        r'{"a":"\u003cgh' + "p_" + _BODY + r'\u003e"}',
+        "xo" + "xc-123456789012-" + _BODY,
+        "xa" + "pp-1-A012345-1234567890-" + _BODY,
+        "ya" + "29.c.b0" + _BODY,
+        "1/" + "/0g" + _BODY,
+        "gh" + "s_123456_ey" + "JhbGciOiJI.ey" + "JzdWIiOiIx." + _BODY,
+    ],
+)
+def test_redacts_reviewed_credential_forms(raw):
+    cleaned, hits = load_norm_module().redact_text(raw)
+    assert _BODY[-8:] not in cleaned and _BODY[:8] not in cleaned
+    assert hits >= 1
+
+
+def test_redacts_forms_found_in_the_regenerated_dataset():
+    mod = load_norm_module()
+    jwt_head = "ey" + "JhbGciOiJIUzI1NiJ9"
+    assert mod.redact_text(f"TOKEN_VALUE='{_BODY}'")[0] == "TOKEN_VALUE='[REDACTED]'"
+    assert mod.redact_text(f"&jwt={jwt_head}.{jwt_head}")[0] == "&jwt=[REDACTED]"
+    assert mod.redact_text(r"(mailto:some.one\\r\\n@gmail.com)")[0] == "(mailto:<EMAIL>)"
+    assert mod.redact_text("Authorization: Bearer " + _BODY)[0] == "Authorization: Bearer [REDACTED]"
+    prose = "Use Bearer authentication. A missing Bearer token returns 401."
+    assert mod.redact_text(prose) == (prose, 0)
+
+
+def test_redacts_escaped_email_and_url_password_without_username():
+    mod = load_norm_module()
+    assert mod.redact_text(r"X \u003csome.one@gmail.com\u003e")[0] == r"X \u003c<EMAIL>\u003e"
+    assert mod.redact_text("redis://:s3cretpw9@cache:6379/0")[0] == "redis://:[REDACTED]@cache:6379/0"
+    url = "http://localhost:5173?email=a@b.example"
+    assert mod.redact_text(url) == (url, 0)
+
+
+_KEY_LABEL = "PRIVATE " + "KEY"
+_KEY_BODY = "MIIE" + _BODY * 2
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        f"     1\t-----BEGIN RSA {_KEY_LABEL}-----\n     2\t{_KEY_BODY}\n     3\t{_KEY_BODY}\n     4\t-----END RSA {_KEY_LABEL}-----",
+        f"1→-----BEGIN {_KEY_LABEL}-----\n2→{_KEY_BODY}\n3→{_KEY_BODY}",
+        f"-----BEGIN RSA {_KEY_LABEL}-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,AB12\n\n{_KEY_BODY}\n-----END RSA {_KEY_LABEL}-----",
+        f"-----BEGIN RSA {_KEY_LABEL}-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,AB12\n\n{_KEY_BODY}",
+        f"-----BEGIN PGP {_KEY_LABEL} BLOCK-----\n\n{_KEY_BODY}\n=aB3d\n-----END PGP {_KEY_LABEL} BLOCK-----",
+    ],
+)
+def test_redacts_private_key_as_printed_by_tools(block):
+    cleaned, _ = load_norm_module().redact_text(f"before\n{block}\nafter text")
+    assert _BODY[:8] not in cleaned
+    assert cleaned.startswith("before\n") and cleaned.endswith("\nafter text")
+
+
+def test_private_key_markers_in_code_keep_the_code():
+    code = f'if "-----BEGIN {_KEY_LABEL}-----" in s and "-----END {_KEY_LABEL}-----" in s: return True'
+    assert load_norm_module().redact_text(code) == (code, 0)
+
+
+def _arguments(mod, args):
+    entry = mod._build_tool_call_entry("c1", "run", args, mod.new_manifest_stats())
+    return json.loads(entry["function"]["arguments"])
+
+
+@pytest.mark.parametrize("as_json_string", [False, True])
+def test_tool_arguments_redact_named_fields_and_keys(as_json_string):
+    mod = load_norm_module()
+    args = {
+        "env": {"HOSTING_API_TOKEN": _BODY, "MODE": "fast"},
+        "files": {"C:\\Users\\bob\\proj\\a.py": "x", "gh" + "p_" + _BODY: 1, "gh" + "p_" + _BODY[::-1]: 2},
+        "max_tokens": 4096,
+    }
+    clean = _arguments(mod, json.dumps(args) if as_json_string else args)
+    assert clean["env"] == {"HOSTING_API_TOKEN": "[REDACTED]", "MODE": "fast"}
+    assert clean["files"]["<WORKSPACE>/proj/a.py"] == "x"
+    assert sorted(v for v in clean["files"].values() if v != "x") == [1, 2]
+    assert _BODY not in json.dumps(clean) and _BODY[::-1] not in json.dumps(clean)
+    assert clean["max_tokens"] == 4096
+
+
+@pytest.mark.parametrize(
+    "command, expected",
+    [
+        ('cd "/home/bob" && ls', 'cd "<WORKSPACE>" && ls'),
+        ("cd /home/bob\nls\necho hi", "cd <WORKSPACE>\nls\necho hi"),
+        ("cd D:\\Github\\MinosFT\nnpm test", "cd <REPO>/MinosFT\nnpm test"),
+    ],
+)
+def test_json_string_arguments_keep_the_whole_command(command, expected):
+    mod = load_norm_module()
+    assert _arguments(mod, json.dumps({"command": command})) == {"command": expected}
+
+
+def test_escaped_posix_home_path_stops_at_backslash():
+    assert load_norm_module().redact_text(r"cd /home/bob\nls")[0] == r"cd <WORKSPACE>\nls"
+
+
+def test_sanitize_failure_keeps_previous_output_and_lone_surrogates_are_replaced(tmp_path: Path):
+    mod = load_norm_module()
+    ok = json.dumps({"messages": [{"role": "user", "content": "bad \ud83d end"}], "metadata": {}})
+    src, out = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    src.write_text(ok + "\n", encoding="utf-8")
+    assert mod.main(["--sanitize", str(src), "--out", str(out)]) == 0
+    good = out.read_bytes()
+    assert json.loads(good)["messages"][0]["content"] == "bad ? end"
+
+    src.write_text(ok + '\n{"messages": [', encoding="utf-8")
+    with pytest.raises(json.JSONDecodeError):
+        mod.main(["--sanitize", str(src), "--out", str(out)])
+    assert out.read_bytes() == good
+
+
 def test_antigravity_generic_tool_pairing_and_orphan_suppression(tmp_path: Path):
     mod = load_norm_module()
     rules = load_rules()

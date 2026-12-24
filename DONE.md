@@ -6,6 +6,14 @@
 
 ---
 
+## Redactor covers common credential formats (2026-12-22, #10, `fix/redactor-credential-formats`)
+
+**Shipped:** wider credential, private key, URL password and personal email redaction in `scripts/02_redact_normalize.py`; tool arguments are redacted by field name and stay valid JSON; `--sanitize EXPORT --out FILE` cleans an export from another machine without touching the original.
+
+**Validation:** `python -m pytest -q` → 84 passed. A separate security review reproduced 8 findings; the two false-positive cases for paths and identifiers with digits were left as they are, because hiding too much is the safe side. After regenerating both datasets, a separate scanner found no credential in the covered formats and no invalid tool arguments. Known limit: short plain-text passwords are not detected.
+
+---
+
 ## Pre-4 Gemini as language-only data (2026-12-22, #8, `feat/gemini-pre4-language-only`)
 
 **Shipped:** separate `language_only` records from standalone pre-4 Gemini answers, model names read from the `Model Selection` line, the Antigravity CLI store as an extra path, and Argon at the Neon tier. Decision: `docs/adr/0002-pre4-gemini-language-only.md`.

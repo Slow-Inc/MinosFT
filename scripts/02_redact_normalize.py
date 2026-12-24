@@ -43,15 +43,84 @@ DEFAULT_SELF_CHECK_PATTERNS = [
     r"\bwait a (?:second|moment)\b",
 ]
 
-SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\bBearer\s+[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE), "Bearer [REDACTED]"),
-    (re.compile(r"\bsk-[A-Za-z0-9_\-]{10,}"), "[REDACTED]"),
-    (re.compile(r"\bghp_[A-Za-z0-9]{20,}"), "[REDACTED]"),
-    (re.compile(r"\bgho_[A-Za-z0-9]{20,}"), "[REDACTED]"),
-    (re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}"), "[REDACTED]"),
-    (re.compile(r"\bhf_[A-Za-z0-9]{20,}"), "[REDACTED]"),
-    (re.compile(r"\bxoxb-[0-9A-Za-z\-]{10,}"), "[REDACTED]"),
+# Token start: a word boundary, or right after a literal \n, \r, \t or \u003c in escaped text
+_ESCAPED = r"(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4})"
+_START = rf"(?:\b|{_ESCAPED})"
+_VALUE = r"[A-Za-z0-9_\-+/=]"
+_DOTTED = r"[A-Za-z0-9_\-+/=.:]"
+_QUOTE = r"\\{0,4}[\"']?"
+_SECRET_NAME = r"(?:(?:api|access|secret|private)[_-]?key|token(?:[_-]?value)?|secret|password|passwd)"
+_OPAQUE_VALUE = rf"(?={_VALUE}*[0-9])(?={_VALUE}*[A-Za-z]){_VALUE}{{20,}}"
+
+# Private key parts: a line start (with an optional line number from file-read tools) and the key markers
+_KEY_LINE = r"(?:\s|\\+[nrt])*(?:\d{1,6}(?:\t|→|\\+t))?"
+_KEY_BEGIN = r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----"
+_KEY_END = r"-----END [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----"
+
+# Joined into one pattern so long logs are scanned once
+_TOKEN_FORMATS = [
+    r"ghs_[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+",
+    r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}(?:\.[A-Za-z0-9_\-]*)?",
+    r"sk-[A-Za-z0-9_\-]{10,}",
+    r"[sr]k_(?:live|test)_[A-Za-z0-9]{16,}",
+    r"gh[pousr]_[A-Za-z0-9]{20,}",
+    r"github_pat_[A-Za-z0-9_]{20,}",
+    r"glpat-[A-Za-z0-9_\-]{20,}",
+    r"npm_[A-Za-z0-9]{36}\b",
+    r"AIza[0-9A-Za-z\-_]{20,}",
+    r"(?:ya29\.[A-Za-z0-9_\-.]{20,}|GOCSPX-[A-Za-z0-9_\-]{20,}|1//0[A-Za-z0-9_\-]{20,})",
+    r"hf_[A-Za-z0-9]{20,}",
+    r"(?:xox[a-z]|xapp)-[0-9A-Za-z\-]{10,}",
+    r"(?:AKIA|ASIA)[0-9A-Z]{16}\b",
 ]
+
+SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(_START + r"Bearer\s+(?=[A-Za-z\-._~+/]*[0-9]|[A-Za-z\-._~+/]{20})[A-Za-z0-9\-._~+/]{8,}=*", re.IGNORECASE), "Bearer [REDACTED]"),
+    # Complete block. The lookahead finds key data once, so a missing END cannot cause backtracking.
+    (
+        re.compile(
+            _KEY_BEGIN + r"(?=((?:(?!-----).){0,400}?[A-Za-z0-9+/]{24}))\1(?:(?!-----).){0,20000}" + _KEY_END,
+            re.DOTALL,
+        ),
+        "[REDACTED]",
+    ),
+    # Block cut off before its END line
+    (
+        re.compile(
+            _KEY_BEGIN + rf"(?:{_KEY_LINE}(?:Proc-Type|DEK-Info|Version|Comment): [^\n\\]{{1,100}}){{0,4}}"
+            rf"(?:{_KEY_LINE}[A-Za-z0-9+/=]{{16,}})+(?:{_KEY_LINE}(?=[A-Za-z]*[0-9+/=])[A-Za-z0-9+/=]{{1,15}}(?=\s|\\|[\"']|$))?"
+        ),
+        "[REDACTED]",
+    ),
+    (re.compile(_START + "(?:" + "|".join(_TOKEN_FORMATS) + ")"), "[REDACTED]"),
+    # user:password@host in a URL; template placeholders such as {password} or $PASS stay
+    (re.compile(r"(://[^\s/:@\"'\\<>]{0,64}:)(?![\[{$%<])[^\s/?#@\"'\\<>]{1,128}@"), r"\1[REDACTED]@"),
+    # Unknown formats: a long value with letters and digits, assigned to a secret-like name.
+    # A trailing "(" or ".name" means the value is code, not a literal.
+    (
+        re.compile(
+            rf"((?:{_SECRET_NAME}{_QUOTE}\s{{0,3}}(?::\s{{0,3}}[A-Za-z][\w.\[\] |]{{0,30}}=|[:=]|\\+u003d)\s{{0,3}}"
+            rf"|--(?:[\w-]{{0,40}}-)?(?:token|api-key|secret|password)\s{{1,3}}){_QUOTE})"
+            rf"(?:{_OPAQUE_VALUE}(?!{_VALUE}|\.\w|\()"
+            # Dotted tokens need a long opaque part, so attribute access such as settings.auth.token stays
+            rf"|(?<=[\"'=\s])(?!\w{{2,10}}://)(?={_DOTTED}*[A-Za-z0-9_\-]{{20}})(?={_DOTTED}*[0-9])"
+            rf"(?={_DOTTED}*[A-Z])(?={_DOTTED}*[a-z]){_DOTTED}{{20,}}(?!{_DOTTED}|\())",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED]",
+    ),
+    (
+        re.compile(
+            rf"(?:{_ESCAPED}|(?<![\w.+\\-]))[\w.+-]{{1,64}}(?:\\{{1,8}}[rn]){{0,4}}"
+            r"@(?:gmail|googlemail|hotmail|outlook|live|yahoo|icloud|proton|protonmail)\.(?:com|me|co\.th)\b",
+            re.IGNORECASE,
+        ),
+        "<EMAIL>",
+    ),
+]
+
+SECRET_NAME_RE = re.compile(_SECRET_NAME + r"$", re.IGNORECASE)
+OPAQUE_VALUE_RE = re.compile(rf"(?:Bearer\s+)?(?:{_OPAQUE_VALUE}|(?={_DOTTED}*[0-9])(?!\w{{2,10}}://){_DOTTED}{{20,}})")
 
 # Personal local paths -> normalized placeholders with forward slashes
 # Stop before escaped newline/tab sequences (\r, \n, \t) or quotes/whitespace so adjacent paths are never swallowed.
@@ -61,7 +130,7 @@ WIN_USER_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 POSIX_USER_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9.])/(?:Users|home)/[^/\s\"'`<>|]+((?:/[^\s\"'`<>|\\]+)*)"
+    r"(?<![A-Za-z0-9.])/(?:Users|home)/[^/\s\"'`<>|\\]+((?:/[^\s\"'`<>|\\]+)*)"
 )
 GITHUB_REPO_PATH_RE = re.compile(
     r"[A-Za-z]:(?:\\+|/)Github(" + _PATH_TAIL + r")",
@@ -70,7 +139,7 @@ GITHUB_REPO_PATH_RE = re.compile(
 USER_SLUG_RE = re.compile(r"\b[A-Za-z]--Users-[A-Za-z0-9._-]+", re.IGNORECASE)
 _LOCAL_USERNAME = Path.home().name
 LOCAL_USER_RE: re.Pattern[str] | None = (
-    re.compile(rf"\b{re.escape(_LOCAL_USERNAME)}\b", re.IGNORECASE)
+    re.compile(rf"{_START}{re.escape(_LOCAL_USERNAME)}\b", re.IGNORECASE)
     if _LOCAL_USERNAME and len(_LOCAL_USERNAME) >= 3
     else None
 )
@@ -183,11 +252,32 @@ def _redact_obj(obj: Any) -> tuple[Any, int]:
         total = 0
         res = {}
         for k, v in obj.items():
-            cleaned, n = _redact_obj(v)
+            key, n = redact_text(k)
             total += n
-            res[k] = cleaned
+            unique, i = key, 2
+            while unique in res:
+                unique, i = f"{key}_{i}", i + 1
+            if isinstance(v, str) and SECRET_NAME_RE.search(k) and OPAQUE_VALUE_RE.fullmatch(v):
+                cleaned, n = "[REDACTED]", 1
+            else:
+                cleaned, n = _redact_obj(v)
+            total += n
+            res[unique] = cleaned
         return res, total
     return obj, 0
+
+
+def _redact_arguments(args: Any) -> tuple[Any, int]:
+    """Redact tool arguments, parsing a JSON string first so escapes stay intact and field names are seen."""
+    if isinstance(args, str):
+        try:
+            parsed = json.loads(args)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, (dict, list)):
+            cleaned, hits = _redact_obj(parsed)
+            return (json.dumps(cleaned, ensure_ascii=False) if hits else args), hits
+    return _redact_obj(args)
 
 
 def is_model_allowed(source: str, model: str | None, rules: dict[str, Any]) -> bool:
@@ -522,7 +612,7 @@ def _build_language_only_record(
 
 
 def _build_tool_call_entry(call_id: str, name: str, args: Any, stats: dict[str, Any]) -> dict[str, Any]:
-    cleaned_args, hits = _redact_obj(args)
+    cleaned_args, hits = _redact_arguments(args)
     stats["redaction_hits"] += hits
     return {
         "id": call_id,
@@ -1300,10 +1390,45 @@ def run_pipeline(
     return manifest
 
 
+def sanitize_export(src: Path, out_path: Path) -> tuple[int, int]:
+    """Apply this machine's redaction to a normalized export produced on another machine."""
+    records = hits = 0
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    # Replace the output only after the whole export was read, so a failure keeps the previous file
+    tmp_path = out_path.with_name(out_path.name + ".tmp")
+    with open(tmp_path, "w", encoding="utf-8", errors="replace") as out_fh:
+        for line in _iter_jsonl_lines(src):
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            for msg in rec["messages"]:
+                calls = msg.pop("tool_calls", None)
+                for key, value in msg.items():
+                    msg[key], n = _redact_obj(value)
+                    hits += n
+                if calls is None:
+                    continue
+                for call in calls:
+                    fn = call["function"]
+                    fn["arguments"], n = _redact_arguments(fn["arguments"])
+                    hits += n
+                msg["tool_calls"] = calls
+            records += 1
+            out_fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    tmp_path.replace(out_path)
+    return records, hits
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Read-only redactor & Qwen4 normalizer for MinosFT.")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
-    parser.add_argument("--out", type=Path, default=DEFAULT_OUT_PATH)
+    parser.add_argument("--out", type=Path, default=None, help=f"Default: {DEFAULT_OUT_PATH.name} in data/interim")
+    parser.add_argument(
+        "--sanitize",
+        type=Path,
+        metavar="EXPORT",
+        help="Only re-apply redaction to a normalized .jsonl/.jsonl.zst export; requires --out",
+    )
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST_PATH)
     parser.add_argument(
         "--limit-per-source",
@@ -1313,6 +1438,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.sanitize is not None:
+        if args.out is None or args.out.resolve() == args.sanitize.resolve():
+            parser.error("--sanitize needs an --out path different from the export")
+        records, hits = sanitize_export(args.sanitize, args.out)
+        print(f"Sanitized {records} records ({hits} redactions) to {args.out}")
+        return 0
+
+    args.out = args.out or DEFAULT_OUT_PATH
     manifest = run_pipeline(args.config, args.out, args.manifest, args.limit_per_source)
     print(f"Wrote normalized JSONL to {args.out} and manifest to {args.manifest}")
     print(json.dumps(manifest["records_emitted"]))
