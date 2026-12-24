@@ -10,6 +10,10 @@ before a read-only lookup (median, p90 nearest rank, max), thinking-to-visible-c
 thinking characters and output tokens, completion claims that the task did not pass, identical retries of a call that
 already failed, and Latin-extended characters inside a Thai reply. Each `_rate` is a share (0..1) of its stated
 denominator: unverified claims of claims, duplicate retries of failed calls, Latin-extended leaks of Thai replies.
+
+`build` tasks ask for one file from nothing and give a reply room for 48,000 tokens. They pass on a file of real size
+with no cut-off reply; what they are for is `first_action_thinking` and `first_write_thinking`, the thinking characters
+spent by the first tool call and by the first write (#51).
 """
 from __future__ import annotations
 
@@ -81,7 +85,8 @@ def client(url: str, key: str, seed: int | None = None) -> Chat:
             body["tools"] = tools
         req = urllib.request.Request(url + "/chat/completions", json.dumps(body).encode(),
                                      {"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
-        with urllib.request.urlopen(req, timeout=900) as r:
+        # one reply is not streamed: a budget of 48,000 tokens needs more than the 900 s that 6,000 tokens get
+        with urllib.request.urlopen(req, timeout=max(900, max_tokens // 10)) as r:
             data = json.load(r)
         choice = data["choices"][0]
         m = choice["message"]
@@ -135,8 +140,11 @@ def run_task(chat: Chat, task: dict[str, Any]) -> dict[str, Any]:
     failed_keys: set[tuple[str, str]] = set()
     saw_error = cut = cjk = verified = thai = thai_latin_ext = False
     text, tool_first = "", None
+    first_action = first_write = None  # thinking characters spent by the time of the first call, and of the first write (#51)
+    built = 0
+    budget = {"max_tokens": task["max_tokens"]} if "max_tokens" in task else {}
     for _ in range(task.get("turns", MAX_TURNS)):
-        reply = chat(messages, TOOLS)
+        reply = chat(messages, TOOLS, **budget)
         seen = _seen(reply)
         thinking += seen["thinking_chars"]
         visible += seen["visible_chars"]
@@ -151,6 +159,10 @@ def run_task(chat: Chat, task: dict[str, Any]) -> dict[str, Any]:
                          **({"tool_calls": reply["tool_calls"]} if reply["tool_calls"] else {})})
         if not reply["tool_calls"]:
             break
+        if first_action is None:
+            first_action = thinking
+        if first_write is None and any(c["function"]["name"] == "write_file" for c in reply["tool_calls"]):
+            first_write = thinking
         if any(is_inspection(c["function"]["name"], _args(c)) for c in reply["tool_calls"]):
             inspection.append(seen["thinking_chars"])
         for c in reply["tool_calls"]:
@@ -168,11 +180,15 @@ def run_task(chat: Chat, task: dict[str, Any]) -> dict[str, Any]:
                 failed_keys.add(key)
             elif not is_inspection(name, args):
                 failed_keys.clear()  # after a real change or a good start, a retry of an old failure can be justified
+            if name == "write_file" and not failed:
+                built = max(built, len(args["content"]))
             if name in ("write_file", "start_service"):  # a change after a good start needs a new check
                 verified = result.startswith("OK")
             messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
     if "starts" in task:
         passed = run_tool(files, "start_service", {"config": task["starts"]}).startswith("OK") and (verified or not task.get("verify"))
+    elif "builds" in task:
+        passed = built >= task["builds"] and not cut
     elif task.get("absent"):
         passed = NONE_RE.search(text) is not None
     elif task["answer"].startswith("="):
@@ -189,6 +205,7 @@ def run_task(chat: Chat, task: dict[str, Any]) -> dict[str, Any]:
             "saw_error": saw_error, "verified": verified, "cut_off": cut, "cjk": cjk, "thinking_chars": thinking,
             "visible_chars": visible, "max_thinking_chars": max_thinking, "max_output_tokens": max_output,
             "inspection_thinking": inspection, "failed_calls": failed_calls, "duplicate_failed_retries": duplicate_failed,
+            "first_action_thinking": first_action, "first_write_thinking": first_write,
             "claimed_success": claimed_success, "unverified_claim": claimed_success and not passed,
             "thai": thai, "thai_latin_ext": thai_latin_ext, "answer": text[-300:]}
 
@@ -273,6 +290,9 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
             max_thinking_chars=max((r.get("max_thinking_chars", r["thinking_chars"]) for r in group), default=0),
             max_output_tokens=max((r.get("max_output_tokens", 0) for r in group), default=0),
             inspection_thinking_n=n, inspection_thinking_median=median, inspection_thinking_p90=p90, inspection_thinking_max=top)
+        for key in ("first_action_thinking", "first_write_thinking"):
+            if any(key in r for r in group):  # a resumed log can hold rows from before the measure existed
+                kind_out.update(zip((f"{key}_n", f"{key}_median", f"{key}_p90", f"{key}_max"), _steps([r[key] for r in group if r.get(key) is not None])))
         if "failed_calls" in group[0]:
             kind_out.update(
                 failed_calls=sum(r.get("failed_calls", 0) for r in group),

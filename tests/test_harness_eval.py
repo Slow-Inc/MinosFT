@@ -337,3 +337,88 @@ def test_cjk_score_counts_hangul_and_kana_as_well_as_han():
     """#21: the eval must flag what the data gate removes."""
     from eval.harness_eval import CJK_RE
     assert [bool(CJK_RE.search(t)) for t in ("เก็บ정보 ครบแล้ว", "the ファイル is saved", "结果", "ภาษาไทย only")] == [True, True, True, False]
+
+
+BUILDS = [t for t in TASKS.values() if t["kind"] == "build"]
+
+
+def test_build_tasks_ask_for_a_new_file_in_both_languages_with_room_to_think():
+    assert len(BUILDS) == 12 and all(t["max_tokens"] == 48000 for t in BUILDS)
+    assert len({t["prompt"] for t in BUILDS}) == 12
+    assert sum(any("\u0e00" <= ch <= "\u0e7f" for ch in t["prompt"]) for t in BUILDS) == 6
+
+
+def test_thinking_is_measured_up_to_the_first_action_and_up_to_the_first_write():
+    t = BUILDS[0]
+    row = run_task(model(act("list_dir", thinking="a" * 100, path=""), act("write_file", thinking="b" * 50, path="app.html", content="x" * 2000),
+                         say("Built app.html.")), t)
+    assert row["passed"] and (row["first_action_thinking"], row["first_write_thinking"]) == (100, 150)
+
+
+def test_a_first_turn_that_writes_counts_once_for_both_measures():
+    row = run_task(model(act("write_file", thinking="p" * 9000, path="app.html", content="x" * 2000), say("Done.")), BUILDS[0])
+    assert (row["first_action_thinking"], row["first_write_thinking"]) == (9000, 9000)
+
+
+def test_a_build_needs_a_file_of_real_size_and_no_cut_off_reply():
+    t = BUILDS[0]
+    small = run_task(model(act("write_file", path="app.html", content="x" * 200), say("Done, it works.")), t)
+    assert not small["passed"] and small["unverified_claim"]
+    cut = run_task(model(act("write_file", path="app.html", content="x" * 2000), say("", thinking="z" * 50, finish="length")), t)
+    assert not cut["passed"]
+    never = run_task(model(say("Here is the plan.")), t)
+    assert not never["passed"] and (never["first_action_thinking"], never["first_write_thinking"]) == (None, None)
+
+
+def test_a_refused_write_builds_nothing_and_the_largest_file_written_is_what_counts():
+    t = BUILDS[0]
+    refused = {"content": "", "reasoning_content": "", "finish_reason": "tool_calls", "output_tokens": 0,
+               "tool_calls": [{"id": "c", "type": "function", "function": {"name": "write_file", "arguments": json.dumps({"content": "x" * 2000})}}]}
+    assert not run_task(model(refused, say("Done.")), t)["passed"]
+    shrunk = run_task(model(act("write_file", path="app.html", content="x" * 2000), act("write_file", path="notes.md", content="short"), say("Done.")), t)
+    assert shrunk["passed"]
+
+
+def test_a_larger_reply_budget_gets_a_longer_wait(monkeypatch):
+    import io
+    from eval import harness_eval
+    waits = []
+
+    def answer(request, timeout):
+        waits.append(timeout)
+        return io.BytesIO(json.dumps({"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}).encode())
+    monkeypatch.setattr(harness_eval.urllib.request, "urlopen", answer)
+    chat = harness_eval.client("http://x/v1", "k")
+    chat([], None)
+    chat([], None, max_tokens=48000)
+    assert waits == [900, 4800]
+
+
+def test_summary_of_a_log_that_mixes_old_and_new_rows_counts_the_rows_that_have_the_measure():
+    old = {"kind": "lookup", "passed": True, "tool_first": True, "claimed_without_tool": False, "calls": 1, "bad_calls": 0, "cut_off": False,
+           "thinking_chars": 0, "cjk": False}
+    new = old | {"first_action_thinking": 40, "first_write_thinking": None}
+    for rows in ([old, new], [new, old]):
+        s = summarize(rows)["lookup"]
+        assert (s["first_action_thinking_n"], s["first_action_thinking_max"], s["first_write_thinking_n"]) == (1, 40, 0)
+
+
+def test_a_build_task_gives_the_model_its_own_output_budget():
+    seen = []
+
+    def chat(messages, tools, **kw):
+        seen.append(kw)
+        return say("no")
+    run_task(chat, BUILDS[0])
+    run_task(chat, TASKS["lookup-0"])
+    assert seen == [{"max_tokens": 48000}, {}]
+
+
+def test_summary_reports_thinking_before_the_first_action_and_write_by_kind():
+    base = {"kind": "build", "passed": True, "tool_first": True, "claimed_without_tool": False, "calls": 1, "bad_calls": 0, "cut_off": False,
+            "thinking_chars": 0, "cjk": False}
+    writes = [300, 60000, None] + [500] * 9
+    rows = [base | {"first_action_thinking": 100 * (i + 1), "first_write_thinking": w} for i, w in enumerate(writes)]
+    s = summarize(rows)["build"]
+    assert (s["first_action_thinking_n"], s["first_action_thinking_median"], s["first_action_thinking_p90"], s["first_action_thinking_max"]) == (12, 650, 1100, 1200)
+    assert (s["first_write_thinking_n"], s["first_write_thinking_median"], s["first_write_thinking_p90"], s["first_write_thinking_max"]) == (11, 500, 500, 60000)

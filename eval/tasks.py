@@ -211,6 +211,25 @@ def _hard(rng: random.Random) -> list[dict[str, Any]]:
     return tasks
 
 
+# Open requests to make one file from nothing (#51). Base Qwen4 thinks longest here, before its first write, so the
+# reply budget is large enough to measure that thinking instead of cutting it off.
+BUILDS = [
+    "Build a single-file HTML page, app.html, that shows a voxel-style pagoda in a small garden, drawn on a canvas with plain JavaScript.",
+    "สร้างไฟล์ app.html ไฟล์เดียว เป็นหน้าเว็บแสดงศาลเจ้าญี่ปุ่นแบบ voxel บน canvas ด้วย JavaScript ล้วน",
+    "Write tools/report.py: a command-line tool that reads a CSV of orders and prints total revenue per month and the top five customers.",
+    "เขียน tools/rename.py เป็นเครื่องมือ command line ที่เปลี่ยนชื่อไฟล์ในโฟลเดอร์ตามรูปแบบวันที่ พร้อมโหมด --dry-run",
+    "Create game.html: a playable snake game in one file, with a score, a pause key and a restart button.",
+    "สร้าง dashboard.html ไฟล์เดียว แสดงกราฟแท่งและกราฟเส้นจากข้อมูลยอดขายตัวอย่างที่ฝังไว้ในไฟล์ โดยไม่ใช้ library ภายนอก",
+    "Write src/expr.py: a parser and evaluator for arithmetic expressions with + - * /, parentheses, unary minus and variables.",
+    "เขียน src/ini.py เป็นตัวอ่านไฟล์ INI ที่รองรับ section, comment และค่าหลายบรรทัด พร้อมฟังก์ชันเขียนกลับ",
+    "Create clock.html: an analogue clock with a second hand, drawn in SVG and updated every second, with a light and a dark theme.",
+    "สร้าง todo.html ไฟล์เดียว เป็นแอปรายการสิ่งที่ต้องทำ เพิ่ม ลบ ติ๊กเสร็จ กรองตามสถานะ และเก็บข้อมูลไว้ใน localStorage",
+    "Write src/queue.py: an in-memory job queue with priorities, retries with a delay, and a method that reports what is waiting.",
+    "เขียน tools/logsum.py เป็นเครื่องมือสรุป log ของเว็บเซิร์ฟเวอร์ นับ request ต่อชั่วโมง สถานะที่พบบ่อย และ path ที่ช้าที่สุด",
+]
+BUILD_MAX_TOKENS, BUILD_MIN_CHARS = 48000, 1500
+
+
 def build_tasks(seed: int = 2026) -> list[dict[str, Any]]:
     rng, tasks = random.Random(seed), []
     for i in range(24):
@@ -234,4 +253,8 @@ def build_tasks(seed: int = 2026) -> list[dict[str, Any]]:
     for i, (ask, answer) in enumerate(DIRECT):
         files, _ = _project(rng)
         tasks.append({"id": f"direct-{i}", "kind": "direct", "prompt": ask, "files": files, "answer": answer})
-    return tasks + _hard(rng)
+    tasks += _hard(rng)
+    for i, ask in enumerate(BUILDS):
+        tasks.append({"id": f"build-{i}", "kind": "build", "prompt": ask, "files": {"README.md": "An empty project.\n"},
+                      "builds": BUILD_MIN_CHARS, "max_tokens": BUILD_MAX_TOKENS})
+    return tasks
