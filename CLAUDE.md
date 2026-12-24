@@ -71,7 +71,7 @@ have enough for the task** (retrieval-first — never whole-file scan):
 ├── tests/                     ← pytest suite for scripts/, train/, eval/
 ├── .claude/                   ← hooks layer (session-start, per-turn, PreToolUse gate)
 ├── .githooks/                 ← guards layer (pre-push; agent-agnostic)
-└── .github/workflows/         ← CI gate (t4-verify, t4-e2e)
+└── .github/workflows/         ← CI gate (t4-verify: pytest)
 ```
 
 ---
@@ -79,8 +79,8 @@ have enough for the task** (retrieval-first — never whole-file scan):
 ## commands
 
 - **Fast verify:** `python -m pytest tests/ -q` (about 2 s). No lint or typecheck is configured yet.
-- **Local ship gate is still off:** `.claude/t4.json` `"verify"` is empty and CI is advisory until the Track 2 CI swap in `docs/OPEN-WORK-LEDGER.md` sets both to the command above (unit only; leave long training/eval runs out of the local merge gate).
-- Runtime: **Python** for the data/training/eval pipeline (`.github/workflows/t4-verify.yml` and `t4-e2e.yml` still carry the Bun/Playwright template and are to be swapped to Python CI).
+- **Ship gate:** `.claude/t4.json` `"verify"` and `.github/workflows/t4-verify.yml` both run the command above; keep them in sync (unit only; leave long training/eval runs out of the merge gate). The hooks read `.claude/t4.json` from the checkout the session was started in, so start sessions from a checkout of `main`.
+- Runtime: **Python 3.11** for the data/training/eval pipeline. The suite needs only `pytest pyyaml zstandard numpy`; there is no frontend and no e2e suite.
 - Tracker: **GitHub Issues** on `Slow-Inc/MinosFT` via `gh` (see `docs/agents/issue-tracker.md`).
 
 ---

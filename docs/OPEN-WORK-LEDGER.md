@@ -44,8 +44,8 @@ decision) · 🔴 **UNTRACKED** (MD-only, no GitHub issue — highest miss-risk)
 | Item | Status | Gate | Next action |
 |---|---|---|---|
 | Active-tier T4 bootstrap (`#1`) | ✅ | Merged (`a2f3287`) | Done |
-| Swap `.github/workflows/t4-verify.yml` (and `t4-e2e.yml`) from Bun/Playwright template to Python checks (`pytest`, `ruff`) | 🟢 | Unblocked: #9–#28 are on `main` | Swap the workflows to `python -m pytest tests/ -q` |
-| Arm `.claude/t4.json` `"verify"` with `python -m pytest tests/ -q` | 🟡 | CI workflow swap | Keep `.claude/t4.json` in sync with `t4-verify.yml` |
+| Swap `.github/workflows/t4-verify.yml` from the Bun/Playwright template to `python -m pytest tests/ -q` and delete `t4-e2e.yml` (#42) | ✅ | Pending merge of the #42 PR | Done. `ruff` is not configured and stays out |
+| Arm `.claude/t4.json` `"verify"` with `python -m pytest tests/ -q` (#42) | ✅ | Pending merge of the #42 PR | Keep `.claude/t4.json` in sync with `t4-verify.yml` |
 | Create `T4 main gate` ruleset on `main` | 🟡 | First green Python CI run | Configure required status checks & disallow direct pushes |
 | Enable GitHub `security_and_analysis` (Dependabot / secret scanning / CodeQL) | 🟡 | Developer decision (optional) | Enable in GitHub repo settings if desired |
 
@@ -56,4 +56,4 @@ decision) · 🔴 **UNTRACKED** (MD-only, no GitHub issue — highest miss-risk)
 1. ~~**Merge stacked data-pipeline PRs**~~ — done 2026-12-24 (#9–#28 on `main` at `4544746`, range `f577da2..4544746`), with no reviews; the retroactive review row above is the follow-up. Keep the rule: retarget child PRs to `main` before merging a parent with `--delete-branch`.
 2. **Before training:** resolve #31 (English prose length/layout), rebuild `processed_r2g` from `main` after the English-prose collection, and confirm `trivial_carbon` scope with the developer.
 3. **Train & evaluate Round 2g (`data/processed_r2g`)** — run Colab A100 QLoRA, merge with stochastic Q8_0 (`train/merge_lora_gguf.py`), and score against base `Qwen4-35B-A3B` with `eval/harness_eval.py`.
-4. **Harden CI & `main` gate** — switch `t4-verify.yml` to `pytest`, arm `.claude/t4.json` `"verify"`, and activate the `T4 main gate` ruleset.
+4. **Harden the `main` gate** — CI runs `pytest` and `.claude/t4.json` `"verify"` is armed (#42); what is left is the `T4 main gate` ruleset, after the first green run on `main`.
