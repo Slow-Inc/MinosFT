@@ -301,6 +301,25 @@ def test_failed_action_is_context_and_its_repair_is_trained(rules):
     "FAILED tests/test_a.py::test_add - assert 1 == 2\n1 failed in 0.1s",
     "src/a.ts(3,5): error TS2345: wrong type\nExit code: 2",
     "FAILED tests/test_a.py::test_load - FileNotFoundError: [Errno 2] No such file or directory: 'cfg.yaml'",
+    "E   AssertionError: boom\nExit code: 1",
+    "==== 2 failed, 3 passed in 0.1s ====\nExit code: 1",
+    "ERROR collecting tests/test_a.py\nExit code: 2",
+    "FAILED (failures=1)",
+    "ERROR: test_add (tests.test_a.T)\nExit code: 1",
+    "--- FAIL: TestAdd (0.00s)\nExit code: 1",
+    "FAIL\tpkg/a\t0.01s\nExit code: 1",
+    "test result: FAILED. 0 passed; 1 failed\nExit code: 101",
+    "error[E0308]: mismatched types\nExit code: 101",
+    "error: could not compile `a`\nExit code: 101",
+    "Tests:       1 failed, 2 passed, 3 total\nExit code: 1",
+    " Tests  1 failed | 3 passed (4)\nExit code: 1",
+    "(fail) add > works\nExit code: 1",
+    "\u2716 1 problem (1 error, 0 warnings)\nExit code: 1",
+    "Found 3 errors.\nExit code: 1",
+    "Program.cs(3,5): error CS1002: ; expected\nExit code: 1",
+    "Build FAILED.\nExit code: 1",
+    "50% tests passed, 1 tests failed out of 2\nExit code: 8",
+    "a.c:3:5: error: expected ';' before 'return'\nExit code: 2",
 ])
 def test_a_test_or_build_run_that_finds_a_failure_is_taught(rules, output):
     """Running the check that shows the bug is the right step; only the result is bad news (#36)."""
@@ -320,6 +339,9 @@ def test_a_test_or_build_run_that_finds_a_failure_is_taught(rules, output):
     "/usr/bin/python: No module named pytest\nExit code: 1",
     "npm ERR! Missing script: \"test\"\nExit code: 1",
     "PreToolUse:Bash hook error: blocked by policy",
+    "INTERNALERROR> AssertionError\nExit code: 3",
+    "retry: 3 failed attempts\nbash: ruff: command not found",
+    "Found 2 errors\n/usr/bin/python: No module named pytest\nExit code: 1",
 ])
 def test_a_test_run_that_fails_by_its_own_mistake_is_not_taught(rules, output):
     """A wrong command, script or path is the call's fault, so it stays untaught (#36)."""
