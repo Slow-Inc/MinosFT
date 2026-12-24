@@ -30,7 +30,7 @@ from eval.reasoning import EVAL, is_right, problems
 from eval.tasks import NONE_RE, TOOLS, build_tasks, call_error, run_tool
 
 SYSTEM = "You are a coding agent working in a project directory. Use the tools to inspect and change it."
-CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]")  # Han, Kana, Hangul (#21)
 THAI_RE = re.compile(r"[\u0e00-\u0e7f]")
 LATIN_EXT_RE = re.compile(r"[\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u1e00-\u1eff]")
 MAX_TURNS, MAX_TOKENS = 14, 6000

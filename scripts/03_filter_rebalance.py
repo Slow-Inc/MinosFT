@@ -25,6 +25,7 @@ import re
 import sys
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -900,6 +901,15 @@ def merge_examples(pool: list[dict[str, Any]], given: Iterable[dict[str, Any]], 
     return merged, counts
 
 
+def describe_inputs(sessions: list[Path], examples: list[Path]) -> list[dict[str, Any]]:
+    """What a build read, so that it can be told apart from a build of other files (#23)."""
+    def one(path: Path, kind: str) -> dict[str, Any]:
+        stat = path.stat()
+        when = datetime.fromtimestamp(stat.st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return {"path": str(path), "kind": kind, "bytes": stat.st_size, "modified_utc": when}
+    return [one(p, "sessions") for p in sessions] + [one(p, "examples") for p in examples]
+
+
 def qwen4_counter(folder: Path) -> Count:
     from transformers import PreTrainedTokenizerFast
 
@@ -990,6 +1000,7 @@ def main() -> int:
     turns = [m["train"] for e in train for m in e["messages"] if m["role"] == "assistant"]
     if example_counts is not None:
         manifest["examples_input"] = example_counts
+    manifest["inputs"] = describe_inputs(args.inputs, args.examples)
     manifest.update(available=available, trained_turns=sum(turns), untrained_turns=len(turns) - sum(turns),
                     effort=dict(Counter(e["reasoning_effort"] for e in train)),
                     rules_sha256=hashlib.sha256(args.config.read_bytes()).hexdigest())

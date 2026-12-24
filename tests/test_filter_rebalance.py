@@ -1087,3 +1087,15 @@ def test_slice_min_examples_recalibration_in_config_and_manifest():
     assert manifest["slices"]["trivial"]["examples_short_by"] == 0
     assert manifest["slices"]["language"]["min_examples"] == 2
     assert manifest["slices"]["language"]["examples_short_by"] == 2
+
+
+def test_build_inputs_are_described_with_kind_size_and_time(tmp_path):
+    """#23: a manifest says what it was built from."""
+    import os
+    sessions, given = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    sessions.write_text("12345", encoding="utf-8")
+    given.write_text("1", encoding="utf-8")
+    os.utime(sessions, (0, 86400))  # 1970-01-02T00:00:00Z
+    got = fr.describe_inputs([sessions], [given])
+    assert [(d["path"], d["kind"], d["bytes"]) for d in got] == [(str(sessions), "sessions", 5), (str(given), "examples", 1)]
+    assert got[0]["modified_utc"] == "1970-01-02T00:00:00Z"

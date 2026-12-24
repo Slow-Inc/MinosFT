@@ -827,3 +827,14 @@ def test_antigravity_session_starting_with_system_message_is_recovered(tmp_path:
     assert out[0]["metadata"]["model"] == "gemini-4-neon-medium"
     assert out[0]["messages"][0] == {"role": "user", "content": "Investigate the auth bug and run pytest."}
     assert all("Background notification noise" not in (m.get("content") or "") for m in out[0]["messages"])
+
+
+def test_cjk_leakage_filter_also_sees_hangul_and_kana(tmp_path: Path):
+    """#21: a Gemini report leaked `เก็บ정보`; Korean and Japanese are CJK leakage too."""
+    mod = load_norm_module()
+    rules = load_rules()
+
+    assert mod.has_cjk_leakage("เก็บ정보 ที่สั่งไว้ครบแล้ว", "เก็บข้อมูลให้หน่อย", rules) is True
+    assert mod.has_cjk_leakage("The file is ファイル now", "Read the file", rules) is True
+    assert mod.has_cjk_leakage("정보를 저장했습니다", "정보를 저장해 주세요", rules) is False
+    assert mod.has_cjk_leakage("保存しました", "保存してください", rules) is False
