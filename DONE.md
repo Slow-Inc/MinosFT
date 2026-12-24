@@ -6,6 +6,20 @@
 
 ---
 
+## Docs corrected after the 2026-12-24 merge wave (2026-12-24, #29, `docs/29-fix-stale-docs`)
+
+**Shipped:** `CLAUDE.md`, `docs/agents/{domain,workflow}.md`, `README.md`, `docs/OPEN-WORK-LEDGER.md` and two vault notes now match `main`. Corrections to the #27 entry below, which is left as written:
+- Tests on `main`: `297 passed, 1 skipped` (the entry says 285).
+- `edit_then_verify: 129` cannot be reproduced; the script that counted it is not in the repo. By the `_example_weight` rule in `scripts/03_filter_rebalance.py`, `processed_r2g` holds `51` edit→verify examples, `11` of them error→fix→verify.
+- Of the `1,302` Claude `<think>` turns, `759` are translations (matched by `tool_call_id`) and `543` are Claude's own English.
+- `processed_r2g` was built on the pre-merge branch: `rules_sha256` matches `configs/filter_rules.yaml` at `06902b5` (Han-only `cjk_regex`, before #21) and the manifest has no `inputs` (before #23).
+- The "0 CJK/Hangul/Kana" claim used the pre-#21 range. With the #21 range, `3` assistant messages (`1` trained) contain NFD Hangul jamo inside a quoted Korean filename — not language leakage. `03` applies `cjk_regex` through `_breaks_policy` → `norm.has_cjk_leakage` (`scripts/03_filter_rebalance.py:525`), so a rebuild from `main` drops those windows and the counts shift.
+- PRs #9–#26 merged into `main` on 2026-12-24 between 11:53 and 11:56 UTC (#28 into `feat/25-keep-clink-runs` at 11:52) with `0` reviews. The unreviewed range is `f577da2..4544746` (`main` before the wave → after it); the retroactive review is a ledger row.
+
+**Validation:** `python -m pytest tests/ -q` → `297 passed, 1 skipped`. Counts re-run on `data/processed_r2g/{train,val}.jsonl` with the functions imported from `scripts/03_filter_rebalance.py`; reviewed by a Standards and a Spec sub-agent (PR #30).
+
+---
+
 ## Multi-step targets, Claude thinking translation & reusable GE batch runner (2026-12-24, #27, `feat/27-multistep-planning-targets`)
 
 **Shipped:**
