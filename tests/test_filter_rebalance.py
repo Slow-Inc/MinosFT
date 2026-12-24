@@ -950,3 +950,140 @@ def test_given_example_whose_tool_results_were_trimmed_to_fit_still_replaces_its
     merged, counts = fr.merge_examples([built()], [trimmed], rules, count)
     assert [e["reasoning_effort"] for e in merged] == ["high"]
     assert counts["replaced"] == 1
+
+
+# Items 2, 3, 4 (#27): multi-step loop selection, tool-free planning protection, slice target recalibration
+
+def _tool_call(i, name, args, think="step"):
+    return {"role": "assistant", "content": "", "reasoning_content": think, "train": True,
+            "tool_calls": [{"id": f"c{i}", "type": "function", "function": {"name": name, "arguments": args}}]}
+
+
+def test_loop_weight_prefers_ordered_edit_verify_and_error_fix_verify_and_multistep(rules):
+    cfg = rules["examples"]
+    edit_then_verify = {
+        "messages": [
+            user("fix a.py"),
+            _tool_call(1, "Edit", {"file_path": "a.py", "old_string": "x", "new_string": "y"}),
+            result(1, "ok"),
+            _tool_call(2, "Bash", {"command": "pytest tests/test_a.py"}),
+            result(2, "1 passed"),
+        ],
+        "reasoning_effort": "high",
+        "metadata": {"weight": 1.0, "slice": "tool", "session": "s1", "tokens": 10},
+    }
+    verify_then_edit = {
+        "messages": [
+            user("fix a.py"),
+            _tool_call(1, "Bash", {"command": "pytest tests/test_a.py"}),
+            result(1, "ok"),
+            _tool_call(2, "Edit", {"file_path": "a.py", "old_string": "x", "new_string": "y"}),
+            result(2, "ok"),
+        ],
+        "reasoning_effort": "high",
+        "metadata": {"weight": 1.0, "slice": "tool", "session": "s2", "tokens": 10},
+    }
+    error_fix_verify = {
+        "messages": [
+            user("fix a.py"),
+            _tool_call(1, "Bash", {"command": "pytest tests/test_a.py"}),
+            result(1, "FAILED: AssertionError"),
+            _tool_call(2, "Edit", {"file_path": "a.py", "old_string": "x", "new_string": "y"}),
+            result(2, "ok"),
+            _tool_call(3, "Bash", {"command": "pytest tests/test_a.py"}),
+            result(3, "1 passed"),
+        ],
+        "reasoning_effort": "high",
+        "metadata": {"weight": 1.0, "slice": "recovery", "session": "s3", "tokens": 10},
+    }
+    w_ev = fr._example_weight(edit_then_verify, cfg)
+    w_ve = fr._example_weight(verify_then_edit, cfg)
+    w_efv = fr._example_weight(error_fix_verify, cfg)
+    assert w_ev > w_ve
+    assert w_efv > w_ev
+
+
+def test_assemble_caps_single_step_examples_in_tool_slices_without_capping_trivial(rules):
+    rules["examples"]["target_tokens"] = 1000
+    rules["examples"]["max_off_share"] = 0.5
+    rules["examples"]["max_single_step_share"] = 0.25
+    rules["examples"]["max_overlap"] = 1.0
+    rules["examples"]["validation_share"] = 0.0
+    pool = []
+    # 10 single-step tool examples (high effort) + 4 multi-step tool examples (high effort)
+    for i in range(10):
+        pool.append({
+            "messages": [user(f"single task number {i} with distinct words"), {**call(i, "think"), "train": True}],
+            "tools": [], "reasoning_effort": "high",
+            "metadata": {"source": "claude", "model": "m", "session": f"ss{i}", "slice": "tool", "tokens": 20, "weight": 1.0},
+        })
+    for i in range(4):
+        pool.append({
+            "messages": [
+                user(f"multi step workflow number {i} with distinct words"),
+                _tool_call(i * 10 + 1, "Edit", {"file_path": f"f{i}.py"}),
+                result(i * 10 + 1, "ok"),
+                _tool_call(i * 10 + 2, "Bash", {"command": f"pytest f{i}.py"}),
+                result(i * 10 + 2, "1 passed"),
+            ],
+            "tools": [], "reasoning_effort": "high",
+            "metadata": {"source": "claude", "model": "m", "session": f"ms{i}", "slice": "tool", "tokens": 20, "weight": 1.0},
+        })
+    # 4 single-step trivial examples (inherently 1-step, must NOT be capped by max_single_step_share)
+    for i in range(4):
+        pool.append({
+            "messages": [user(f"what is term {i}?"), {**say(f"answer {i}", ""), "train": True}],
+            "tools": [], "reasoning_effort": "off",
+            "metadata": {"source": "gemini_enterprise", "model": "m", "session": f"tr{i}", "slice": "trivial", "tokens": 10, "weight": 1.0},
+        })
+    train, val, manifest = fr.assemble(pool, rules)
+    tool_picked = [e for e in train + val if e["metadata"]["slice"] == "tool"]
+    single_picked = [e for e in tool_picked if fr._taught_turn_count(e) <= 1]
+    assert len(tool_picked) >= 4
+    assert len(single_picked) / len(tool_picked) <= 0.35  # capped near 0.25 (e.g. 1 of 5)
+    trivial_picked = [e for e in train + val if e["metadata"]["slice"] == "trivial"]
+    assert len(trivial_picked) == 4
+
+
+def test_tool_free_gemini_enterprise_long_planning_routes_to_planning_slice(rules):
+    rules["examples"]["max_tokens"] = 1000
+    long_plan_think = "Analyze trade-offs and phased rollout steps. " * 25  # > 600 chars
+    ent_plan = record(user("Design a phased migration for webhook ingestion in our monorepo"),
+                      say("Start with an inbox queue.", long_plan_think),
+                      source="gemini_enterprise", use="full")
+    math_reason = record(user("Prove that the sum of two odd integers is even"),
+                         say("2a+1 + 2b+1 = 2(a+b+1).", long_plan_think),
+                         source="qwen4-self", use="full")
+    [ent_ex] = build(ent_plan, rules)
+    [math_ex] = build(math_reason, rules)
+    assert ent_ex["metadata"]["slice"] == "planning"
+    assert math_ex["metadata"]["slice"] == "reasoning"
+
+
+def test_slice_min_examples_recalibration_in_config_and_manifest():
+    cfg = RULES["examples"]
+    assert cfg["slice_min_examples"]["trivial"] >= 300
+    assert cfg["slice_min_examples"]["language"] >= 300
+    assert cfg["slice_shares"]["reasoning"] <= 0.05
+    assert cfg["slice_shares"]["tool"] >= 0.45
+    assert cfg["slice_shares"]["recovery"] >= 0.25
+    assert abs(sum(cfg["slice_shares"].values()) - 1.0) < 1e-6
+
+    r = json.loads(json.dumps(RULES))
+    r["examples"].update(target_tokens=1000, max_off_share=0.5, max_session_share=1.0, max_overlap=1.0, validation_share=0.0)
+    r["examples"]["slice_min_examples"] = {"trivial": 3, "language": 2}
+    pool = [
+        {"messages": [user("high think anchor"), _tool_call(1, "Edit", {"file_path": "a.py"})],
+         "tools": [], "reasoning_effort": "high",
+         "metadata": {"source": "antigravity", "model": "m", "session": "h1", "slice": "tool", "tokens": 200, "weight": 1.0}},
+    ] + [
+        {"messages": [user(f"trivial q {i}"), {**say(f"short a {i}"), "train": True}],
+         "tools": [], "reasoning_effort": "off",
+         "metadata": {"source": "gemini_enterprise", "model": "m", "session": f"t{i}", "slice": "trivial", "tokens": 5, "weight": 1.0}}
+        for i in range(4)
+    ]
+    _, _, manifest = fr.assemble(pool, r)
+    assert manifest["slices"]["trivial"]["min_examples"] == 3
+    assert manifest["slices"]["trivial"]["examples_short_by"] == 0
+    assert manifest["slices"]["language"]["min_examples"] == 2
+    assert manifest["slices"]["language"]["examples_short_by"] == 2

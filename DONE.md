@@ -6,6 +6,18 @@
 
 ---
 
+## Multi-step targets, Claude thinking translation & reusable GE batch runner (2026-12-24, #27, `feat/27-multistep-planning-targets`)
+
+**Shipped:**
+- `configs/filter_rules.yaml` & `scripts/03_filter_rebalance.py`: recalibrated `slice_shares` (`tool: 0.45`, `recovery: 0.25`, `planning: 0.15`, `reasoning/trivial/language: 0.05` with `slice_min_examples: 300` on `trivial`/`language`), added ordered `edit->verify` (`4.0x`), `error->fix->verify` (`6.0x`), and multi-step (`2.0x`) boosts, enforced `max_single_step_share: 0.25` across `tool`/`recovery`/`planning`, and routed tool-free `gemini_enterprise` rows with `> planning_min_chars` thinking into `planning`.
+- `scripts/05_translate_claude_thinking.py` + `tests/test_translate_claude_thinking.py`: export/ingest pipeline translating Claude's Thai `<think>` turns into terse, grounded first-person English with strict length/Thai/CJK/flattery validation; translated `2,211/2,211` turns (0 skipped) via Gemini Enterprise (`Gemini Neon`), rewriting `346` examples (`1,557` turns restored).
+- `scripts/ge_batch_runner.py` + `tests/test_ge_batch_runner.py`: reusable, public-repo-safe multi-slot zero-LLM-token Gemini Enterprise batch collector via `browse` CLI (DOM-driven completion polling, refusal/Violation detection, rate-limit backoff, recursive binary split + stray-quote JSON recovery, resume, and `alerts.jsonl`).
+- Updated outdated project docs (`README.md`, `docs/OPEN-WORK-LEDGER.md`, `Obsidian-MinosFT/Home.md`, `DONE.md`).
+
+**Validation:** `python -m pytest tests/ -q` → `285 passed in 1.20s` (including 4 new rebalance tests, 3 translation tests, and 5 batch-runner tests). Rebuilt and audited `data/processed_r2g`: `1,536` examples (`1,379` train / `157` val), `8.68M` tokens, `examples_input.replaced: 437` (`0` invalid), `off_share: 0.30` (`high: 571`), `1,302` Claude English `<think>` turns, `edit_then_verify: 129`, `max_tokens: 16,384` (`0` over-cap), `max_session_tokens: 299,687` (≤ 300k PASS), `0` CJK/Hangul/Kana/Thai-in-think/non-Gemini-Thai-prose/flattery, single-step share `tool 11.4% / recovery 10.5% / planning 23.3%` (all ≤ 25% PASS).
+
+---
+
 ## Evaluation reports the failure modes behind the eight criteria (2026-12-24, #16, `feat/13-filter-rebalance`)
 
 **Shipped:** `eval/harness_eval.py` summary now reports the diagnostics from `docs/reports/2026-12-24-base-qwen4-dsh-diagnosis.md`: thinking chars before a read-only lookup (`inspection_thinking_median/p90/max/n`, with shell commands classified as lookup only when they clearly only read), total thinking-to-visible ratio, max single-turn thinking chars and output tokens (read from API `usage`), unverified completion claims, identical retries after a failed call, and Latin-extended characters in Thai replies. Commit `1f4d342`.
