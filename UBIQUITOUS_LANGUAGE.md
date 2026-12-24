@@ -10,7 +10,7 @@ as written — in code identifiers, PR descriptions, issue titles, and team conv
 |------|-----------|-----------------|
 | **Tool-first** | Model behavior that calls tools to read files or run commands and checks real environment feedback instead of guessing or simulating execution inside `<think>`. | tool-spam, blind calling, no-think mode |
 | **Recovery trajectory** | A sequence containing `is_error` from a tool followed by reading the real error, fixing the mistake, and verifying success (`call -> observe -> fix -> verify`). | happy-path sample, error dump |
-| **Teacher logs** | Raw Claude Code session logs (Opus 4.6+) used as distillation input (`646` `.jsonl` files, `1,748.86 MB` as of `2026-12-22`). | synthetic chats, scraped transcripts |
+| **Teacher logs** | Raw Claude Code session logs (Opus 4.6+, Fable 5+) used as distillation input (`646` `.jsonl` files, `1,748.86 MB` as of `2026-12-22`). | synthetic chats, scraped transcripts |
 | **Base model** | `Qwen4-35B-A3B`, the reasoning model adapted via **LoRA adapter** training. | teacher model, student checkpoint |
 | **Harness** | Execution runtime wrapping the model and providing real tools and error feedback — target harnesses are Deepseek Harness, OpenCode Browser, `Strata-xeno`, and `xeno-skills`. | wrapper script, prompt template |
 | **LoRA adapter** | Low-rank parameter-efficient fine-tune attached to the **Base model** to iterate faster, lower VRAM usage, and preserve base reasoning. | full fine-tune, weight merge |
@@ -53,7 +53,7 @@ as written — in code identifiers, PR descriptions, issue titles, and team conv
 |------|-----------|-----------------|
 | **Tool-first** | พฤติกรรมที่โมเดลเรียกใช้ Tool เพื่ออ่านไฟล์หรือรันคำสั่งและตรวจผลจากสภาพแวดล้อมจริงแทนการเดาหรือจำลองผลรันเองใน `<think>` | tool-spam, blind calling, no-think mode |
 | **Recovery trajectory** | ลำดับเหตุการณ์ที่มี `is_error` จาก Tool แล้วโมเดลอ่าน error จริง แก้ไข และตรวจยืนยันจนผ่าน (`call -> observe -> fix -> verify`) | happy-path sample, error dump |
-| **Teacher logs** | ไฟล์ Claude Code session logs ดิบ (Opus 4.6+) ที่ใช้เป็นแหล่งข้อมูลสำหรับทำ distillation (`646` ไฟล์ `.jsonl`, `1,748.86 MB` ณ `2026-12-22`) | synthetic chats, scraped transcripts |
+| **Teacher logs** | ไฟล์ Claude Code session logs ดิบ (Opus 4.6+, Fable 5+) ที่ใช้เป็นแหล่งข้อมูลสำหรับทำ distillation (`646` ไฟล์ `.jsonl`, `1,748.86 MB` ณ `2026-12-22`) | synthetic chats, scraped transcripts |
 | **Base model** | `Qwen4-35B-A3B` ซึ่งเป็นโมเดลสาย reasoning ที่ถูกปรับพฤติกรรมด้วย **LoRA adapter** | teacher model, student checkpoint |
 | **Harness** | ระบบรันไทม์ที่ห่อหุ้มโมเดลและส่งมอบ Tool กับ error feedback จริง — เป้าหมายคือ Deepseek Harness, OpenCode Browser, `Strata-xeno` และ `xeno-skills` | wrapper script, prompt template |
 | **LoRA adapter** | การเทรนแบบ parameter-efficient ด้วย low-rank adapter ต่อบน **Base model** เพื่อให้วนรอบทดลองเร็ว ลด VRAM และคุมไม่ให้ความสามารถเดิมเสื่อม | full fine-tune, weight merge |
