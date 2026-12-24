@@ -718,9 +718,8 @@ def _taught_turn_count(e: dict[str, Any]) -> int:
     return sum(1 for m in e["messages"] if m["role"] == "assistant" and m.get("train"))
 
 
-def _example_weight(e: dict[str, Any], cfg: dict[str, Any]) -> float:
-    """Sampling weight favouring ordered edit->verify / error->fix->verify loops and 3+ taught steps (#27)."""
-    base = e["metadata"]["weight"] * (1 + cfg["action_boost"] * _action_share(e))
+def _loops(e: dict[str, Any]) -> tuple[bool, bool]:
+    """Whether the taught calls edit and then verify, and whether they do so after a tool failed (#27)."""
     first_error: int | None = None
     edit_positions: list[int] = []
     verify_positions: list[int] = []
@@ -740,6 +739,36 @@ def _example_weight(e: dict[str, Any], cfg: dict[str, Any]) -> float:
             ei > first_error and any(vi > ei for vi in verify_positions) for ei in edit_positions
         )
     )
+    return has_edit_verify, has_error_fix_verify
+
+
+def _post_error_turns(e: dict[str, Any]) -> int:
+    """Taught turns that answer a failed tool result: the reaction to feedback the logs hold least of."""
+    failed, n = False, 0
+    for m in e["messages"]:
+        if m["role"] == "tool":
+            failed |= _is_error(m)
+        else:
+            if m["role"] == "assistant" and m.get("train") and failed:
+                n += 1
+            failed = False
+    return n
+
+
+def _loop_rank(e: dict[str, Any]) -> int:
+    """0: it edits then verifies (error->fix->verify included), 1: it reacts to a failure, 2: neither (#33).
+
+    Lower is taken first among the multi-step, or among the single-step, candidates of a slice.
+
+    The order comes before the weighted shuffle, so the loop boosts of _example_weight only break ties within a rank.
+    """
+    return 0 if _loops(e)[0] else 1 if _post_error_turns(e) else 2
+
+
+def _example_weight(e: dict[str, Any], cfg: dict[str, Any]) -> float:
+    """Sampling weight favouring ordered edit->verify / error->fix->verify loops and 3+ taught steps (#27)."""
+    base = e["metadata"]["weight"] * (1 + cfg["action_boost"] * _action_share(e))
+    has_edit_verify, has_error_fix_verify = _loops(e)
     bonus = 0.0
     if has_error_fix_verify:
         bonus += cfg.get("error_fix_verify_boost", 6.0)
@@ -793,7 +822,7 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
 
     # Pass 1 (high-effort): multi-step first so single-step cap has accurate multi-step counts
     high_candidates = [e for e in shuffled if e["reasoning_effort"] != "off" and e["metadata"]["slice"] in taken]
-    high_candidates.sort(key=lambda e: (e["metadata"]["slice"] in TOOL_SLICES and _taught_turn_count(e) <= 1))
+    high_candidates.sort(key=lambda e: (e["metadata"]["slice"] in TOOL_SLICES and _taught_turn_count(e) <= 1, _loop_rank(e)))
     for e in high_candidates:
         name = e["metadata"]["slice"]
         if single_step_allowed(name, _taught_turn_count(e) <= 1) and fits(e):
@@ -803,7 +832,8 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
         size, added = tokens(taken[name]), 0
         cands = [e for e in shuffled if e["metadata"]["slice"] == name and e["reasoning_effort"] == "off"]
         if name in TOOL_SLICES:
-            cands.sort(key=lambda e: _taught_turn_count(e) <= 1)
+            # multi-step first, as in the high pass, so the single-step cap counts right; loops lead within each (#33)
+            cands.sort(key=lambda e: (_taught_turn_count(e) <= 1, _loop_rank(e)))
         for e in cands:
             if size + added >= targets[name] or added + e["metadata"]["tokens"] > budget:
                 break
@@ -842,8 +872,13 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
     by_source = Counter()
     for e in picked:
         by_source[e["metadata"]["source"]] += e["metadata"]["tokens"]
+    loops = [_loops(e) for e in picked]
+    prompts = Counter(next((m["content"] for m in e["messages"] if m["role"] == "user"), "") for e in picked)
+    selected = {"edit_verify": sum(a for a, _ in loops), "error_fix_verify": sum(b for _, b in loops),
+                "post_error_turns": sum(map(_post_error_turns, picked)), "taught_turns": sum(map(_taught_turn_count, picked)),
+                "largest_same_prompt": max(prompts.values(), default=0)}
     return train, val, {"slices": slices, "tokens_by_source": dict(by_source), "off_share": round(off / max(high + off, 1), 3),
-                        "train": len(train), "validation": len(val)}
+                        "train": len(train), "validation": len(val), "selected": selected}
 
 
 GIVEN_FIELDS = ("source", "session", "slice", "weight")  # what assemble() reads from an example's metadata

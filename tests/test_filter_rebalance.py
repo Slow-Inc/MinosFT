@@ -1025,6 +1025,45 @@ def test_loop_weight_prefers_ordered_edit_verify_and_error_fix_verify_and_multis
     assert w_efv > w_ev
 
 
+def _loop_pool(n_plain, n_loops, effort="off", slice_="recovery"):
+    """Plain examples that weigh a lot, and loops that weigh almost nothing, so that only an explicit order takes the loops."""
+    def ex(i, msgs, weight):
+        return {"messages": [user(f"task {i} " + hashlib.sha512(str(i).encode()).hexdigest()), *msgs], "tools": [],
+                "reasoning_effort": effort,
+                "metadata": {"source": "claude", "model": "m", "session": f"s{i}", "slice": slice_, "tokens": 10, "weight": weight}}
+    plain = [ex(i, [_tool_call(1, "Read", {"file_path": f"f{i}.py"}), result(1, "FAILED: no such file"),
+                    _tool_call(2, "Read", {"file_path": f"g{i}.py"}), result(2, "ok"),
+                    _tool_call(3, "Read", {"file_path": f"h{i}.py"}), result(3, "ok")], 50.0) for i in range(n_plain)]
+    loops = [ex(100 + i, [_tool_call(1, "Bash", {"command": "pytest -q"}), result(1, "FAILED: AssertionError"),
+                          _tool_call(2, "Edit", {"file_path": "a.py", "old_string": "x", "new_string": "y"}), result(2, "ok"),
+                          _tool_call(3, "Bash", {"command": "pytest -q"}), result(3, "1 passed")], 0.001) for i in range(n_loops)]
+    return plain, loops
+
+
+@pytest.mark.parametrize("effort", ["off", "high"])
+def test_loop_examples_are_taken_before_other_examples_of_their_slice(rules, effort):
+    """Edit->verify and error->fix->verify are the scarcest steps; a slice target must not fill up before them (#33)."""
+    rules["examples"].update(target_tokens=100, slice_shares={"recovery": 0.3, "tool": 0.7}, validation_share=0.0,
+                             max_off_share=0.99, max_overlap=1.0, max_session_share=0.3, max_single_step_share=1.0)
+    plain, loops = _loop_pool(20, 3, effort)
+    for e in plain + loops:  # one session with room for 3: the high pass, which ignores targets, is bound by this cap
+        e["metadata"]["session"] = "one"
+    filler = _with_effort(_pool(1, "tool", tokens=10), "high")  # off examples need some high tokens to be allowed in
+    train, _, manifest = fr.assemble(plain + loops + filler, rules)
+    picked = {e["messages"][0]["content"] for e in train}
+    assert {e["messages"][0]["content"] for e in loops} <= picked
+    assert (manifest["selected"]["error_fix_verify"], manifest["selected"]["edit_verify"]) == (3, 3)
+
+
+def test_manifest_counts_the_loops_and_post_error_turns_it_selected(rules):
+    rules["examples"].update(target_tokens=1000, slice_shares={"recovery": 1.0}, validation_share=0.0, max_overlap=1.0,
+                             max_session_share=10)
+    plain, loops = _loop_pool(2, 1, "high")
+    _, _, manifest = fr.assemble(plain + loops, rules)
+    assert manifest["selected"] == {"edit_verify": 1, "error_fix_verify": 1, "post_error_turns": 3, "taught_turns": 9,
+                                    "largest_same_prompt": 1}
+
+
 def test_assemble_caps_single_step_examples_in_tool_slices_without_capping_trivial(rules):
     rules["examples"]["target_tokens"] = 1000
     rules["examples"]["max_off_share"] = 0.5
