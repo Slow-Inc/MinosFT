@@ -778,10 +778,6 @@ def _post_error_turns(e: dict[str, Any]) -> int:
     return n
 
 
-def _post_error_density(e: dict[str, Any]) -> float:
-    return _post_error_turns(e) / max(e["metadata"]["tokens"], 1)
-
-
 def _loop_rank(e: dict[str, Any]) -> int:
     """0: it edits then verifies (error->fix->verify included), 1: it reacts to a failure, 2: neither (#33).
 
@@ -821,7 +817,15 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
     targets = {name: int(cfg["target_tokens"] * share) for name, share in cfg["slice_shares"].items()}
     min_examples = cfg.get("slice_min_examples") or {}
     max_single = cfg.get("max_single_step_share")
-    high_room = {name: share * targets[name] for name, share in (cfg.get("high_pass_share") or {}).items() if name in targets}
+    bounds = cfg.get("high_pass_share") or {}
+    if any(not 0 <= share <= 1 for share in bounds.values()):
+        raise ValueError(f"high_pass_share must be between 0 and 1: {bounds}")
+    high_room = {name: share * targets[name] for name, share in bounds.items() if name in targets}
+    passed_over: dict[str, list] = {name: [] for name in high_room}
+
+    def density(e: dict[str, Any]) -> float:
+        """Taught reactions to a failed call per token, in a bounded slice; elsewhere the weighted order stands."""
+        return _post_error_turns(e) / max(e["metadata"]["tokens"], 1) if e["metadata"]["slice"] in high_room else 0.0
     taken: dict[str, list] = {name: [] for name in targets}
 
     room = {e["metadata"]["session"]: cfg.get("max_session_share", 1.0) * cfg["target_tokens"] for e in pool}
@@ -853,10 +857,11 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
     # Pass 1 (high-effort): multi-step first so single-step cap has accurate multi-step counts
     high_candidates = [e for e in shuffled if e["reasoning_effort"] != "off" and e["metadata"]["slice"] in taken]
     high_candidates.sort(key=lambda e: (e["metadata"]["slice"] in TOOL_SLICES and _taught_turn_count(e) <= 1, _loop_rank(e),
-                                        -_post_error_density(e)))
+                                        -density(e)))
     for e in high_candidates:
         name = e["metadata"]["slice"]
         if high_room.get(name, math.inf) < e["metadata"]["tokens"]:
+            passed_over[name].append(e)
             continue
         if single_step_allowed(name, _taught_turn_count(e) <= 1) and fits(e):
             taken[name].append(e)
@@ -868,7 +873,7 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
         cands = [e for e in shuffled if e["metadata"]["slice"] == name and e["reasoning_effort"] == "off"]
         if name in TOOL_SLICES:
             # multi-step first, as in the high pass, so the single-step cap counts right; loops lead within each (#33)
-            cands.sort(key=lambda e: (_taught_turn_count(e) <= 1, _loop_rank(e), -_post_error_density(e)))
+            cands.sort(key=lambda e: (_taught_turn_count(e) <= 1, _loop_rank(e), -density(e)))
         for e in cands:
             if size + added >= targets[name] or added + e["metadata"]["tokens"] > budget:
                 break
@@ -886,6 +891,14 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
     off = 0
     for name in sorted(targets, key=lambda n: tokens(taken[n]) / max(targets[n], 1)):
         off += fill_off(name, off_budget - off)
+    for name, waiting in passed_over.items():  # too few examples without thinking came: the slice takes its own back
+        size = tokens(taken[name])
+        for e in waiting:
+            if size >= targets[name]:
+                break
+            if single_step_allowed(name, _taught_turn_count(e) <= 1) and fits(e):
+                taken[name].append(e)
+                size += e["metadata"]["tokens"]
     slices = {}
     for name, ex in taken.items():
         info: dict[str, Any] = {
