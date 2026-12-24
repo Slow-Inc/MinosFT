@@ -942,3 +942,15 @@ def test_given_example_whose_tool_results_were_trimmed_to_fit_still_replaces_its
     merged, counts = fr.merge_examples([built()], [trimmed], rules, count)
     assert [e["reasoning_effort"] for e in merged] == ["high"]
     assert counts["replaced"] == 1
+
+
+def test_build_inputs_are_described_with_kind_size_and_time(tmp_path):
+    """#23: a manifest says what it was built from."""
+    import os
+    sessions, given = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    sessions.write_text("12345", encoding="utf-8")
+    given.write_text("1", encoding="utf-8")
+    os.utime(sessions, (0, 86400))  # 1970-01-02T00:00:00Z
+    got = fr.describe_inputs([sessions], [given])
+    assert [(d["path"], d["kind"], d["bytes"]) for d in got] == [(str(sessions), "sessions", 5), (str(given), "examples", 1)]
+    assert got[0]["modified_utc"] == "1970-01-02T00:00:00Z"
