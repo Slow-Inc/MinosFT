@@ -6,6 +6,27 @@
 
 ---
 
+## Dataset selection, eval and teachers re-aimed at the developer's stated goal (2026-12-25, #32–#54)
+
+**Goal as the developer stated it on 2026-12-25:** Claude's direct way of thinking and acting first (a short thought, then a tool call that returns real feedback); readable language like Gemini's in English and Thai, without slips into Chinese, a close second; coding is the main use. Base `Qwen4-35B-A3B` already recovers from failed tool calls: in the three sessions behind `docs/reports/2026-12-24-base-qwen4-dsh-diagnosis.md`, 22 of 26 failures were fixed within four steps. Its thinking sits before large writes and plans.
+
+**Shipped (issue / PR, squash commit):**
+- #32 / #34 `5559077` — merged examples that carry a template control tag are refused.
+- #33 / #35 `60c9dca` — edit→verify and error→fix→verify loops are selected first within each slice.
+- #42 / #43 `e791093` — CI runs `python -m pytest tests/ -q`; `.claude/t4.json` `"verify"` is armed.
+- #36 / #44 `e4c6efd` — a test or build run that finds a failure is taught.
+- #41 / #45 `70a5cac` — `examples.high_pass_share`: a per-slice bound on the pass that keeps every example with thinking.
+- #47 / #48 `c70c95e` — the shipped config bounds **no** slice again (the `recovery: 0.5` of #41 cost 196 of 2,322 taught turns with thinking for 55 more loops); `manifest.selected` reports `thinking_turns` and `thinking_large_writes`.
+- #49 / #50 `d77645a` — `max_session_share` `0.03` → `0.06`: taught turns with thinking 2,322 → 2,637 (Claude 1,300 → 1,498).
+- #51 / #52 `d70df6c` — eval: 12 `build` tasks with room for 48,000 output tokens, and `first_action_thinking` / `first_write_thinking` on every tool task. `eval/judge.py` refuses a base run that has no `build` tasks.
+- #53 / #54 `5bad54b` — `claude-fable-*` is a teacher, at tier weight `1.5`.
+
+**Validated:** `python -m pytest tests/ -q` → `359 passed, 1 skipped` on `5bad54b`. The selection numbers come from a scratch build on the post-#36 pool (5,136 examples); `data/processed_r2g` has **not** been rebuilt.
+
+**Not done / gates:** `/simplify` and `/scrutinize` ran on none of #45, #48, #50, #52, #54. `/code-review` ran on #45 (after the commit that declared it) and #52; both found defects that were fixed before merge. The base model has not been measured on the `build` tasks.
+
+---
+
 ## Docs corrected after the 2026-12-24 merge wave (2026-12-24, #29, `docs/29-fix-stale-docs`)
 
 **Shipped:** `CLAUDE.md`, `docs/agents/{domain,workflow}.md`, `README.md`, `docs/OPEN-WORK-LEDGER.md` and two vault notes now match `main`. Corrections to the #27 entry below, which is left as written:
