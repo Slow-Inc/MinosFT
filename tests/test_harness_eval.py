@@ -331,3 +331,9 @@ def test_rates_and_new_diagnostics_average_across_runs():
     r = run_task(model(act("read_file", path="src/client.py"), say(f"It is {t['answer']} ms.", "now I know", output_tokens=55)), t)
     s = summarize([r])
     assert mean([s, s]) == s
+
+
+def test_cjk_score_counts_hangul_and_kana_as_well_as_han():
+    """#21: the eval must flag what the data gate removes."""
+    from eval.harness_eval import CJK_RE
+    assert [bool(CJK_RE.search(t)) for t in ("เก็บ정보 ครบแล้ว", "the ファイル is saved", "结果", "ภาษาไทย only")] == [True, True, True, False]
