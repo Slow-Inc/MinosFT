@@ -63,11 +63,12 @@ have enough for the task** (retrieval-first — never whole-file scan):
 │   ├── adr/                   ← architecture decision records
 │   ├── reports/               ← post-mortems, impact register, bug catalog, survey-manifest
 │   └── superpowers/           ← plans/ + specs/
-├── configs/                   ← (planned) filter_rules.yaml, lora_qwen4_35b_a3b.yaml
-├── data/                      ← (planned, GITIGNORED) raw/ interim/ processed/
-├── scripts/                   ← (planned) 01_audit_logs.py, 02_redact_normalize.py, 03_filter_rebalance.py
-├── train/                     ← (planned) run_lora.py
-├── eval/                      ← (planned) harness_eval.py
+├── configs/                   ← filter_rules.yaml
+├── data/                      ← (GITIGNORED) interim/ processed*/ — never commit
+├── scripts/                   ← 01_audit_logs … 05_translate_claude_thinking, ge_batch_runner.py
+├── train/                     ← run_lora.py, check_dataset.py, merge_lora_gguf.py (Colab A100)
+├── eval/                      ← harness_eval.py (8 criteria)
+├── tests/                     ← pytest suite for scripts/, train/, eval/
 ├── .claude/                   ← hooks layer (session-start, per-turn, PreToolUse gate)
 ├── .githooks/                 ← guards layer (pre-push; agent-agnostic)
 └── .github/workflows/         ← CI gate (t4-verify, t4-e2e)
@@ -77,14 +78,9 @@ have enough for the task** (retrieval-first — never whole-file scan):
 
 ## commands
 
-The repo has **no Python code yet** — there is no build/test/lint command to run.
-When the first Python scripts land, record the fast verify command here (e.g.
-`ruff` + `pytest` + typecheck) and arm the local ship gate by setting
-`.claude/t4.json` `"verify"` to it (unit + lint; leave long training/eval runs
-out of the local merge gate). Until then `"verify"` is empty (gate off) and CI
-is advisory.
-
-- Runtime: **Python** for the data/training/eval pipeline (`.github/workflows/t4-verify.yml` and `t4-e2e.yml` currently carry the Bun/Playwright template and should be swapped to Python CI once tooling is chosen).
+- **Fast verify:** `python -m pytest tests/ -q` (2026-12-24 on `main`: `297 passed, 1 skipped`, ~2 s). No lint or typecheck is configured yet.
+- **Local ship gate is still off:** `.claude/t4.json` `"verify"` is empty and CI is advisory until the Track 2 CI swap in `docs/OPEN-WORK-LEDGER.md` sets both to the command above (unit only; leave long training/eval runs out of the local merge gate).
+- Runtime: **Python** for the data/training/eval pipeline (`.github/workflows/t4-verify.yml` and `t4-e2e.yml` still carry the Bun/Playwright template and are to be swapped to Python CI).
 - Tracker: **GitHub Issues** on `Slow-Inc/MinosFT` via `gh` (see `docs/agents/issue-tracker.md`).
 
 ---

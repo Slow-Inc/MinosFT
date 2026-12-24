@@ -11,10 +11,10 @@ One `CONTEXT.md` at the root covers the whole codebase.
 ├── CONTEXT.md              ← system context for the whole pipeline
 ├── UBIQUITOUS_LANGUAGE.md  ← canonical term glossary
 ├── docs/adr/               ← architectural decision records
-├── configs/                ← (planned) filter and LoRA YAML configs
-├── scripts/                ← (planned) data preparation pipeline
-├── train/                  ← (planned) LoRA training entry point
-└── eval/                   ← (planned) harness evaluation suite
+├── configs/                ← filter_rules.yaml (data pipeline rules)
+├── scripts/                ← data preparation pipeline (01–05, ge_batch_runner.py)
+├── train/                  ← LoRA training, dataset check, GGUF merge
+└── eval/                   ← harness evaluation suite (8 criteria)
 ```
 
 (Revisit as multi-context — a root `CONTEXT-MAP.md` pointing at one `CONTEXT.md` per

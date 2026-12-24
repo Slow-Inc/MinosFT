@@ -19,17 +19,20 @@ decision) · 🔴 **UNTRACKED** (MD-only, no GitHub issue — highest miss-risk)
 | Audit logs & `configs/filter_rules.yaml` (#2) | ✅ | Merged via PR #3 (`88ed73f`) | Done |
 | Build `scripts/02_redact_normalize.py` (#4) | ✅ | Merged via PR #5 (`54876e0`) | Done |
 | Fix Claude `message.id` dedup dropping thinking & parallel calls (#6) | ✅ | Merged via PR #7 (`f577da2`) | Done |
-| Allow pre-4 Gemini as language-only data and raise Argon to Neon tier (#8, ADR 0002) | ✅ | Open PR #9 (`feat/gemini-pre4-language-only`) | Review & merge (retarget child PR #11 first) |
-| Redactor covers common credential formats, personal emails & `--sanitize` (#10) | ✅ | Open PR #11 (`fix/redactor-credential-formats`, stacked on #9) | Merge after PR #9 |
-| Bring Colab rules of `dynamic-kvcache` and `mip-research` into MinosFT (#14) | ✅ | Open PR #15 (`docs/colab-rules`) | Review & merge |
-| Q4 GGUF Colab A100 training probe & stochastic Q8_0 merge (`train/merge_lora_gguf.py`) (#12) | ✅ | Draft PR #17 (`feat/12-q4-training-probe`) | Finalize & merge after Round 2g verification |
-| Build `scripts/03_filter_rebalance.py`, Round 2 dataset & 8-criteria eval diagnostics (#13, #16) | ✅ | Draft PR #18 (`feat/13-filter-rebalance`) | Retarget child PRs (#20/#22/#24/#26/#27) before merging |
-| Let `03_filter_rebalance.py` take `--examples` prebuilt replacements (#19) | ✅ | Open PR #20 (`feat/19-prebuilt-examples`, stacked on #18) | Merge in stack order |
-| CJK leakage gate and eval detect Hangul and Kana (#21) | ✅ | Open PR #22 (`fix/21-cjk-hangul-kana`) | Merge in stack order |
-| Record build input files in `manifest.json` (#23) | ✅ | Open PR #24 (`feat/23-build-inputs`) | Merge in stack order |
-| Keep clink-delegated runs as subagent data (#25) | ✅ | Open PR #26 (`feat/25-keep-clink-runs`) | Merge in stack order |
-| Favor multi-step edit→verify loops, protect planning rows, recalibrate slice targets, translate 2,211 Claude Thai `<think>` turns (`05_translate_claude_thinking.py`) & add reusable `ge_batch_runner.py` (#27) | ✅ | Pending PR on `feat/27-multistep-planning-targets` (`processed_r2g` built & audited: 1,536 ex / 8.68M tok, `off_share: 0.30`, `edit_then_verify: 129`, `285` tests passing) | Open & merge PR #27 in stack order |
+| Allow pre-4 Gemini as language-only data and raise Argon to Neon tier (#8, ADR 0002) | ✅ | Merged via PR #9 (`eea6e2f`) | Done |
+| Redactor covers common credential formats, personal emails & `--sanitize` (#10) | ✅ | Merged via PR #11 (`91b49ed`) | Done |
+| Bring Colab rules of `dynamic-kvcache` and `mip-research` into MinosFT (#14) | ✅ | Merged via PR #15 (`e1e6251`) | Done |
+| Q4 GGUF Colab A100 training probe & stochastic Q8_0 merge (`train/merge_lora_gguf.py`) (#12) | ✅ | Merged via PR #17 (`9942791`); issue #12 still open | Close #12 with a reason after the Round 2g run uses it (developer) |
+| Build `scripts/03_filter_rebalance.py`, Round 2 dataset & 8-criteria eval diagnostics (#13, #16) | ✅ | Merged via PR #18 (`5cfed58`); issues #13 and #16 still open | Close #13 with a reason (developer); #16 stays open until the Round 2g eval |
+| Let `03_filter_rebalance.py` take `--examples` prebuilt replacements (#19) | ✅ | Merged via PR #20 (`7d4a35f`) | Done |
+| CJK leakage gate and eval detect Hangul and Kana (#21) | ✅ | Merged via PR #22 (`2b78432`) | Done |
+| Record build input files in `manifest.json` (#23) | ✅ | Merged via PR #24 (`6722b24`) | Done |
+| Keep clink-delegated runs as subagent data (#25) | ✅ | Merged via PR #26 (`e34ce00`) | Done |
+| Favor multi-step edit→verify loops, protect planning rows, recalibrate slice targets, translate 2,211 Claude Thai `<think>` turns (`05_translate_claude_thinking.py`) & add reusable `ge_batch_runner.py` (#27) | ✅ | Merged via PR #28 (`06902b5`, into `feat/25-keep-clink-runs`, reached `main` with PR #26); issue #27 still open | Close #27 with a reason (developer) |
 | Train Round 2g LoRA on `data/processed_r2g` and evaluate vs Base `Qwen4-35B-A3B` across all 8 criteria on Deepseek Harness / OpenCode Browser / `Strata-xeno` | 🟢 | `data/processed_r2g` ready (unblocked) | Launch Round 2g Colab A100 run & evaluate merged GGUF |
+| `processed_r2g` was built on the pre-merge #27 branch (`rules_sha256` = `configs/filter_rules.yaml` at `06902b5`, no `inputs` in the manifest). Selection logic matches `main` (`03` differs only by `describe_inputs`; `cjk_regex` is read only by `02`). 3 assistant messages (1 trained) carry NFD Hangul jamo inside the filename `ALALA_빵야!빵야.mp4` (#29) | 🟡 | English-prose collection finishing (`collector_en_language`) | Run the planned rebuild from a `main` checkout and confirm the manifest has `inputs`; decide whether a quoted non-Thai filename should pass the #21 gate (only a `02` re-run changes it) |
+| Retroactive `/code-review` + `/scrutinize` of `06902b5..4544746` — PRs #9–#28 merged 2026-12-24 11:52–11:56 UTC with 0 reviews | 🔴 | — | File an issue, run both reviews, file findings as issues |
+| `trivial_carbon` (76 rows) is in `processed_r2g`, but its scope was never confirmed by the developer ([[project/gemini-carbon-planning-only]]) | 🟡 | Developer decision | Confirm or drop before the Round 2g run |
 | Recover 14 Gemini 4 sessions that start with `SYSTEM_MESSAGE` and have no user message | 🔴 | — | File issue (`data-pipeline`, `Feature`) if more Antigravity volume is needed |
 | `scripts/01_audit_logs.py` counts Claude log records as turns (96,015 vs 52,561 unique `message.id`) | 🔴 | — | File issue (`data-pipeline`, `Bug`) and update `docs/audit_report.md` |
 
@@ -40,7 +43,7 @@ decision) · 🔴 **UNTRACKED** (MD-only, no GitHub issue — highest miss-risk)
 | Item | Status | Gate | Next action |
 |---|---|---|---|
 | Active-tier T4 bootstrap (`#1`) | ✅ | Merged (`a2f3287`) | Done |
-| Swap `.github/workflows/t4-verify.yml` (and `t4-e2e.yml`) from Bun/Playwright template to Python checks (`pytest`, `ruff`) | 🟡 | Stacked pipeline PRs landing on `main` | Update workflows once #9–#27 merge to `main` |
+| Swap `.github/workflows/t4-verify.yml` (and `t4-e2e.yml`) from Bun/Playwright template to Python checks (`pytest`, `ruff`) | 🟢 | Unblocked: #9–#28 are on `main` | Swap the workflows to `python -m pytest tests/ -q` |
 | Arm `.claude/t4.json` `"verify"` with `python -m pytest -q` | 🟡 | CI workflow swap | Keep `.claude/t4.json` in sync with `t4-verify.yml` |
 | Create `T4 main gate` ruleset on `main` | 🟡 | First green Python CI run | Configure required status checks & disallow direct pushes |
 | Enable GitHub `security_and_analysis` (Dependabot / secret scanning / CodeQL) | 🟡 | Developer decision (optional) | Enable in GitHub repo settings if desired |
@@ -49,6 +52,7 @@ decision) · 🔴 **UNTRACKED** (MD-only, no GitHub issue — highest miss-risk)
 
 ## Management Plan — current execution order
 
-1. **Merge stacked data-pipeline PRs (`#9 -> #11`, `#15`, `#18 -> #20 -> #22/#24/#26 -> #27`)** — always retarget child PRs to `main` before merging a parent with `--delete-branch`.
-2. **Train & evaluate Round 2g (`data/processed_r2g`)** — run Colab A100 QLoRA, merge with stochastic Q8_0 (`train/merge_lora_gguf.py`), and score against base `Qwen4-35B-A3B` with `eval/harness_eval.py`.
-3. **Harden CI & `main` gate** — switch `t4-verify.yml` to `pytest`, arm `.claude/t4.json` `"verify"`, and activate the `T4 main gate` ruleset.
+1. ~~**Merge stacked data-pipeline PRs**~~ — done 2026-12-24 (#9–#28 on `main` at `4544746`), with no reviews; the retroactive review row above is the follow-up. Keep the rule: retarget child PRs to `main` before merging a parent with `--delete-branch`.
+2. **Rebuild `processed_r2g` from `main`** after the English-prose collection, then confirm `trivial_carbon` scope with the developer.
+3. **Train & evaluate Round 2g (`data/processed_r2g`)** — run Colab A100 QLoRA, merge with stochastic Q8_0 (`train/merge_lora_gguf.py`), and score against base `Qwen4-35B-A3B` with `eval/harness_eval.py`.
+4. **Harden CI & `main` gate** — switch `t4-verify.yml` to `pytest`, arm `.claude/t4.json` `"verify"`, and activate the `T4 main gate` ruleset.

@@ -8,6 +8,8 @@ _(none recorded yet — add a note when a working preference or correction comes
 
 ## project — ongoing goals / constraints not derivable from the code
 - [[project/sharp-progressive-reasoning]] — North star for `<think>`: sharp, direct tool-first reasoning with real tool feedback; **no flat length cap** (keep progressive long planning, cut only unnecessary/bloated pre-lookup thinking and circular loops).
+- [[project/dataset-quality-over-volume-2026-12-24]] — After the data-loss funnel: translate Claude's Thai thinking (72% blanked) via Gemini Enterprise; keep clink runs as subagent data (reversed, #25); goal: Claude-sharp thinking, Gemini-readable language; keep 3% session cap for coverage; never raise `max_off_share` for volume.
+- [[project/gemini-carbon-planning-only]] — Gemini Carbon thinking = multi-step planning only (it thinks long even on "สวัสดี"); its visible Thai prose with thinking stripped is fine as language data; Enterprise only, never generated in Antigravity.
 
 ## reference — pointers to external resources (URLs, dashboards, tickets)
 - `docs/reports/2026-12-24-base-qwen4-dsh-diagnosis.md` — Evidence-backed diagnosis of base `Qwen4-35B-A3B` on Deepseek Harness (`Japanese Voxel 2`, `Voxel Pangoda 2`, `Voxel Pangoda 3`) with verbatim quotes, token/char counts, and metric blind spots.
