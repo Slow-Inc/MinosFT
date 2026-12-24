@@ -60,3 +60,12 @@ def test_several_runs_are_judged_on_their_mean():
     both = mean([low, high])
     assert both["replay"]["same_tool"] == 75.0 and both["replay"]["n"] == 50
     assert failed(low) == [2] and failed(both) == []
+
+
+def test_runs_that_differ_in_build_tasks_are_refused():
+    """cut_off, cjk and schema_valid are totals over every task, so a base run from before the build tasks cannot be compared."""
+    import pytest
+    with pytest.raises(SystemExit):
+        judge(BASE, after(build={"n": 12, "passed": 3}))
+    with_builds = BASE | {"build": {"n": 12, "passed": 2}}
+    assert not any(n for n, (ok, _) in judge(with_builds, after(build={"n": 12, "passed": 3})).items() if not ok)

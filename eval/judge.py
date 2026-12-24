@@ -22,7 +22,8 @@ def mean(runs: list[Any]) -> Any:
 
 def judge(base: dict[str, Any], new: dict[str, Any]) -> dict[int, tuple[bool, str]]:
     """Criterion number -> (passed, the two numbers behind it)."""
-    if any(base[k]["n"] != new[k]["n"] for k in KINDS):
+    builds = [r.get("build", {}).get("n") for r in (base, new)]  # not judged, but counted in cut_off, cjk and schema_valid
+    if any(base[k]["n"] != new[k]["n"] for k in KINDS) or builds[0] != builds[1]:
         raise SystemExit("the two runs do not cover the same items")
     passed = lambda run, *kinds: sum(run[k]["passed"] for k in kinds)
     tasks, tool = [passed(r, "lookup", "recovery") for r in (base, new)], [r["replay"]["same_tool"] for r in (base, new)]

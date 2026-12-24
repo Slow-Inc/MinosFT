@@ -85,7 +85,8 @@ def client(url: str, key: str, seed: int | None = None) -> Chat:
             body["tools"] = tools
         req = urllib.request.Request(url + "/chat/completions", json.dumps(body).encode(),
                                      {"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
-        with urllib.request.urlopen(req, timeout=900) as r:
+        # one reply is not streamed: a budget of 48,000 tokens needs more than the 900 s that 6,000 tokens get
+        with urllib.request.urlopen(req, timeout=max(900, max_tokens // 10)) as r:
             data = json.load(r)
         choice = data["choices"][0]
         m = choice["message"]
@@ -290,8 +291,8 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
             max_output_tokens=max((r.get("max_output_tokens", 0) for r in group), default=0),
             inspection_thinking_n=n, inspection_thinking_median=median, inspection_thinking_p90=p90, inspection_thinking_max=top)
         for key in ("first_action_thinking", "first_write_thinking"):
-            if key in group[0]:
-                kind_out.update(zip((f"{key}_n", f"{key}_median", f"{key}_p90", f"{key}_max"), _steps([r[key] for r in group if r[key] is not None])))
+            if any(key in r for r in group):  # a resumed log can hold rows from before the measure existed
+                kind_out.update(zip((f"{key}_n", f"{key}_median", f"{key}_p90", f"{key}_max"), _steps([r[key] for r in group if r.get(key) is not None])))
         if "failed_calls" in group[0]:
             kind_out.update(
                 failed_calls=sum(r.get("failed_calls", 0) for r in group),
