@@ -160,7 +160,8 @@ language_policy:
   cjk_leakage:
     enabled: true
     reject_in_non_chinese_prompts: true
-    cjk_regex: '[\u4E00-\u9FFF]'
+    # Han, Kana and Hangul (#21): Korean and Japanese leak into Thai/English answers as well
+    cjk_regex: '[\u4E00-\u9FFF\u3040-\u30FF\u1100-\u11FF\u3130-\u318F\uAC00-\uD7AF]'
 
 # Safety & privacy guardrails
 safety:
