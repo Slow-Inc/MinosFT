@@ -34,12 +34,19 @@ def test_filter_rules_excludes_deepseek_and_glm_without_flat_thinking_cap():
     assert rq["max_self_check_markers_per_1k_chars"] > 0
     assert 0 < rq["min_unique_4gram_ratio"] < 1
 
-    # Thai prose source policy: natural Thai ONLY from antigravity (Gemini 4)
+    # Thai prose source policy: natural Thai ONLY from Gemini 4 (logged antigravity sessions, or generated Gemini Enterprise prose)
     lp = rules["language_policy"]
-    assert lp["thai_prose_allowed_sources"] == ["antigravity"]
+    assert lp["thai_prose_allowed_sources"] == ["antigravity", "gemini_enterprise"]
     for src in ("claude", "codex", "opencode"):
         assert src in lp["drop_thai_prose_from_sources"]
     assert lp["cjk_leakage"]["reject_in_non_chinese_prompts"] is True
+
+    # Gemini Enterprise generated prose is its own source; only Gemini 4 family models are allowed and weighted like antigravity.
+    ge = rules["sources"]["gemini_enterprise"]
+    assert ge["model_weights"]["gemini-4-neon-*"] == 1.5
+    assert ge["model_weights"]["gemini-4-argon-*"] == 1.5
+    assert ge["model_weights"]["gemini-4-carbon-*"] == 1.0
+    assert ge["model_weights"]["gemini-4-hydrogen-*"] == 0.6
 
 
 def test_model_allowlist_and_denylist():
@@ -54,6 +61,10 @@ def test_model_allowlist_and_denylist():
     assert mod.is_model_allowed("codex", "gpt-6.1-sol", rules) is True
     assert mod.is_model_allowed("opencode", "gpt-5.6-luna", rules) is True
     assert mod.is_model_allowed("opencode", "gpt-5.6-sol", rules) is True
+    assert mod.is_model_allowed("gemini_enterprise", "gemini-4-neon-enterprise", rules) is True
+    assert mod.is_model_allowed("gemini_enterprise", "gemini-4-carbon-enterprise", rules) is True
+    assert mod.is_model_allowed("gemini_enterprise", "gemini-3-pro", rules) is False
+    assert mod.is_model_allowed("gemini_enterprise", "gemini-2.5-pro", rules) is False
 
     # Gemini 4 family tier priority: Neon (primary) > Helium (secondary) > Hydrogen (lowest)
     ag_weights = rules["sources"]["antigravity"]["model_weights"]

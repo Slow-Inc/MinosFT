@@ -1,0 +1,886 @@
+"""Rules of the example builder (#13). Token counts use one token per word, so limits are easy to read."""
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+_spec = importlib.util.spec_from_file_location(
+    "filter_rebalance", Path(__file__).resolve().parents[1] / "scripts" / "03_filter_rebalance.py")
+fr = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(fr)
+
+RULES = fr.load_rules()
+
+
+@pytest.fixture
+def rules():
+    r = json.loads(json.dumps(RULES))
+    r["examples"].update(max_tokens=60, min_anchor_chars=20, max_tool_result_chars=1000, max_session_share=1.0)
+    return r
+
+
+def count(messages, tools=None, effort="high"):
+    return sum(len(json.dumps(m, ensure_ascii=False).split()) for m in messages)
+
+
+def user(text="please fix the broken test"):
+    return {"role": "user", "content": text}
+
+
+def call(i, think="check the file", args='{"path": "a.py"}'):
+    return {"role": "assistant", "content": "", "reasoning_content": think,
+            "tool_calls": [{"id": f"c{i}", "type": "function", "function": {"name": "read", "arguments": args}}]}
+
+
+def result(i, text="ok"):
+    return {"role": "tool", "tool_call_id": f"c{i}", "content": text}
+
+
+def say(text="done", think=""):
+    return {"role": "assistant", "content": text, "reasoning_content": think}
+
+
+def record(*messages, source="claude", use="full", weight=1.0):
+    return {"messages": list(messages), "metadata": {"source": source, "model": "m", "model_weight": weight, "training_use": use}}
+
+
+def build(rec, rules):
+    return fr.build_examples(rec, rules, count)
+
+
+def test_long_session_is_cut_at_an_assistant_turn_within_the_limit(rules):
+    msgs = [user()] + [m for i in range(20) for m in (call(i), result(i))]
+    [ex] = build(record(*msgs), rules)
+    assert count(ex["messages"]) <= 60
+    assert ex["messages"][-1]["role"] == "assistant"
+    assert ex["messages"][0]["role"] == "user"
+
+
+def test_only_the_last_turn_may_have_calls_without_results(rules):
+    msgs = [user()] + [m for i in range(20) for m in (call(i), result(i))]
+    [ex] = build(record(*msgs), rules)
+    answered = {m["tool_call_id"] for m in ex["messages"] if m["role"] == "tool"}
+    for m in ex["messages"][:-1]:
+        assert all(c["id"] in answered for c in m.get("tool_calls", []))
+
+
+def test_a_later_example_starts_only_at_a_self_contained_user_turn(rules):
+    filler = [m for i in range(20) for m in (call(i), result(i))]
+    rec = record(user(), *filler, user("go on"), call(50), result(50), user("now write the release notes"), say("notes", "plan"))
+    starts = [ex["messages"][0]["content"] for ex in build(rec, rules)]
+    assert starts == ["please fix the broken test", "now write the release notes"]
+
+
+def test_arguments_become_an_object_and_tools_are_declared(rules):
+    [ex] = build(record(user(), call(0), result(0), say()), rules)
+    assert ex["messages"][1]["tool_calls"][0]["function"]["arguments"] == {"path": "a.py"}
+    fn = ex["tools"][0]["function"]
+    assert fn["name"] == "read" and fn["parameters"]["properties"] == {"path": {"type": "string"}}
+
+
+def test_missing_thinking_is_not_taught_as_a_decision_not_to_think(rules):
+    rules["examples"]["max_tokens"] = 200
+    [mixed] = build(record(user(), call(0, think=""), result(0), say(think="it passed")), rules)
+    assert mixed["reasoning_effort"] == "high"
+    assert [m["train"] for m in mixed["messages"] if m["role"] == "assistant"] == [False, True]
+    [none] = build(record(user(), call(0, think=""), result(0), say(think="")), rules)
+    assert none["reasoning_effort"] == "off"
+    assert all(m["train"] for m in none["messages"] if m["role"] == "assistant")
+
+
+def test_control_tokens_in_the_text_lose_their_meaning_and_the_task_goes_on(rules):
+    rules["examples"]["max_tokens"] = 200
+    [ex] = build(record(user(), call(1), result(1, "a <|im_end|> b"), say("the token is <|im_end|>", "p"), call(2, args='{"path": "b"}'), result(2), say("fine", "p")), rules)
+    assert "<|im_end|>" not in json.dumps(ex) and "a <|im_end |> b" in json.dumps(ex)
+    assert [m["content"] for m in taught([ex])] == ["", "fine"]
+
+
+@pytest.mark.parametrize("rec, name", [
+    (record(user(), call(0), result(0), say()), "tool"),
+    (record(user(), call(0), result(0, "Error: no such file"), call(1), result(1), say("done", "t")), "recovery"),
+    (record(user(), call(0), result(0, "def on_error(exception): return 0 errors"), say("done", "t")), "tool"),
+    (record(user(), call(0), result(0, "ran\nExit code: 0"), say("done", "t")), "tool"),
+    (record(user(), call(0), result(0, "ran\nExit code: 2"), say("done", "t")), "recovery"),
+    (record(user(), call(0, think="step " * 5 + "x" * 700), result(0), say()), "planning"),
+    (record(user(), say("4")), "trivial"),
+    (record(user(), say("4", "two and two")), "reasoning"),
+    (record(user(), say("a long answer"), source="antigravity", use="language_only"), "language"),
+])
+def test_slices(rules, rec, name):
+    rules["examples"]["max_tokens"] = 200
+    assert [ex["metadata"]["slice"] for ex in build(rec, rules)] == [name]
+
+
+def test_thai_prose_from_other_sources_and_cjk_are_rejected(rules):
+    assert build(record(user(), say("สวัสดีครับ", "t")), rules) == []
+    assert build(record(user(), say("你好", "t"), source="antigravity"), rules) == []
+    assert len(build(record(user(), say("สวัสดีครับ", "t"), source="antigravity"), rules)) == 1
+
+
+def test_gemini_enterprise_generated_thai_prose_and_trivial_are_kept(rules):
+    thai = "สำหรับทีมขนาดห้าคน ผมเลือก Modular Monolith เพราะแยกโมดูลได้ก่อนโดยไม่ต้องรับความซับซ้อนของ network boundary ตั้งแต่ต้น"
+    rec = record(user("ช่วยเปรียบเทียบทางเลือกสถาปัตยกรรมสำหรับทีมเริ่มต้น"), say(thai), source="gemini_enterprise", use="language_only", weight=1.5)
+    rec["metadata"]["model"] = "gemini-4-neon-enterprise"
+    [ex] = build(rec, rules)
+    assert ex["metadata"]["slice"] == "language"
+    trivial = record(user("What does HTTP 404 mean?"), say("Not Found: the server has no resource at that URL."), source="gemini_enterprise", use="full", weight=1.0)
+    trivial["metadata"]["model"] = "gemini-4-carbon-enterprise"
+    [ex2] = build(trivial, rules)
+    assert ex2["metadata"]["slice"] == "trivial"
+    flatter = record(user("ช่วยเปรียบเทียบทางเลือกสถาปัตยกรรมสำหรับทีมเริ่มต้น"), say("คำถามนี้ถูกต้องที่สุดครับ " + thai), source="gemini_enterprise", use="language_only", weight=1.5)
+    assert build(flatter, rules) == []
+
+
+def _pool(n, slice_, tokens=10, session=None):
+    return [{"messages": [user(f"{slice_} {i}")], "reasoning_effort": "high", "metadata": {"slice": slice_, "weight": 1.0, "tokens": tokens,
+             "source": "claude", "session": session or f"{slice_}{i}"}} for i in range(n)]
+
+
+def test_a_short_slice_is_reported_and_never_repeated(rules):
+    rules["examples"].update(target_tokens=1000, slice_shares={"tool": 0.5, "recovery": 0.5}, validation_share=0.0, max_off_share=0.99)
+    train, val, manifest = fr.assemble(_with_effort(_pool(100, "tool"), "off") + _pool(3, "recovery"), rules)
+    assert manifest["slices"]["tool"]["tokens"] == 500
+    assert manifest["slices"]["recovery"] == {"examples": 3, "tokens": 30, "target_tokens": 500, "short_by": 470}
+    assert len(train) == 53 and val == []
+
+
+def test_one_session_never_reaches_both_splits(rules):
+    rules["examples"].update(target_tokens=10**6, slice_shares={"tool": 1.0}, validation_share=0.3)
+    pool = [e for s in range(40) for e in _pool(5, "tool", session=f"s{s}")]
+    train, val, _ = fr.assemble(pool, rules)
+    a, b = ({e["metadata"]["session"] for e in part} for part in (train, val))
+    assert a and b and not a & b
+
+
+def test_untrained_tail_is_dropped_and_its_task_gets_its_own_example(rules):
+    rec = record(user(), call(0), result(0), say("one"), user("now write the release notes"), say("two"))
+    first, second = build(rec, rules | {"examples": rules["examples"] | {"max_tokens": 500}})
+    assert [m["role"] for m in first["messages"]] == ["user", "assistant"]
+    assert first["reasoning_effort"] == "high" and second["reasoning_effort"] == "off"
+    assert second["messages"][0]["content"] == "now write the release notes"
+
+
+def _with_effort(pool, effort):
+    return [e | {"reasoning_effort": effort} for e in pool]
+
+
+def test_examples_without_thinking_stay_under_their_share(rules):
+    rules["examples"].update(target_tokens=10_000, slice_shares={"tool": 0.9, "trivial": 0.1}, validation_share=0.0, max_off_share=0.3)
+    pool = (_with_effort(_pool(70, "tool", session="a"), "high") + _with_effort(_pool(500, "tool", session="b"), "off")
+            + _with_effort(_pool(10, "trivial"), "off"))
+    train, _, manifest = fr.assemble(pool, rules)
+    off = [e for e in train if e["reasoning_effort"] == "off"]
+    assert len(train) == 100 and len(off) == 30
+    assert sum(e["metadata"]["slice"] == "trivial" for e in off) == 10   # the slice with no other source goes first
+    assert manifest["off_share"] == 0.3
+
+
+def test_every_example_with_thinking_is_kept_even_above_its_slice_target(rules):
+    rules["examples"].update(target_tokens=100, slice_shares={"recovery": 1.0}, validation_share=0.0, max_off_share=0.3, max_session_share=10)
+    pool = _with_effort(_pool(50, "recovery", session="a"), "high") + _with_effort(_pool(50, "recovery", session="b"), "off")
+    train, _, _ = fr.assemble(pool, rules)
+    assert [e["reasoning_effort"] for e in train] == ["high"] * 50
+
+
+def test_freeform_tool_input_is_kept_as_one_argument(rules):
+    [ex] = build(record(user(), call(0, args="*** Begin Patch"), result(0), say("done", "t")), rules)
+    assert ex["messages"][1]["tool_calls"][0]["function"]["arguments"] == {"input": "*** Begin Patch"}
+    assert ex["tools"][0]["function"]["parameters"]["properties"] == {"input": {"type": "string"}}
+
+
+def wrapped(text):
+    return user(f"<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: now.\n</ADDITIONAL_METADATA>")
+
+
+def test_harness_wrapper_around_a_request_is_removed(rules):
+    [ex] = build(record(wrapped("please fix the broken test"), say("done", "t"), source="antigravity"), rules)
+    assert ex["messages"][0]["content"] == "please fix the broken test"
+
+
+def test_short_request_brings_the_request_and_reply_it_refers_to(rules):
+    rec = record(user(), call(0), result(0), say("Plan: 1. edit a.py 2. run it", "t"), wrapped("do it all"), call(1), result(1), say("done", "t"))
+    rules["examples"]["max_tokens"] = 60
+    last = build(rec, rules)[-1]["messages"]
+    assert [m["content"] for m in last[:3]] == ["please fix the broken test", "Plan: 1. edit a.py 2. run it", "do it all"]
+    assert last[1]["train"] is False
+
+
+def test_short_request_without_a_reply_to_refer_to_starts_nothing(rules):
+    rec = record(user("<system-reminder>x"), call(0), result(0), wrapped("do it all"), call(1), result(1), say("done", "t"))
+    assert build(rec, rules) == []
+
+
+def test_harness_notice_is_not_a_request(rules):
+    rec = record(user("<task-notification>\n<task-id>b1</task-id> the job has finished"), call(0), result(0), say("done", "t"))
+    assert build(rec, rules) == []
+
+
+def test_thai_thinking_from_other_sources_is_not_trained(rules):
+    rules["examples"]["max_tokens"] = 200
+    msgs = (user(), call(0, think="ตรวจไฟล์ก่อน"), result(0), say("done", "it passed"))
+    [ex] = build(record(*msgs), rules)
+    assert [(m["train"], m.get("reasoning_content")) for m in ex["messages"] if m["role"] == "assistant"] == [(False, ""), (True, "it passed")]
+    [ex] = build(record(*msgs, source="antigravity"), rules)
+    assert all(m["train"] for m in ex["messages"] if m["role"] == "assistant")
+
+
+def test_result_without_its_call_is_removed(rules):
+    [ex] = build(record(user(), result(9), call(0), result(0), say("done", "t")), rules)
+    assert [m["tool_call_id"] for m in ex["messages"] if m["role"] == "tool"] == ["c0"]
+
+
+def test_mail_address_and_machine_name_are_masked(rules):
+    [ex] = build(record(user("ask someone.x@gmail.com on DESKTOP-AB12CD3 about it"), say("done", "t")), rules)
+    assert ex["messages"][0]["content"] == "ask <EMAIL> on <HOST> about it"
+
+
+def test_wrapper_with_an_empty_request_keeps_its_text(rules):
+    rules["examples"]["max_tokens"] = 200
+    [ex] = build(record(user(), say("the plan"), wrapped(""), call(0), result(0), say("done", "t"), source="antigravity"), rules)
+    assert "ADDITIONAL_METADATA" in ex["messages"][2]["content"]
+
+
+def test_message_from_another_agent_is_not_a_request(rules):
+    rec = record(user('Another Claude session sent a message: <agent-message from="a1"> report'), call(0), result(0), say("done", "t"))
+    assert build(rec, rules) == []
+
+
+def test_headline_only_thinking_counts_as_missing(rules):
+    [ex] = build(record(user(), call(0, think="**Checking links**\n\n**Running tests**"), result(0), say("done"), source="codex"), rules)
+    assert ex["reasoning_effort"] == "off" and ex["messages"][1]["reasoning_content"] == ""
+
+
+def test_long_answer_without_tools_or_thinking_is_not_trivial(rules):
+    rules["examples"].update(max_tokens=500, trivial_max_tokens=50)
+    assert build(record(user(), say("word " * 100)), rules) == []
+
+
+def test_late_result_of_a_call_before_the_window_is_removed(rules):
+    rules["examples"]["max_tokens"] = 40
+    rec = record(user(), say("ok", "t"), call(1, think=""), user("now write the release notes"), result(1), say("notes", "t"))
+    last = build(rec, rules)[-1]["messages"]
+    assert [m["role"] for m in last] == ["user", "assistant"]
+
+
+def test_tool_output_loses_the_harness_packaging(rules):
+    codex = "[{'type': 'input_text', 'text': 'Script completed\\nOutput:\\n'}, {'type': 'input_text', 'text': \"it's fine\"}]"
+    [ex] = build(record(user(), call(0), result(0, codex), say("done", "t")), rules)
+    assert ex["messages"][2]["content"] == "Script completed\nOutput:\nit's fine"
+    stamp = "Created At: 2026-12-09T00:57:20+07:00\nCompleted At: 2026-12-09T00:57:22+07:00\n"
+    [ex] = build(record(user(), call(0), result(0, stamp * 2 + "Command exited with code 1."), say("done", "t")), rules)
+    assert ex["messages"][2]["content"] == "Command exited with code 1." and ex["metadata"]["slice"] == "recovery"
+
+
+def test_placeholders_become_paths_and_names_a_model_may_type(rules):
+    rules["examples"]["private_names"] = ["mira-k", "miraK99"]
+    text = "open <REPO>/app and <WORKSPACE>/notes of mira-k/tool by @miraK99, <USER> at <API_KEY>, admirak99x\nmira-k"
+    [ex] = build(record(user(text), say("done", "t")), rules)
+    out = ex["messages"][0]["content"]
+    assert not any(x in out for x in ("<REPO>", "<WORKSPACE>", "<USER>", "mira-k", "@miraK99"))
+    assert "admirak99x" in out and "/app and " in out and "<API_KEY>" in out   # a secret's mask stays a mask
+    assert out == build(record(user(text), say("done", "t")), rules)[0]["messages"][0]["content"]
+
+
+def test_one_session_cannot_dominate(rules):
+    rules["examples"].update(target_tokens=1800, slice_shares={"tool": 1.0}, validation_share=0.0, max_session_share=0.1)
+    pool = _pool(90, "tool", session="big") + _pool(90, "tool")
+    train, _, _ = fr.assemble(pool, rules)
+    assert sum(e["metadata"]["session"] == "big" for e in train) == 18   # a tenth of the target
+    assert len(train) == 108
+
+
+def test_failed_action_is_context_and_its_repair_is_trained(rules):
+    rules["examples"]["max_tokens"] = 300
+    [ex] = build(record(user(), call(0), result(0, "Error: no such file"), call(1), result(1), say("done", "t")), rules)
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [False, True, True]
+
+
+def test_example_never_ends_with_a_failed_action(rules):
+    rules["examples"]["max_tokens"] = 300
+    [ex] = build(record(user(), call(0), result(0), call(1), result(1, "Error: no such file")), rules)
+    assert len(ex["messages"]) == 2
+
+
+def edit(i, old, think="fix it"):
+    return call(i, think, json.dumps({"path": "a.py", "old_string": old, "new_string": "y"}))
+
+
+def test_edit_of_text_the_window_never_showed_is_not_trained(rules):
+    rules["examples"]["max_tokens"] = 300
+    seen = record(user(), call(0), result(0, "x = 1\nz = 2"), edit(1, "x = 1"), result(1), say("done", "t"))
+    blind = record(user(), call(0), result(0, "z = 2"), edit(1, "x = 1"), result(1), say("done", "t"))
+    flags = lambda rec: [m["train"] for m in build(rec, rules)[0]["messages"] if m["role"] == "assistant"]
+    assert flags(seen) == [True, True, True] and flags(blind) == [True, False, True]
+
+
+def test_announcement_and_the_call_after_it_are_one_turn(rules):
+    [ex] = build(record(user(), say("I will read it.", "need the file"), call(0, think=""), result(0), say("done", "t")), rules)
+    first = ex["messages"][1]
+    assert (first["content"], first["reasoning_content"], len(first["tool_calls"]), first["train"]) == ("I will read it.", "need the file", 1, True)
+    assert len(ex["messages"]) == 4
+
+
+def test_turn_with_neither_text_nor_call_is_not_trained(rules):
+    assert build(record(user(), say("", "hmm")), rules) == []
+
+
+def test_template_tags_in_the_text_cannot_become_control_tokens(rules):
+    [ex] = build(record(user("why does <think> stay open?"), say("add </think>", "t"), user("now write the release notes"), say("ok", "t")), rules)
+    assert not any(tag in json.dumps(ex["messages"]) for tag in ("<think>", "</think>"))
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [False, True]
+
+
+def test_tools_come_from_the_catalog_and_do_not_reveal_the_answer(rules):
+    rules["examples"]["max_tokens"] = 400
+    catalog = {"claude": {"read": {"path": {"type": "string"}, "limit": {"type": "integer"}}, "bash": {"command": {"type": "string"}}}}
+    acts = fr.build_examples(record(user(), call(0), result(0), say("done", "t")), rules, count, catalog)[0]
+    talks = fr.build_examples(record(user(), say("4", "two and two")), rules, count, catalog)[0]
+    assert [t["function"]["name"] for t in acts["tools"]] == ["bash", "read"] == [t["function"]["name"] for t in talks["tools"]]
+    assert set(acts["tools"][1]["function"]["parameters"]["properties"]) == {"path", "limit"}
+
+
+def later_edit(old, read="x = 1\nz = 2", ask="now set x to the right value"):
+    filler = [m for i in range(10, 16) for m in (call(i), result(i, "w " * 40))]
+    return record(user(), call(0), result(0, read), *filler, say("I found it", "t"), user(ask), edit(1, old), result(1), say("done", "t"))
+
+
+@pytest.mark.parametrize("ask", ["now set x to the right value", "do it"])
+def test_the_read_that_showed_the_edited_text_comes_back_as_context(rules, ask):
+    rules["examples"]["max_tokens"] = 200
+    last = build(later_edit("x = 1", ask=ask), rules)[-1]["messages"]
+    assert [m["content"] for m in last[:5]] == ["please fix the broken test", "", "x = 1\nz = 2", "I found it", ask]
+    assert [m["train"] for m in last if m["role"] == "assistant"] == [False, False, True, True]
+
+
+def test_text_that_nothing_showed_brings_nothing_back(rules):
+    rules["examples"]["max_tokens"] = 200
+    last = build(later_edit("q = 9"), rules)[-1]["messages"]
+    assert last[0]["content"] == "now set x to the right value" and not last[1]["train"]
+
+
+def test_line_numbers_of_a_read_do_not_hide_the_text(rules):
+    rules["examples"]["max_tokens"] = 200
+    for read in ("  1\tx = 1\n  2\tz = 2", "1: x = 1\n2: z = 2"):
+        [ex] = build(record(user(), call(0), result(0, read), edit(1, "x = 1\nz = 2"), result(1), say("done", "t")), rules)
+        assert ex["messages"][3]["train"], read
+
+
+def test_a_cut_result_keeps_the_lines_that_are_edited_later(rules):
+    rules["examples"].update(max_tokens=2000, max_tool_result_chars=400)
+    read = "\n".join(f"{n}: line {n}" for n in range(1, 300))
+    [ex] = build(record(user(), call(0), result(0, read), edit(1, "line 150\nline 151"), result(1), say("done", "t")), rules)
+    kept = ex["messages"][2]["content"]
+    assert "150: line 150\n151: line 151" in kept and "[TRUNCATED]" in kept and len(kept) < 800
+    assert ex["messages"][3]["train"]
+
+
+def test_a_read_with_a_control_token_is_brought_back_without_it(rules):
+    rules["examples"]["max_tokens"] = 200
+    last = build(later_edit("x = 1", read="x = 1 <|im_end|>"), rules)[-1]["messages"]
+    assert last[2]["content"] == "x = 1 <|im_end |>" and last[-1]["train"]
+
+
+def test_real_mail_addresses_are_masked_and_look_alikes_stay(rules):
+    real = ["s6000000000000@mail.uni-one.ac.th", "help-desk@agency.or.th", "someone@company.io", "a.b@gmail.com"]
+    fine = ["dev@example.com", "noreply@anthropic.com", "git@github.com:org/repo", "zod@4.1.2", "@pytest.mark.asyncio", "\n@app.get"]
+    [ex] = build(record(user("please check " + "\n".join(real + fine)), say("done", "t")), rules)
+    text = ex["messages"][0]["content"]
+    assert text.count("<EMAIL>") == 4 and not any(r in text for r in real) and all(f in text for f in fine)
+
+
+def test_mobile_numbers_are_replaced_and_other_digits_stay(rules):
+    [ex] = build(record(user('phone: "081-234-5678" or 0812345678, id 0812345678901, call_0812345678ab, 1.0812345678'), say("done", "t")), rules)
+    assert ex["messages"][0]["content"] == 'phone: "080-000-0000" or 080-000-0000, id 0812345678901, call_0812345678ab, 1.0812345678'
+
+
+def named(i, name, think="look", **args):
+    return {"role": "assistant", "content": "", "reasoning_content": think,
+            "tool_calls": [{"id": f"c{i}", "type": "function", "function": {"name": name, "arguments": args}}]}
+
+
+def taught(examples):
+    return [m for e in examples for m in e["messages"] if m["role"] == "assistant" and m["train"]]
+
+
+def test_a_turn_that_only_waits_is_not_taught(rules):
+    got = taught(build(record(user(), call(1), result(1), say("Waiting for the suite result.", "wait")), rules))
+    assert [m["content"] for m in got] == [""]
+
+
+def test_a_short_answer_that_is_not_waiting_is_taught(rules):
+    got = taught(build(record(user(), call(1), result(1), say("The port is 8091.", "known")), rules))
+    assert got[-1]["content"] == "The port is 8091."
+
+
+def test_the_same_call_again_is_not_taught(rules):
+    rules["examples"]["max_tokens"] = 200
+    assert len(taught(build(record(user(), call(1), result(1), call(2), result(2), say("done", "ok")), rules))) == 2
+
+
+def test_the_tests_run_again_after_a_change_are_taught(rules):
+    rules["examples"]["max_tokens"] = 300
+    msgs = [user(), named(1, "Bash", command="pytest"), result(1), named(2, "Bash", command="sed -i s/a/b/ a.py"), result(2),
+            named(3, "Bash", command="pytest"), result(3), say("done", "ok")]
+    assert len(taught(build(record(*msgs), rules))) == 4
+
+
+def test_opening_a_file_that_nothing_mentioned_is_not_taught(rules):
+    rules["examples"]["max_tokens"] = 200
+    msgs = [user("please fix the test in app/main.py"), named(1, "Read", file_path="C:/x/app/main.py"), result(1, "import helper # helper.py"),
+            named(2, "Read", file_path="C:/x/app/helper.py"), result(2), named(3, "Read", file_path="C:/x/docs/plan.md"), result(3), say("ok", "k")]
+    names = [m["tool_calls"][0]["function"]["arguments"]["file_path"] for m in taught(build(record(*msgs), rules)) if m.get("tool_calls")]
+    assert names == ["C:/x/app/main.py", "C:/x/app/helper.py"]
+
+
+def test_a_turn_that_follows_a_picture_is_not_taught(rules):
+    rules["examples"]["max_tokens"] = 200
+    msgs = [user("please look at the picture shot.png"), named(1, "Read", file_path="C:/x/shot.png"), result(1, ""), say("The button is red.", "I see"),
+            user("now please list all the files here"), named(2, "Bash", command="ls"), result(2)]
+    assert [m["content"] for m in taught(build(record(*msgs), rules))] == ["", ""]
+
+
+def test_a_mask_is_never_taught(rules):
+    msgs = [user(), named(1, "Bash", command="curl -H 'x: [REDACTED_KEY]' a"), result(1), say("done", "ok")]
+    assert [m["content"] for m in taught(build(record(*msgs), rules))] == ["done"]
+
+
+def test_bookkeeping_calls_of_one_harness_disappear(rules):
+    rules["examples"]["max_tokens"] = 200
+    both = named(1, "update_focus", focus="reading")
+    both["tool_calls"].append({"id": "c2", "type": "function", "function": {"name": "read_file", "arguments": {"Path": "a.py"}}})
+    [ex] = build(record(user("please fix a.py in this repo"), both, result(1), result(2, "x = 1"), named(3, "update_steps", steps=[]), result(3),
+                        say("done", "ok"), source="antigravity"), rules)
+    assert [c["function"]["name"] for m in ex["messages"] for c in m.get("tool_calls") or []] == ["read_file"]
+    assert "update_focus" not in json.dumps(ex)
+
+
+def test_a_codex_script_with_one_command_becomes_that_command(rules):
+    rules["examples"]["max_tokens"] = 200
+    script = 'const r = await tools.exec_command({cmd:"git status: {a: 1}",workdir:"C:/x", max_output_tokens:2500});text(r.output)'
+    out = "[{'type': 'input_text', 'text': 'Script completed\\nWall time 0.4 seconds\\nOutput:\\n'}, {'type': 'input_text', 'text': 'clean'}]"
+    [ex] = build(record(user(), named(1, "exec", input=script), result(1, out), say("done", "ok"), source="codex"), rules)
+    f = ex["messages"][1]["tool_calls"][0]["function"]
+    assert f == {"name": "exec_command", "arguments": {"cmd": "git status: {a: 1}", "workdir": "C:/x", "max_output_tokens": 2500}}
+    assert ex["messages"][2]["content"] == "clean" and ex["messages"][1]["train"]
+
+
+def test_a_codex_script_that_is_a_program_is_context_only(rules):
+    script = "const r = await Promise.all([tools.exec_command({cmd:\"a\"}), tools.exec_command({cmd:\"b\"})])"
+    assert [m["content"] for m in taught(build(record(user(), named(1, "exec", input=script), result(1), say("done", "ok"), source="codex"), rules))] == ["done"]
+
+
+def test_a_short_request_after_other_requests_starts_nothing(rules):
+    filler = [m for i in range(20) for m in (call(i, args=json.dumps({"path": f"{i}.py"})), result(i))]
+    msgs = [user(), *filler, say("shall I?", "p"), user("go on"), *filler, say("next?", "p"), user("go on"), say("all done", "p")]
+    examples = build(record(*msgs), rules)
+    assert any(m["content"] == "shall I?" for e in examples for m in e["messages"])
+    assert "all done" not in json.dumps(examples)
+
+
+def test_an_answer_to_a_question_about_an_earlier_talk_is_not_language_data(rules):
+    assert build(record(user("why so?"), say("because of the plan"), use="language_only", source="antigravity"), rules) == []
+    assert build(record(user("explain how a hash table works here"), say("It maps keys to slots."), use="language_only", source="antigravity"), rules)
+    assert build(record(user("explain how a hash table works here"), say("Great question! 🎯 It maps keys."), use="language_only", source="antigravity"), rules) == []
+
+
+def steps(n, start=0, text="ok"):
+    return [m for i in range(start, start + n) for m in (named(i, "Bash", command=f"step{i}"), result(i, text))]
+
+
+def test_a_long_task_goes_on_in_a_later_example_that_shows_its_earlier_calls(rules):
+    rules["examples"].update(max_tokens=700, keep_results=2)
+    examples = build(record(user(), *steps(40, text="word " * 90)), rules)
+    assert len(examples) > 1
+    later = examples[1]["messages"]
+    assert later[0]["content"] == "please fix the broken test"
+    commands = [c["function"]["arguments"]["command"] for m in later for c in m.get("tool_calls") or []]
+    assert commands == [f"step{i}" for i in range(len(commands))]
+    first_taught = next(i for i, m in enumerate(later) if m.get("train"))
+    results = [m["content"] for m in later[:first_taught] if m["role"] == "tool"]
+    assert set(results[:-2]) == {fr.CLEARED} and fr.CLEARED not in results[-2:]
+    all_taught = [m["tool_calls"][0]["function"]["arguments"]["command"] for m in taught(examples)]
+    assert len(all_taught) == len(set(all_taught)), "a turn is taught once"
+
+
+def test_a_task_whose_latest_steps_do_not_fit_is_not_continued(rules):
+    rules["examples"].update(max_tokens=60, keep_results=2)
+    assert len(build(record(user(), *steps(40)), rules)) == 1
+
+
+def test_a_cleared_result_does_not_count_as_shown(rules):
+    rules["examples"].update(max_tokens=500, keep_results=1, min_resumed_turns=1)
+    msgs = [user(), named(100, "Read", file_path="a.py"), result(100, "secret line"), *steps(12, text="word " * 30), edit(200, "secret line"), result(200)]
+    for e in build(record(*msgs), rules):
+        text = json.dumps(e["messages"][:-1])
+        assert all("secret line" in text for m in e["messages"] if m.get("train") and "new_string" in json.dumps(m))
+
+
+def test_two_examples_that_teach_nearly_the_same_are_not_both_taken(rules):
+    ask = "Review the diff of the storage module and report every defect you find in it, with file and line"
+    other = "Explain how the page cache decides which block leaves first when two sessions compete for memory"
+    pool = [dict(e, messages=[user(f"{q} ({i})"), say(f"I looked at it and found case {i}.") | {"train": True}])
+            for i, (e, q) in enumerate(zip(_pool(3, "tool"), (ask, ask, other)))]
+    rules["examples"]["validation_share"] = 0
+    train, _, _ = fr.assemble(pool, rules)
+    assert sorted(e["messages"][0]["content"][:7] for e in train) == ["Explain", "Review "]
+
+
+def test_an_old_call_loses_the_middle_of_a_long_argument():
+    m = fr._shortened(named(1, "Write", file_path="a.py", content="s" * 300 + "e" * 300), 100)
+    args = m["tool_calls"][0]["function"]["arguments"]
+    assert args == {"file_path": "a.py", "content": "s" * 75 + fr.CUT + "e" * 25}
+
+
+def test_a_very_long_task_goes_on_from_its_request_and_its_latest_steps(rules):
+    rules["examples"].update(max_tokens=400, keep_results=2)
+    msgs = [user(), *steps(60)]
+    examples = build(record(*msgs), rules)
+    last = examples[-1]["messages"]
+    assert last[0]["content"] == "please fix the broken test" and last[1]["content"] == fr.OMITTED
+    commands = [m["tool_calls"][0]["function"]["arguments"]["command"] for m in taught(examples)]
+    assert commands == [f"step{i}" for i in range(60)]
+
+
+def test_after_removed_steps_a_command_on_a_file_that_is_not_in_sight_is_not_taught(rules):
+    rules["examples"].update(max_tokens=400, keep_results=2)
+    msgs = [user(), named(100, "Bash", command="cat old.py"), result(100), *steps(40),
+            named(101, "Bash", command="python old.py"), result(101), named(102, "Bash", command="ls"), result(102, "new.py"),
+            named(103, "Bash", command="python new.py"), result(103), *steps(2, 50)]
+    commands = [m["tool_calls"][0]["function"]["arguments"]["command"] for m in taught(build(record(*msgs), rules))]
+    assert "python new.py" in commands and "python old.py" not in commands and "cat old.py" in commands
+
+
+def test_a_request_that_fills_the_window_by_itself_is_skipped(rules):
+    assert build(record(user("long " * 55), *steps(5)), rules) == []
+
+
+def test_examples_that_change_and_verify_are_taken_first(rules):
+    rules["examples"].update(target_tokens=200, slice_shares={"tool": 1.0}, validation_share=0.0, max_off_share=0.99, action_boost=1000)
+    pool = _with_effort(_pool(100, "tool"), "off")
+    for i, e in enumerate(pool):
+        name, command = ("Edit", "x") if i < 5 else ("Bash", "pytest -q") if i < 10 else ("Bash", f"ls {i}")
+        e["messages"] = [user(hashlib.sha512(str(i).encode()).hexdigest()), named(1, name, command=command) | {"train": True}]
+    train, _, _ = fr.assemble(pool + _pool(1, "tool"), rules)
+    train = [e for e in train if len(e["messages"]) > 1]
+    assert len(train) == 19 and sum(e["messages"][1]["tool_calls"][0]["function"]["arguments"]["command"][:2] != "ls" for e in train) == 10
+
+
+def test_a_long_private_name_is_replaced_even_inside_a_longer_word(rules):
+    rules["examples"]["private_names"] = ["CUserssomchaiAppData", "Kit"]
+    [ex] = build(record(user("why is CUserssomchaiAppDataLocalTemp here, in my toolKits"), say("a typo", "t")), rules)
+    assert "somchai" not in json.dumps(ex) and "toolKits" in json.dumps(ex)
+
+
+@pytest.mark.parametrize("notice", ["[SYSTEM NOTIFICATION - NOT USER INPUT] a task has ended and you may read its output",
+                                    "[handback-send-enforce] Your report has not been delivered, send it now please",
+                                    "[Your previous response had no visible output] please go on with the work now",
+                                    "# AGENTS.md instructions\n\n<INSTRUCTIONS> be brief and always run the tests",
+                                    "<skill>\n<name>impeccable</name> use when the user wants to design",
+                                    "Base directory for this skill: C:/skills/x and then a long text about it",
+                                    "Goal check-in: «run phase 4» is still active, and evaluation has been deferred for 44 min"])
+def test_automatic_messages_are_not_requests(rules, notice):
+    rules["examples"]["max_tokens"] = 300
+    examples = build(record(user(notice), call(1), result(1), user("now write the release notes"), say("notes", "p")), rules)
+    assert [e["messages"][0]["content"] for e in examples] == ["now write the release notes"]
+
+
+def test_a_codex_result_in_json_shows_only_its_output():
+    text = json.dumps({"chunk_id": "a1", "wall_time_seconds": 0.2, "exit_code": 1, "original_token_count": 9, "output": "line 1\r\nno such file"})
+    assert fr._tool_text(text) == "exit code: 1\nline 1\nno such file"
+    assert fr._tool_text(text.replace('"exit_code": 1', '"exit_code": 0')) == "line 1\nno such file"
+    assert fr._tool_text(text[:-7]) == "exit code: 1\nline 1\nno such"
+
+
+def test_tools_that_only_one_harness_has_are_context(rules):
+    rules["examples"]["max_tokens"] = 200
+    msgs = [user(), named(1, "js", code="await tab.reload()"), result(1), named(2, "wait", cell_id="9"), result(2), say("done", "ok")]
+    assert [m["content"] for m in taught(build(record(*msgs, source="codex"), rules))] == ["done"]
+
+
+def test_a_longer_text_that_ends_with_waiting_is_not_taught(rules):
+    rules["examples"]["max_tokens"] = 400
+    text = "I have read the core files and the workspace setup. " * 8 + "Waiting for the other three reviews before I give the full report."
+    assert len(taught(build(record(user(), call(1), result(1), say(text, "p")), rules))) == 1
+    fixed = "The queue lost jobs while waiting for a lock. " + "I changed the order and all 12 tests pass. " * 9
+    assert len(taught(build(record(user(), call(1), result(1), say(fixed, "p")), rules))) == 2
+
+
+def test_turns_after_a_user_image_are_context_only(rules):
+    rules["examples"]["max_tokens"] = 300
+    msgs = [user("[Image: source: C:/Users/dev/Screenshot.png]"), say("looks broken", "p"), user("now check the logs"), say("all clean", "p")]
+    assert [m["content"] for m in taught(build(record(*msgs), rules))] == ["all clean"]
+
+
+def test_a_waiting_status_before_the_real_answer_is_not_glued_onto_it(rules):
+    rules["examples"]["max_tokens"] = 300
+    msgs = [user(), say("Waiting for the review subagents to finish.", "p1"), say("Still running the checks.", "p2"), say("All checks passed.", "p3")]
+    [m] = taught(build(record(*msgs), rules))
+    assert m["content"] == "All checks passed."
+
+
+def test_handback_without_its_instruction_is_context_only(rules):
+    rules["examples"]["max_tokens"] = 300
+    plain = [user(), call(1), result(1), named(2, "SubagentHandback", message="All checks passed.")]
+    assert [c["function"]["name"] for m in taught(build(record(*plain), rules)) for c in m.get("tool_calls") or []] == ["read"]
+    instructed = [user("Finish the check and call SubagentHandback with the report."), call(1), result(1), named(2, "SubagentHandback", message="All checks passed.")]
+    assert [c["function"]["name"] for m in taught(build(record(*instructed), rules)) for c in m.get("tool_calls") or []] == ["read", "SubagentHandback"]
+
+
+def test_thai_prose_inside_handback_from_a_dropped_source_is_rejected(rules):
+    rules["examples"]["max_tokens"] = 300
+    msgs = [user("Finish and call SubagentHandback."), named(1, "SubagentHandback", message="รีวิวเสร็จแล้ว ผ่านทุกข้อ ไม่มีปัญหาเพิ่มเติม")]
+    assert build(record(*msgs, source="claude"), rules) == []
+
+
+def test_teacher_model_signatures_are_stripped(rules):
+    rules["examples"]["max_tokens"] = 300
+    cmd = (
+        "git commit -m 'fix: bug\n\n"
+        "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n"
+        "Claude-Session: https://claude.ai/code/session_01CwrtSHuAJPYfyeLDcykmdP'\n"
+    )
+    pr = "Done.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)"
+    [ex] = build(record(user("commit and open PR"), named(1, "Bash", command=cmd), result(1), say(pr, "p")), rules)
+    dumped = json.dumps(ex, ensure_ascii=False)
+    assert "Co-Authored-By" not in dumped and "Claude-Session" not in dumped and "Generated with" not in dumped
+    assert "fix: bug" in dumped and "Done." in dumped
+
+
+def test_encrypted_fernet_blobs_in_calls_are_context_only(rules):
+    rules["examples"]["max_tokens"] = 300
+    blob = "gAAAAABqqrA8MNd7JhkKbX7ryQeqpIhaXyPamfkFmDYmvVVINnJ8sn7373v87E3rDpozkiwWG1ki-bL5AJO=="
+    msgs = [user(), named(1, "send_message", target="/root", message=blob), result(1), say("done", "p")]
+    assert [m["content"] for m in taught(build(record(*msgs, source="codex"), rules))] == ["done"]
+
+
+@pytest.mark.parametrize("notice", [
+    "The coordinator sent a message while you were working: finish the audit now",
+    "[Usage limit reached; try again later]",
+    "Comments on artifact URI: file:///C:/Users/dev/plan.md\n<USER_REQUEST>\n</USER_REQUEST>",
+    "Continue if you have next steps, or stop and ask for clarification.",
+    "/compact",
+    "/clear",
+    "  /reset  ",
+    "/new",
+])
+def test_new_harness_notices_and_slash_commands_are_not_requests(rules, notice):
+    rules["examples"]["max_tokens"] = 300
+    examples = build(record(user(notice), call(1), result(1), user("now write the release notes"), say("notes", "p")), rules)
+    assert [e["messages"][0]["content"] for e in examples] == ["now write the release notes"]
+
+
+@pytest.mark.parametrize("prompt, source", [
+    ("You are the planning agent operating through the PAL MCP server on this task.", "antigravity"),
+    ("OpenClink handoff: review the repository state carefully.", "codex"),
+    ("=== CONVERSATION HISTORY (CONTINUATION) ===\nEarlier turn details here.", "codex"),
+    ("You are an external CLI agent operating inside the workspace.", "antigravity"),
+    ("You are the Codex CLI code reviewer operating in read-only mode.", "codex"),
+    ("Edit bench_edit.py in the scratchpad directory.", "codex"),
+    ("Reply with exactly: STDIN_OK", "codex"),
+    ("A tank holds 12 litres. Pour more until it holds 20 litres.", "qwen4-self"),
+])
+def test_wrapper_probe_and_ambiguous_tank_examples_are_dropped(rules, prompt, source):
+    rules["examples"]["max_tokens"] = 300
+    assert build(record(user(prompt), say("ok", "p"), source=source), rules) == []
+
+
+def test_claude_only_tools_are_context_only(rules):
+    rules["examples"]["max_tokens"] = 300
+    for tool_name in ("ToolSearch", "Monitor", "TaskStop", "PushNotification", "SendMessage"):
+        msgs = [user(), named(1, tool_name, target="main"), result(1), say("done", "ok")]
+        assert [m["content"] for m in taught(build(record(*msgs, source="claude"), rules))] == ["done"], tool_name
+
+
+@pytest.mark.parametrize("cmd", [
+    "until test -f ready; do sleep 5; done",
+    "while true; do sleep 2; cat out.log; done",
+    "sleep 10; tail -n 20 out.log",
+    "sleep 3 && cat out.log",
+    "echo ok",
+])
+def test_polling_loops_and_idle_echo_are_context_only(rules, cmd):
+    rules["examples"]["max_tokens"] = 300
+    msgs = [user(), named(1, "Bash", command=cmd), result(1), say("done", "ok")]
+    assert [m["content"] for m in taught(build(record(*msgs), rules))] == ["done"], cmd
+
+
+@pytest.mark.parametrize("path", [
+    "C:/Users/dev/.claude/projects/repo-x/memory/notes.md",
+    "C:\\Users\\dev\\.claude\\projects\\repo-x\\tool-results\\call_1.txt",
+])
+def test_claude_internal_memory_and_tool_results_paths_are_context_only(rules, path):
+    rules["examples"]["max_tokens"] = 300
+    msgs = [user(f"check {path}"), named(1, "Read", file_path=path), result(1, "content"), say("done", "ok")]
+    assert [m["content"] for m in taught(build(record(*msgs, source="claude"), rules))] == ["done"], path
+
+
+def test_turns_after_cleared_view_image_are_context_only(rules):
+    rules["examples"]["max_tokens"] = 300
+    msgs = [user("check the layout"), named(1, "view_image", path="a.png"), result(1, fr.CLEARED),
+            say("All 74 images look clean.", "checked"), user("now write the release notes"), say("notes", "p")]
+    assert [m["content"] for m in taught(build(record(*msgs, source="codex"), rules))] == ["", "notes"]
+
+
+@pytest.mark.parametrize("text", [
+    "จากรูปพบว่าปุ่มไม่แสดง",
+    "ในภาพนี้มีข้อความทับกัน",
+    "Visual inspection reveals a shifted border.",
+    "Formulate options indicate a dark dropdown.",
+])
+def test_silent_missing_image_claims_are_context_only(rules, text):
+    rules["examples"]["max_tokens"] = 300
+    msgs = [user("check the layout"), call(1), result(1, "html"), say(text, "p"),
+            user("now write the release notes"), say("notes", "p")]
+    assert [m["content"] for m in taught(build(record(*msgs, source="antigravity"), rules))] == ["", "notes"], text
+
+
+@pytest.mark.parametrize("err", [
+    "PreToolUse:Bash hook error: blocked by policy",
+    "Command is too complex to verify that it stays inside the worktree",
+])
+def test_hook_errors_are_recognized_as_failures(rules, err):
+    rules["examples"]["max_tokens"] = 300
+    [ex] = build(record(user(), call(0), result(0, err), call(1), result(1), say("done", "t")), rules)
+    assert ex["metadata"]["slice"] == "recovery"
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [False, True, True]
+
+
+def test_double_drive_file_uri_is_normalized(rules):
+    rules["examples"]["max_tokens"] = 300
+    [ex] = build(record(user("see file:///C:C:/Users/dev/app.py"), say("opened file:///D:D:/src/x.py", "p")), rules)
+    dumped = json.dumps(ex)
+    assert "file:///C:C:/" not in dumped and "file:///D:D:/" not in dumped
+    assert "file:///C:/Users/dev/app.py" in dumped and "file:///D:/src/x.py" in dumped
+
+
+def test_regex_cleaning_and_weak_turn_checks_are_fast_on_long_non_matching_text(rules):
+    import time
+    big = "a" * 50_000
+    cmd = ("while true; " * 2_000) + "x" * 20_000
+    path = "C:/Users/dev/.claude/projects/" + ("x" * 50_000)
+    hide = lambda s: s
+    t0 = time.perf_counter()
+    fr._clean(say(big, "p"), "claude", rules, hide, [])
+    fr._mark_weak_turns([
+        user(big),
+        named(1, "Bash", command=cmd),
+        result(1, big),
+        named(2, "Read", file_path=path),
+        result(2, big),
+    ])
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.1, f"regex scan took {elapsed:.3f}s on 50k-char non-matching text"
+
+
+def test_history_binary_search_keeps_largest_fitting_suffix_without_mutating_cache(rules):
+    rules["examples"].update(max_tokens=450, keep_results=2, min_resumed_turns=2)
+    msgs = [user("implement the feature across modules"), *steps(28, text="word " * 18)]
+    examples = build(record(*msgs), rules)
+    assert len(examples) >= 2
+    for ex in examples[1:]:
+        assert ex["messages"][0]["content"] == "implement the feature across modules"
+        assert ex["messages"][1]["content"] == fr.OMITTED
+        assert count(ex["messages"]) <= rules["examples"]["max_tokens"]
+        # Ensure cached cleaned dicts never leak internal flags
+        assert all("context_only" not in m and "failed" not in m for m in ex["messages"])
+    taught_cmds = [m["tool_calls"][0]["function"]["arguments"]["command"] for m in taught(examples)]
+    assert len(taught_cmds) == len(set(taught_cmds))
+    assert taught_cmds[0] == "step0" and taught_cmds[-1] == "step27"
+
+
+@pytest.mark.parametrize("notice", [
+    "(Re-invocation of /review — the skill instructions were previously loaded; follow them.)",
+    "[Earlier usage-limit notes no longer apply; continue normally.]",
+])
+def test_round2_notices_are_not_requests(rules, notice):
+    rules["examples"]["max_tokens"] = 300
+    examples = build(record(user(notice), call(1), result(1), user("now write the release notes"), say("notes", "p")), rules)
+    assert [e["messages"][0]["content"] for e in examples] == ["now write the release notes"]
+
+
+@pytest.mark.parametrize("cmd", [
+    'cd "C:/Users/dev/.claude/projects/repo-x/memory" && ls',
+    "cd /c/Users/dev/.claude/projects/repo-x/memory && echo hi",
+    "for i in 1 2 3; do sleep 5; cat out.log; done",
+])
+def test_claude_internal_path_without_trailing_slash_and_for_sleep_loops_are_context_only(rules, cmd):
+    rules["examples"]["max_tokens"] = 300
+    msgs = [user(), named(1, "Bash", command=cmd), result(1), say("done", "ok")]
+    assert [m["content"] for m in taught(build(record(*msgs, source="claude"), rules))] == ["done"], cmd
+
+
+def test_double_drive_uri_created_by_workspace_pseudonym_is_normalized(rules):
+    rules["examples"]["max_tokens"] = 300
+    [ex] = build(record(user("check file:///C:<WORKSPACE>/.claude/projects"), say("ok", "p")), rules)
+    content = ex["messages"][0]["content"]
+    assert "file:///C:C:/" not in content and "file:///C:/Users/" in content
+
+
+def test_codex_header_before_chunk_id_json_and_empty_braces_are_unwrapped():
+    wrapped_chunk = (
+        "Script completed\nWall time 1.2 seconds\nOutput:\n"
+        + json.dumps({"chunk_id": "4b7760", "wall_time_seconds": 1.2, "exit_code": 0, "output": "SPARK PROFILE\nok"})
+    )
+    assert fr._tool_text(wrapped_chunk) == "SPARK PROFILE\nok"
+    assert fr._tool_text("{}") == "(no output)"
+
+
+def test_round2_harness_only_tools_are_context_only(rules):
+    rules["examples"]["max_tokens"] = 300
+    codex_msgs = [user(), named(1, "request_user_input_async", q="ok?"), result(1), say("done", "ok")]
+    assert [m["content"] for m in taught(build(record(*codex_msgs, source="codex"), rules))] == ["done"]
+    claude_msgs = [user(), named(1, "ReadNotifications"), result(1), say("done", "ok")]
+    assert [m["content"] for m in taught(build(record(*claude_msgs, source="claude"), rules))] == ["done"]
+
+
+def test_openai_cites_swarm_links_and_thai_leading_waiting_preamble_are_cleaned(rules):
+    rules["examples"]["max_tokens"] = 300
+    text = (
+        "กำลังตรวจสอบไฟล์ทั้งหมด รอสักครู่ครับ\n"
+        "See docs \ue200cite\ue202turn0search1\ue201 and [Open the Swarm UI](sidecar://swarm/abc123)."
+    )
+    [ex] = build(record(user("summarize the docs"), say(text, "p"), source="antigravity"), rules)
+    out = ex["messages"][1]["content"]
+    assert "\ue200" not in out and "sidecar://swarm/" not in out
+    assert not out.startswith("กำลังตรวจสอบ") and "See docs" in out
+
+
+def test_inline_teacher_signatures_are_stripped(rules):
+    rules["examples"]["max_tokens"] = 300
+    cmd = "commit with Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>, Claude-Session: https://claude.ai/code/s1, done"
+    [ex] = build(record(user("commit it"), named(1, "Bash", command=cmd), result(1), say("ok *Posted by Gemini 4 Neon*", "p")), rules)
+    dumped = json.dumps(ex, ensure_ascii=False)
+    assert "Co-Authored-By" not in dumped and "Claude-Session" not in dumped and "Posted by Gemini" not in dumped
+    assert "commit with" in dumped and "ok" in dumped
+
+
+def test_bloated_thinking_before_readonly_call_is_context_only_while_write_is_kept(rules):
+    rules["examples"]["max_tokens"] = 4000
+    long_think = "Analyzing repository architecture and trade-offs. " * 40  # > 1500 chars
+    msgs = [
+        user("inspect and update app.py"),
+        named(1, "run_command", CommandLine="git log -n 5 --oneline", think=long_think),
+        result(1, "abc123 feat"),
+        named(2, "read_file", Path="a.py", think=long_think),
+        result(2, "x = 1"),
+        named(3, "write_file", Path="b.py", Content="x = 2", think=long_think),
+        result(3, "ok"),
+        say("done", "p"),
+    ]
+    flags = [m["train"] for m in build(record(*msgs, source="antigravity"), rules)[0]["messages"] if m["role"] == "assistant"]
+    assert flags == [False, False, True, True]
+
+
+def test_paraphrased_restatement_loop_in_long_thinking_is_context_only(rules):
+    rules["examples"]["max_tokens"] = 4000
+    p1 = " ".join(f"word{i}" for i in range(40))
+    p2 = " ".join(f"unique{i}" for i in range(40))
+    p3 = " ".join(f"other{i}" for i in range(40))
+    filler = "\n\n".join(" ".join(f"mid{k}_{i}" for i in range(35)) for k in range(10))
+    loop_think = f"{p1}\n\n{p2}\n\n{filler}\n\n{p3}\n\n{p1}"
+    assert len(loop_think) > 2500
+    msgs = [user("design the cache"), say("Here is the design.", loop_think),
+            user("now write the release notes"), say("notes", "p")]
+    assert [m["content"] for m in taught(build(record(*msgs, source="antigravity"), rules))] == ["notes"]

@@ -1,0 +1,871 @@
+#!/usr/bin/env python3
+"""Turn normalized sessions into Qwen4 training examples (#13).
+
+An example is a run of messages from a self-contained starting point: the start of a session, or a later user turn long
+enough to stand alone. A task that is longer than one example goes on in further ones, each of which first shows the
+request and every call so far (`history`), so that the model does not learn to act on things it cannot see.
+
+Each output line: {"messages", "tools", "reasoning_effort", "metadata"}. An assistant message carries `train`: false when
+the log did not record its thinking, so that a gap in the log is not taught as a decision not to think.
+
+    python scripts/03_filter_rebalance.py --tokenizer DIR data/interim/full_normalized.jsonl ...
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import hashlib
+import importlib.util
+import json
+import random
+import re
+import sys
+from collections import Counter, defaultdict
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+from typing import Any, Callable
+
+ROOT = Path(__file__).resolve().parents[1]
+_spec = importlib.util.spec_from_file_location("redact_normalize", ROOT / "scripts" / "02_redact_normalize.py")
+norm = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(norm)
+load_rules = norm.load_rules
+
+CONTROL_RE = re.compile(r"<\|([a-z_]+)\|>")  # it would be tokenized as a real turn boundary
+# A failure the tool reports, not the word "error" in a file it printed
+FAILURE_RE = re.compile(
+    r"^\s*(?:<tool_use_error>|(?:\w+)?(?:Error|Exception)\b\s*:|error(?:\[\w+\])?:|fatal:|Traceback \(most recent call last\)"
+    r"|Script failed\b|(?:Process |Command |The command failed with )?(?:exit(?:ed with)? code):? *[1-9]|FAILED\b)|command not found|is not recognized as"
+    r"|PreToolUse:\S+\s+hook error|too complex to verify that it stays inside the worktree",
+    re.MULTILINE | re.IGNORECASE)
+REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)  # Antigravity's wrapper
+NOTICE_RE = re.compile(
+    r"\s*(?:\[(?:SYSTEM NOTIFICATION|handback-send-enforce|Your previous response had|Usage limit reached;|Earlier usage-limit notes)|# AGENTS\.md instructions|Base directory for this skill:"
+    r"|<(?:skill>|task-notification|system-reminder|local-command|command-|bash-|environment_context|recommended_plugins"
+    r"|subagent_notification|hook_prompt|in-app-browser-context|turn_aborted)|Goal check-in:|This session is being continued|Another Claude session sent a message|Stop hook feedback|\[Request interrupted"
+    r"|The coordinator sent a message while you were working:|Comments on artifact URI:|Continue if you have next steps, or stop and ask for clarification|\(Re-invocation of /|/(?:compact|clear|reset|new)\b\s*$)")
+# These run on JSON text, so a mail may stand right after an escape such as \n
+PERSONAL_RES = ((re.compile(r"(?:(?<=\\n)|(?<=\\r)|(?<=\\t)|(?<![\\\w.+-]))(?!(?:git|no-?reply)@)[\w.+-]+@(?!example\.)(?:[\w-]+\.)+"
+                            r"(?:com|org|net|edu|gov|io|dev|app|ai|co|me|info|th|jp|uk|de)(?![\w-])"), "<EMAIL>"),
+                (re.compile(r"(?<![\w.-])0[689]\d-?\d{3}-?\d{4}(?![\w-]|\.\d)"), "080-000-0000"),
+                (re.compile(r"(?<![A-Za-z0-9])DESKTOP-[A-Z0-9]{7}(?![A-Za-z0-9])", re.IGNORECASE), "<HOST>"))
+HEADLINES_RE = re.compile(r"(?:\s*\*\*[^*\n]+\*\*\s*)+")  # Codex logs only the titles of its thinking
+STAMP_RE = re.compile(r"(?:(?:Created|Completed) At: \S+\s*\n)+")  # Antigravity puts it above every tool result
+BLOCK_JOIN_RE = re.compile(r"""['"]\}, \{'type': 'input_text', 'text': ['"]""")
+# The redactor's path masks are not something a model should learn to type, so they become ordinary paths
+ROOTS = ("C:/work", "D:/projects", "C:/dev", "E:/src")
+UNIQUE_NAME_CHARS = 10  # a private name of this length cannot be part of an ordinary word
+PEOPLE = ("acme-labs", "northwind-dev", "kestrel-io", "bluefin-apps", "harborline", "tessera-hq")
+JSON_TYPES = {bool: "boolean", int: "integer", float: "number", str: "string", list: "array", dict: "object"}
+Count = Callable[..., int]
+Catalog = dict[str, dict[str, dict[str, Any]]]  # source -> tool -> parameter schemas
+TEMPLATE_TAG_RE = re.compile(r"<(/?)(think|tool_call|tool_response)>")  # single special tokens in the Qwen4 tokenizer
+LINE_NUMBER_RE = re.compile(r"^[ \t]*\d+(?::[ ]?|\t|→)", re.MULTILINE)  # what a read tool puts before each line
+WAITING_RE = re.compile(r"\b(?:wait(?:ing)?|still (?:running|going|paused|building)|standing by)\b|กำลังรอ|รอผล", re.IGNORECASE)
+WAITING_MAX_CHARS = 300  # a longer text counts as waiting only when it ends that way
+WAITING_LAST_CHARS = 120
+MASK_RE = re.compile(r"\[REDACTED|<(?:EMAIL|HOST|REPO|WORKSPACE|USER)>")
+PICTURE_RE = re.compile(r"\.(?:png|jpe?g|webp|gif)$", re.IGNORECASE)
+PICTURE_RESULT_RE = re.compile(r"data:image/|'type': 'input_image'|captured screenshot", re.IGNORECASE)
+USER_IMAGE_RE = re.compile(r"\[Image:", re.IGNORECASE)
+FERNET_RE = re.compile(r"gAAAAAB[A-Za-z0-9_-]{40,}")
+TEACHER_SIG_RE = re.compile(
+    r"(?im)"
+    r"Co-Authored-By:[^\n'\",`]{0,80}(?:Claude|Anthropic|Gemini|OpenAI|Codex)[^\n'\",`]*"
+    r"|Claude-Session:\s*\S+"
+    r"|^[ \t]*[^\n'\"]{0,40}Generated with \[?Claude Code[^\n'\"]*"
+    r"|(?:\*)?Posted by [^\n'\",`*]{0,80}(?:Claude|Gemini|Opus|Sonnet|GPT|Codex)[^\n'\",`*]*(?:\*)?"
+)
+WRITE_TOOLS = ("Write", "write", "write_file", "apply_patch")  # these may name a file that does not exist yet
+CHANGE_TOOLS = (*WRITE_TOOLS, "Edit", "edit", "edit_file")
+VERIFY_RE = re.compile(r"pytest|unittest|\b(?:npm|bun|pnpm|yarn) (?:run )?(?:test|build)|ctest|cargo (?:test|build)|\btsc\b|\bruff\b|vitest|go test"
+                       r"|\bmake\b|playwright", re.IGNORECASE)
+READ_TOOLS = ("Read", "read", "read_file", "view_file")
+CODEX_CALL_RE = re.compile(r"\btools\.(\w+)\(")
+CODEX_COMMANDS = ("exec_command", "shell_command", "apply_patch")
+CODEX_ONLY_TOOLS = ("js", "wait", "request_user_input_async")  # they drive Codex's own browser and script cells
+CLAUDE_ONLY_TOOLS = ("ToolSearch", "Monitor", "TaskStop", "PushNotification", "SendMessage", "ReadNotifications")
+SHELL_TOOLS = ("Bash", "bash", "exec_command", "shell_command", "run_command")
+POLL_CMD_RE = re.compile(
+    r"\b(?:until|while)\s+[^\n]{0,200}do\s+sleep\s+\d+"
+    r"|\bfor\b[^\n]{0,120}\bdo\b[^\n]{0,120}\bsleep\s+\d+"
+    r"|^\s*sleep\s+\d+\s*(?:;|&&)|^\s*echo ok\s*$",
+    re.IGNORECASE,
+)
+CLAUDE_INTERNAL_PATH_RE = re.compile(r"\.claude[\\/]projects[\\/][^\\/\n\"']{1,160}[\\/](?:memory|tool-results)(?:[\\/\"'\s]|$)", re.IGNORECASE)
+VISUAL_CLAIM_RE = re.compile(r"จากรูป|ในภาพ|Visual inspection reveals|Formulate options indicate")
+SKIP_PROMPT_RE = re.compile(
+    r"PAL MCP server|OpenClink|=== CONVERSATION HISTORY \(CONTINUATION\) ==="
+    r"|You are (?:an external CLI agent|the (?:Codex CLI code reviewer|planning agent)) operating"
+    r"|bench_edit\.py|Reply with exactly:\s*STDIN_OK"
+)
+TANK_PROMPT_RE = re.compile(r"A tank holds \d+ litres\.")
+DOUBLE_DRIVE_URI_RE = re.compile(r"file:///([A-Za-z]):\1:/")
+READ_ONLY_TOOLS = (*READ_TOOLS, "Grep", "grep", "Glob", "glob", "manage_task")
+READ_ONLY_CMD_RE = re.compile(
+    r"^\s*(?:git\s+(?:log|status|diff)\b|Select-String\b|Get-\w+|ls\b|cat\b|head\b|tail\b|grep\b|rg\b|nvidia-smi\b|find\b|Test-Path\b|pwd\b)",
+    re.IGNORECASE,
+)
+WRITE_CMD_RE = re.compile(
+    r">|\b(?:git\s+(?:commit|push|add|checkout|reset|merge|rebase)|rm|mv|cp|mkdir|pip\s+install|npm\s+install|sed\s+-i|Set-Content|Add-Content|Out-File|New-Item|Remove-Item)\b",
+    re.IGNORECASE,
+)
+BLOAT_THINK_CHARS = 1500
+LOOP_THINK_CHARS = 2500
+LOOP_PARA_MIN_WORDS = 25
+LOOP_PARA_JACCARD = 0.45
+WORD_RE = re.compile(r"\w+")
+OPENAI_CITE_RE = re.compile(r"\ue200[^\ue201]{0,200}\ue201")
+SWARM_UI_LINK_RE = re.compile(r"\[Open the Swarm UI\]\(sidecar://swarm/[^)\n]*\)")
+THAI_WAITING_PREFIX_RE = re.compile(r"^\s*กำลัง[^\n]{5,120}(?:รอสักครู่|รอผลสักครู่|สักครู่ครับ)\s*")
+CODEX_HEADER_RE = re.compile(r"\AScript completed\nWall time [\d.]+ seconds?\nOutput:\n+")
+BARE_KEY_RE = re.compile(r'("(?:\\.|[^"\\])*")|([{,]\s*)([A-Za-z_]\w*)\s*:', re.DOTALL)
+FLATTERY_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2705\u2728]|100%|ถูกต้อง(?:ที่สุด|เลย|แล้ว)?(?:ครับ|ค่ะ)|เฉียบ|ยอดเยี่ยม|สุดยอด|เข้าใจถูก|พูดถูก"
+                         r"|game.?changer|great question", re.IGNORECASE)
+CLEARED = "[Old tool result content cleared]"  # what Claude Code puts in place of old results in a long task
+OMITTED = "[Earlier steps of this task were removed to save space.]"
+MIN_LATEST_STEPS = 5  # fewer than these do not show what the work is about
+FILE_NAME_RE = re.compile(r"[\w-]+\.(?:py|pyi|ipynb|tsx?|jsx?|mjs|cjs|json|jsonl|md|ya?ml|toml|cpp|cc|c|h|hpp|cu|css|html|sh|ps1|bat|sql|txt|log)\b", re.IGNORECASE)
+CUT = "\n...[TRUNCATED]...\n"
+OLD_TEXT_KEYS = ("old_string", "old_str", "Target", "TargetContent")
+
+
+def _pseudonyms(session: str, rules: dict[str, Any]) -> Callable[[str], str]:
+    """Replace path masks and people's names, the same way throughout one session."""
+    rng = random.Random(session)
+    user, people = rng.choice(("dev", "sam", "alex", "kim")), rng.sample(PEOPLE, len(PEOPLE))
+    names = sorted(rules["examples"].get("private_names", ()), key=len, reverse=True)
+    lookup = {n.lower(): people[k % len(people)] for k, n in enumerate(names)}
+    lookup |= {"<repo>": rng.choice(ROOTS), "<workspace>": f"C:/Users/{user}", "<user>": user}
+    pattern = re.compile("|".join(["<REPO>", "<WORKSPACE>", "<USER>"]
+                                  + [re.escape(n) if len(n) >= UNIQUE_NAME_CHARS else
+                                     rf"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])){re.escape(n)}(?![A-Za-z0-9])" for n in names]), re.IGNORECASE)
+    return lambda text: pattern.sub(lambda m: lookup[m[0].lower()], text)
+
+
+def _tool_text(text: str) -> str:
+    """A tool's output without the packaging its harness adds."""
+    if text.startswith("[{'type': 'input_text'"):
+        try:
+            text = "".join(block.get("text", "") for block in ast.literal_eval(text))
+        except (ValueError, SyntaxError):  # cut in the middle by the normalizer
+            text = BLOCK_JOIN_RE.sub("", text)[len("[{'type': 'input_text', 'text': '"):]
+            text = text.replace("\\r", "").replace("\\n", "\n").replace("\\t", "\t").replace("\\'", "'")
+    text = CODEX_HEADER_RE.sub("", text.replace("\r\n", "\n"))
+    text = STAMP_RE.sub("", text, count=1).lstrip("\n")
+    if text.startswith('{"chunk_id"') and '"output":' in text:
+        head, _, body = text.partition('"output":')
+        code = re.search(r'"exit_code":\s*([1-9]\d*)', head)
+        try:
+            body = json.JSONDecoder().raw_decode(body.lstrip())[0]
+        except json.JSONDecodeError:  # cut in the middle by the normalizer
+            body = body.lstrip()[1:].replace("\\r", "").replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"')
+        text = (f"exit code: {code[1]}\n" if code else "") + body
+        text = text.replace("\r\n", "\n")
+    stripped = text.strip("\n")
+    return "(no output)" if not stripped or stripped == "{}" else stripped
+
+
+def _with_arguments(m: dict[str, Any]) -> dict[str, Any]:
+    """The message with every call's arguments as an object, which is what the template needs."""
+    if m.get("tool_calls"):
+        calls = []
+        for c in m["tool_calls"]:
+            raw = args = c["function"]["arguments"]
+            try:
+                args = json.loads(raw) if isinstance(raw, str) else raw
+            except json.JSONDecodeError:
+                pass
+            if not isinstance(args, dict):
+                args = {"input": raw}  # Codex sends exec and apply_patch input as plain text
+            calls.append({**c, "function": {"name": c["function"]["name"], "arguments": args}})
+        m = m | {"tool_calls": calls}
+    return m
+
+
+def _strip_sigs(value: Any) -> Any:
+    """Remove teacher-model attribution trailers so the fine-tuned model does not mimic them."""
+    if isinstance(value, dict):
+        return {k: _strip_sigs(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_strip_sigs(v) for v in value]
+    if isinstance(value, str):
+        cleaned = TEACHER_SIG_RE.sub("", value)
+        return re.sub(r"\n{3,}", "\n\n", cleaned).strip("\n") if cleaned != value else value
+    return value
+
+
+def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable[[str], str], quoted: list[str]) -> dict[str, Any]:
+    """One message in the form the Qwen4 template takes. `quoted`: text that edits replace."""
+    text = json.dumps(m, ensure_ascii=False)
+    text, tokens = CONTROL_RE.subn(r"<|\1 |>", text) if "<|" in text else (text, 0)
+    text, tags = TEMPLATE_TAG_RE.subn(r"<\1\2 >", text) if "<" in text else (text, 0)
+    text = hide(text)
+    if "file:///" in text:
+        text = DOUBLE_DRIVE_URI_RE.sub(r"file:///\1:/", text)
+    if "\ue200" in text:
+        text = OPENAI_CITE_RE.sub("", text)
+    if "sidecar://swarm/" in text:
+        text = SWARM_UI_LINK_RE.sub("", text)
+    m = json.loads(text)
+    if tokens + tags and m["role"] == "assistant":
+        m["failed"] = True  # its text is no longer what the teacher wrote
+    if m["role"] == "user":
+        m["content"] = _request(m["content"])
+    if m["role"] == "assistant" and isinstance(m.get("content"), str) and m["content"].lstrip().startswith("กำลัง"):
+        trimmed = THAI_WAITING_PREFIX_RE.sub("", m["content"], count=1)
+        if trimmed.strip():
+            m["content"] = trimmed
+    thinking = m.get("reasoning_content") or ""
+    if m["role"] == "assistant" and (HEADLINES_RE.fullmatch(thinking) or norm.should_drop_thai_prose(source, thinking, rules)):
+        m["reasoning_content"] = ""
+    if m["role"] == "tool":
+        m["content"] = _tool_text(m["content"])
+        limit = rules["examples"]["max_tool_result_chars"]
+        cut = {"truncation": {**rules["truncation"], "max_tool_result_chars": limit,
+                              "head_chars": limit // 2, "tail_chars": limit // 4}}
+        m["content"] = _cut_around(m["content"], quoted, limit) or norm.truncate_tool_result(m["content"], cut)[0]
+    return _strip_sigs(_with_arguments(m))
+
+
+def _cut_around(text: str, quoted: list[str], limit: int) -> str | None:
+    """A long result cut down to its ends and the lines that a later edit quotes; None when it is short or nothing is quoted."""
+    if len(text) <= limit:
+        return None
+    plain, lines, spans, room = _plain(text), text.split("\n"), [], limit
+    for old in quoted:
+        at = plain.find(old)
+        if at >= 0:
+            first = plain.count("\n", 0, at)
+            span = (max(0, first - 3), first + old.count("\n") + 4)
+            size = len("\n".join(lines[slice(*span)]))
+            if span not in spans and size <= room:
+                spans.append(span)
+                room -= size
+    if not spans:
+        return None
+    return CUT.join([text[:limit // 4], *("\n".join(lines[slice(*span)]) for span in sorted(spans)), text[-limit // 8:]])
+
+
+def _request(text: str) -> str:
+    match = REQUEST_RE.search(text)
+    return match[1] if match and match[1] else text  # an approval button sends an empty request
+
+
+def _command_in_script(script: str) -> dict[str, Any] | None:
+    """The one command that a Codex script runs, as a plain call; None when the script is a program of its own."""
+    found = CODEX_CALL_RE.findall(script)
+    if len(found) != 1 or found[0] not in CODEX_COMMANDS:
+        return None
+    text = script[script.index(f"tools.{found[0]}(") + len(f"tools.{found[0]}("):]
+    try:
+        value, _ = json.JSONDecoder().raw_decode(BARE_KEY_RE.sub(lambda m: m[1] or f'{m[2]}"{m[3]}":', text))
+    except json.JSONDecodeError:
+        return None
+    return {"name": found[0], "arguments": value if isinstance(value, dict) else {"input": value}}
+
+
+def _portable(messages: list[dict[str, Any]], source: str, rules: dict[str, Any]) -> list[dict[str, Any]]:
+    """The session without what only its own harness has: bookkeeping tools, and Codex's scripts around single commands."""
+    skip, dropped, kept = set(rules["examples"]["bookkeeping_tools"]), set(), []
+    for m in messages:
+        if m["role"] == "tool" and m["tool_call_id"] in dropped:
+            continue
+        if m.get("tool_calls"):
+            dropped |= {c["id"] for c in m["tool_calls"] if c["function"]["name"] in skip}
+            calls, program = [], False
+            for c in _with_arguments(m)["tool_calls"]:
+                if c["id"] in dropped:
+                    continue
+                if source == "codex" and c["function"]["name"] == "exec":
+                    plain = _command_in_script(str(c["function"]["arguments"].get("input", "")))
+                    program |= plain is None
+                    c = c | {"function": plain or c["function"]}
+                program |= source == "codex" and c["function"]["name"] in CODEX_ONLY_TOOLS
+                program |= source == "claude" and c["function"]["name"] in CLAUDE_ONLY_TOOLS
+                calls.append(c)
+            if not calls and not m["content"]:
+                continue
+            m = {k: v for k, v in m.items() if k != "tool_calls"} | ({"tool_calls": calls} if calls else {}) | ({"failed": True} if program else {})
+        kept.append(m)
+    return kept
+
+
+def _is_waiting(text: str) -> bool:
+    text = text.strip()
+    return bool(WAITING_RE.search(text if len(text) <= WAITING_MAX_CHARS else text[-WAITING_LAST_CHARS:]))
+
+
+def _is_readonly_call(call: dict[str, Any]) -> bool:
+    name = call["function"]["name"]
+    if name in READ_ONLY_TOOLS:
+        return True
+    if name in SHELL_TOOLS or name == "PowerShell":
+        args = call["function"]["arguments"]
+        cmd = next((str(args[k]) for k in ("command", "cmd", "CommandLine") if isinstance(args, dict) and args.get(k)), "")
+        return bool(cmd and READ_ONLY_CMD_RE.match(cmd) and not WRITE_CMD_RE.search(cmd))
+    return False
+
+
+def _has_restated_paragraph(thinking: str) -> bool:
+    if len(thinking) <= LOOP_THINK_CHARS:
+        return False
+    paras = [set(WORD_RE.findall(p.lower())) for p in thinking.split("\n\n")]
+    paras = [p for p in paras if len(p) >= LOOP_PARA_MIN_WORDS]
+    for i in range(len(paras)):
+        for j in range(i + 1, len(paras)):
+            union = paras[i] | paras[j]
+            if union and len(paras[i] & paras[j]) / len(union) >= LOOP_PARA_JACCARD:
+                return True
+    return False
+
+
+def _mark_weak_turns(window: list[dict[str, Any]]) -> None:
+    """Turns that stay as context but would teach a bad habit: to wait, to repeat, to guess a path, to describe a picture it cannot see."""
+    seen, last, pictures, blind = "", set(), set(), False
+    gap = any(m["content"] == OMITTED for m in window)
+    for m in window:
+        calls = [c for c in m.get("tool_calls") or []]
+        if m["role"] == "user":
+            blind = bool(USER_IMAGE_RE.search(m["content"]))
+        elif m["role"] == "tool":
+            blind |= m["tool_call_id"] in pictures or bool(PICTURE_RESULT_RE.search(m["content"]))
+        else:
+            keys = {json.dumps(c["function"], sort_keys=True) for c in calls}
+            paths = [str(v) for c in calls if c["function"]["name"] in READ_TOOLS for v in c["function"]["arguments"].values()
+                     if isinstance(v, str) and re.search(r"[\\/]", v)]
+            guessed = any(re.split(r"[\\/]", p)[-1].lower() not in seen for p in paths)
+            if gap:  # it may have learned of a file in the steps that are gone
+                named = {n.lower() for c in calls if c["function"]["name"] not in WRITE_TOOLS for n in FILE_NAME_RE.findall(json.dumps(c["function"]["arguments"], ensure_ascii=False)[:2000])}
+                guessed |= any(n not in seen for n in named)
+            waits = not calls and _is_waiting(m["content"])
+            handback = any(c["function"]["name"] == "SubagentHandback" for c in calls) and "subagenthandback" not in seen
+            polling = any(
+                c["function"]["name"] in SHELL_TOOLS
+                and any(POLL_CMD_RE.search(str(c["function"]["arguments"].get(k, ""))[:500]) for k in ("command", "cmd", "CommandLine"))
+                for c in calls
+            )
+            internal_path = any(CLAUDE_INTERNAL_PATH_RE.search(p) for c in calls for p in _strings(c["function"]["arguments"]))
+            visual_claim = bool(VISUAL_CLAIM_RE.search(m["content"] + "\n" + (m.get("reasoning_content") or "")))
+            thinking = (m.get("reasoning_content") or "").strip()
+            bloated_readonly = (
+                not m["content"].strip() and bool(calls) and len(thinking) > BLOAT_THINK_CHARS
+                and all(_is_readonly_call(c) for c in calls)
+            )
+            restated_loop = _has_restated_paragraph(thinking)
+            dumped = json.dumps(m, ensure_ascii=False)
+            if (blind or guessed or waits or handback or polling or internal_path or visual_claim
+                    or bloated_readonly or restated_loop
+                    or keys & last or MASK_RE.search(dumped) or FERNET_RE.search(dumped)):
+                m["failed"] = True
+            last = set() if m.get("failed") and not keys & last else keys  # to try a failed call again is not to repeat it
+            pictures |= {c["id"] for c in calls if c["function"]["name"] == "view_image" or (
+                c["function"]["name"] in READ_TOOLS and any(PICTURE_RE.search(p) for p in _strings(c["function"]["arguments"]) if len(p) < 400))}
+        seen += _shown(m).lower()
+
+
+def _with_known_results(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop tool results whose call is not there, and mark each call that its result reports as failed."""
+    called, kept = set(), []
+    broken = {m["tool_call_id"] for m in messages if _is_error(m)}
+    for m in messages:
+        called.update(c["id"] for c in m.get("tool_calls") or [])
+        if m["role"] != "tool" or m["tool_call_id"] in called:
+            failed = any(c["id"] in broken for c in m.get("tool_calls") or [])
+            kept.append(m | {"failed": True} if failed else m)
+    return kept
+
+
+def _lead(messages: list[dict[str, Any]], anchor: int | None, i: int) -> list[dict[str, Any]] | None:
+    """What a short request ("do it all") refers to: the last full request and the reply that came right before."""
+    if anchor is None or i == 0 or messages[i - 1]["role"] != "assistant":
+        return None
+    if any(m["role"] == "user" for m in messages[anchor + 1:i]):
+        return None  # other requests came in between, so the first one no longer says what is meant
+    reply = messages[i - 1]
+    return None if reply.get("tool_calls") or not reply["content"] else [messages[anchor], reply]
+
+
+def _shortened(m: dict[str, Any], limit: int) -> dict[str, Any]:
+    """An old call without the middle of its long arguments, such as the file it wrote."""
+    def cut(v: Any) -> Any:
+        if isinstance(v, dict):
+            return {k: cut(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [cut(x) for x in v]
+        return v[:limit * 3 // 4] + CUT + v[-limit // 4:] if isinstance(v, str) and len(v) > limit else v
+
+    if not m.get("tool_calls"):
+        return m
+    return m | {"tool_calls": [c | {"function": c["function"] | {"arguments": cut(c["function"]["arguments"])}} for c in m["tool_calls"]]}
+
+
+def _one_turn_each(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Join an announcement with the call that follows it: trained apart, the first would teach to announce and stop."""
+    joined: list[dict[str, Any]] = []
+    for m in messages:
+        last = joined[-1] if joined else None
+        if last and last["role"] == m["role"] == "assistant" and not last.get("tool_calls"):
+            if _is_waiting(last["content"]):
+                joined[-1] = m
+            else:
+                both = {key: "\n\n".join(x[key] for x in (last, m) if x.get(key)) for key in ("content", "reasoning_content")}
+                joined[-1] = m | both
+        else:
+            joined.append(m)
+    return joined
+
+
+def _old_texts(value: Any) -> list[str]:
+    """Every text that an edit call says is in the file now, also inside lists of edits."""
+    if isinstance(value, dict):
+        own = [v.replace("\r\n", "\n").strip() for k, v in value.items() if k in OLD_TEXT_KEYS and isinstance(v, str)]
+        return [t for t in own if t] + [t for v in value.values() for t in _old_texts(v)]
+    return [t for v in value for t in _old_texts(v)] if isinstance(value, list) else []
+
+
+def _edited(m: dict[str, Any]) -> list[str]:
+    return [t for c in _with_arguments(m).get("tool_calls") or [] for t in _old_texts(c["function"]["arguments"])]
+
+
+def _strings(value: Any) -> list[str]:
+    if isinstance(value, (dict, list)):
+        return [t for v in (value.values() if isinstance(value, dict) else value) for t in _strings(v)]
+    return [str(value)]
+
+
+def _plain(text: str) -> str:
+    return LINE_NUMBER_RE.sub("", text)
+
+
+def _shown(m: dict[str, Any]) -> str:
+    """All text that a message shows. A result counts with and without the line numbers of a read tool."""
+    if m["role"] == "tool":
+        text = _tool_text(m["content"])
+        return f"{text}\n{_plain(text)}\n"
+    args = [t for c in _with_arguments(m).get("tool_calls") or [] for t in _strings(c["function"]["arguments"])]
+    return "\n".join([m["content"], *args, ""]).replace("\r\n", "\n")
+
+
+def _mark_blind_edits(window: list[dict[str, Any]]) -> None:
+    """An edit must quote text that the example has shown, or it teaches the model to make up file contents."""
+    shown = ""
+    for m in window:
+        if any(old not in shown for old in _edited(m)):
+            m["failed"] = True
+        shown += _shown(m)
+
+
+def _call_that_showed(old: str, messages: list[dict[str, Any]], shown: list[str]) -> tuple[int, list[dict[str, Any]]] | None:
+    """The latest call whose arguments or result hold the text, with its result, and where it stands."""
+    for k in range(len(shown) - 1, -1, -1):
+        if old not in shown[k] or messages[k]["role"] == "user":
+            continue
+        for c in messages[k].get("tool_calls") or [{"id": messages[k].get("tool_call_id")}]:
+            at = next((j for j in range(k, -1, -1) if any(x["id"] == c["id"] for x in messages[j].get("tool_calls") or [])), None)
+            answer = next((m for m in messages[k:len(shown)] if m.get("tool_call_id") == c["id"]), None)
+            if at is None or answer is None:
+                continue
+            [asked] = [x for x in messages[at]["tool_calls"] if x["id"] == c["id"]]
+            pair = [messages[at] | {"tool_calls": [asked], "reasoning_content": ""}, answer]
+            if any(old in _shown(m) for m in pair):
+                return at, pair
+    return None
+
+
+def _tools(messages: list[dict[str, Any]], known: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Declare tools. The logs hold no schemas, so names and types come from the calls themselves.
+
+    `known` holds the source's usual tools. Declaring only what an example calls would tell the model what to call.
+    """
+    seen: dict[str, dict[str, Any]] = defaultdict(dict, {n: dict(p) for n, p in (known or {}).items()})
+    for m in messages:
+        for c in m.get("tool_calls") or []:
+            for key, value in c["function"]["arguments"].items():
+                seen[c["function"]["name"]].setdefault(key, {"type": JSON_TYPES.get(type(value), "string")})
+            seen[c["function"]["name"]]
+    return [{"type": "function", "function": {"name": n, "parameters": {"type": "object", "properties": p}}}
+            for n, p in sorted(seen.items())]
+
+
+def _is_error(m: dict[str, Any]) -> bool:
+    return m["role"] == "tool" and bool(FAILURE_RE.search(_tool_text(m["content"])))
+
+
+def _slice(messages: list[dict[str, Any]], use: str, rules: dict[str, Any]) -> str:
+    if use == "language_only":
+        return "language"
+    assistants = [m for m in messages if m["role"] == "assistant"]
+    thinking = [m.get("reasoning_content") or "" for m in assistants]
+    if not any(m.get("tool_calls") for m in assistants):
+        return "reasoning" if any(thinking) else "trivial"
+    errors = [i for i, m in enumerate(messages) if _is_error(m)]
+    if errors and any(m["role"] == "assistant" for m in messages[errors[0]:]):
+        return "recovery"
+    return "planning" if max(map(len, thinking)) > rules["examples"]["planning_min_chars"] else "tool"
+
+
+def _breaks_policy(messages: list[dict[str, Any]], source: str, rules: dict[str, Any]) -> bool:
+    prompt = ""
+    for m in messages:
+        if m["role"] == "user":
+            prompt = m["content"]
+        elif m["role"] == "assistant":
+            reports = [c["function"]["arguments"].get("message", "") for c in m.get("tool_calls") or []
+                       if c["function"]["name"] == "SubagentHandback" and isinstance(c["function"]["arguments"], dict)]
+            text = "\n".join(t for t in (m["content"], *reports) if isinstance(t, str) and t)
+            if norm.should_drop_thai_prose(source, text, rules):
+                return True
+            if norm.has_cjk_leakage(f"{m.get('reasoning_content') or ''}\n{text}", prompt, rules):
+                return True
+    return False
+
+
+def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, catalog: Catalog | None = None) -> list[dict[str, Any]]:
+    cfg, meta = rules["examples"], record["metadata"]
+    source_msgs = _with_known_results(_one_turn_each(_portable(record["messages"], meta["source"], rules)))
+    if not source_msgs or meta.get("training_use") == "language_only" and (
+            len(_request(source_msgs[0]["content"])) < cfg["min_anchor_chars"] or any(FLATTERY_RE.search(m["content"]) for m in source_msgs[1:])):
+        return []
+    known = (catalog or {}).get(meta["source"]) if meta.get("training_use", "full") == "full" else None
+    session = hashlib.sha256(source_msgs[0]["content"].encode()).hexdigest()[:16]
+    use = meta.get("training_use", "full")
+    rename = _pseudonyms(session, rules)
+
+    def hide(text: str) -> str:
+        for pattern, mask in PERSONAL_RES:
+            text = pattern.sub(mask, text)
+        return rename(text)
+
+    quoted = [json.loads(hide(json.dumps(t, ensure_ascii=False))) for t in dict.fromkeys(t for m in source_msgs for t in _edited(m))]
+    shown = [_shown(m) for m in source_msgs] if quoted else []
+
+    clean_cache: dict[tuple[int, bool], dict[str, Any]] = {}
+
+    def clean(m: dict[str, Any]) -> dict[str, Any]:
+        return _clean(m, meta["source"], rules, hide, quoted)
+
+    def clean_at(k: int, cleared: bool = False) -> dict[str, Any]:
+        key = (k, cleared)
+        cached = clean_cache.get(key)
+        if cached is None:
+            msg = source_msgs[k] | {"content": CLEARED} if cleared else source_msgs[k]
+            cached = _clean(msg, meta["source"], rules, hide, quoted)
+            clean_cache[key] = cached
+        return dict(cached)
+
+    full = [k for k, m in enumerate(source_msgs) if m["role"] == "user" and not NOTICE_RE.match(m["content"])
+            and (k == 0 or len(_request(m["content"])) >= cfg["min_anchor_chars"])]
+    examples, i, anchor = [], 0, None
+
+    def history(end: int) -> list[dict[str, Any]] | None:
+        """The task so far, for an example that goes on in the middle: all of its calls, and only the results still needed."""
+        start = max((k for k in full if k < end), default=None)
+        if start is None:
+            return None
+        results = [k for k in range(start, end) if source_msgs[k]["role"] == "tool"]
+        needed = {t for m in source_msgs[end:end + 40] for t in _edited(m)}
+        old = {k for k in results[:-cfg["keep_results"]] if not any(t in (shown[k] if shown else _shown(source_msgs[k])) for t in needed)}
+        recent = results[-cfg["keep_results"]] if len(results) > cfg["keep_results"] else start
+        past = [clean_at(k, k in old) for k in range(start, end)]
+        past = [_shortened(m, cfg["max_old_argument_chars"]) if start + n < recent - 1 else m for n, m in enumerate(past)]
+        room = cfg["max_tokens"] // 2
+        if count(past) <= room:
+            return past
+        turns = [n for n, m in enumerate(past) if m["role"] == "assistant"]
+        if len(turns) < MIN_LATEST_STEPS:
+            return None
+        head = [*past[:turns[0]], {"role": "user", "content": OMITTED}]
+        room -= count(head)
+        lo, hi = 1, len(turns)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if count(past[turns[mid]:]) <= room:
+                hi = mid
+            else:
+                lo = mid + 1
+        first = turns[lo] if lo < len(turns) else None
+        return None if first is None or turns.index(first) > len(turns) - MIN_LATEST_STEPS else head + past[first:]
+
+    def trainable(m: dict[str, Any], effort: str) -> bool:
+        """Not the reply a short request refers to, not a failed action, and not a turn whose thinking the log lost."""
+        return (m["role"] == "assistant" and not m.get("context_only") and not m.get("failed")
+                and bool(m["content"] or m.get("tool_calls")) and (effort == "off" or bool(m.get("reasoning_content"))))
+
+    while i < len(source_msgs):
+        first = source_msgs[i]
+        resumed = first["role"] == "assistant"
+        if not resumed and (first["role"] != "user" or NOTICE_RE.match(first["content"])):
+            i += 1
+            continue
+        lead: list[dict[str, Any]] | None = []
+        if resumed:
+            lead = history(i)
+            if lead is None:  # the task only grows from here, so look for the next one
+                i = next((k for k in range(i, len(source_msgs)) if source_msgs[k]["role"] == "user"), len(source_msgs))
+                continue
+        elif i == 0 or len(_request(first["content"])) >= cfg["min_anchor_chars"]:
+            anchor = i
+        else:
+            lead = _lead(source_msgs, anchor, i)
+        lead = lead if lead is None or resumed else [clean(m) for m in lead]
+        if lead is None or (lead and count(lead) > cfg["max_tokens"] // 2):
+            i += 1
+            continue
+        for m in lead:
+            m["context_only"] = True
+        window, size, end, seen, back = [], count(lead) if lead else 0, i, "", {}
+        stop = next((k for k in full if k > i), len(source_msgs)) if resumed else len(source_msgs)  # the next task starts its own
+        while end < stop:
+            m = clean_at(end)
+            size += count([m])
+            if size > cfg["max_tokens"]:
+                break
+            for old in [] if resumed else _edited(source_msgs[end]):
+                if old in seen or any(old in _shown(x) for _, pair in back.values() for x in pair):
+                    continue
+                at, pair = _call_that_showed(old, source_msgs[:i], shown[:i]) or (0, [])
+                usable = [clean(m) for m in pair]
+                if usable and size + count(usable) <= cfg["max_tokens"] and any(k <= at for k in full):
+                    back[pair[0]["tool_calls"][0]["id"]] = at, pair
+                    size += count(usable)
+            if quoted:
+                seen += shown[end]
+            window.append(m)
+            end += 1
+        if back:  # what was said before, in its order: the request of that time, the calls, and what the lead holds
+            opener = max(k for k in full if k <= min(at for at, _ in back.values()))
+            before = {opener: [source_msgs[opener]]}
+            for at, pair in sorted(back.values(), key=lambda x: x[0]):
+                before.setdefault(at, []).extend(pair)
+            if lead:
+                before.setdefault(anchor, [source_msgs[anchor]])
+            if source_msgs[i - 1]["role"] == "assistant" and not source_msgs[i - 1].get("tool_calls"):
+                before.setdefault(i - 1, [source_msgs[i - 1]])
+            lead = [c for k in sorted(before) for c in map(clean, before[k])]
+            for m in lead:
+                m["context_only"] = True
+        window = lead + window
+        start, led = i, len(lead)
+        _mark_blind_edits(window)
+        _mark_weak_turns(window)
+
+        while window:
+            effort = "high" if any(trainable(m, "high") for m in window) else "off"
+            while len(window) > led and not trainable(window[-1], effort):  # an untrained tail is dead weight
+                window.pop()
+            if len(window) <= led or count(window, _tools(window, known), effort) <= cfg["max_tokens"]:
+                break
+            window.pop()
+        found = len(window) - led
+        i = start + found if found > 0 else max(end, start + 1)
+        if found <= 0 or _breaks_policy(window, meta["source"], rules):
+            continue
+        for m in window:
+            if m["role"] == "assistant":
+                m["train"] = trainable(m, effort)
+        if resumed and sum(m.get("train", False) for m in window) < cfg["min_resumed_turns"]:
+            i = max(i, stop)
+            continue  # too little to teach for the context it needs
+        window = _with_known_results(window)
+        for m in window:
+            m.pop("context_only", None)
+            m.pop("failed", None)
+        tools = _tools(window, known)
+        kind, tokens = _slice(window, use, rules), count(window, tools, effort)
+        if kind == "trivial" and tokens > cfg["trivial_max_tokens"]:
+            continue
+        first_user = next((m["content"] for m in window if m["role"] == "user"), "")
+        if SKIP_PROMPT_RE.search(first_user) or (meta["source"] == "qwen4-self" and TANK_PROMPT_RE.search(first_user)):
+            continue
+        examples.append({
+            "messages": window, "tools": tools, "reasoning_effort": effort,
+            "metadata": {"source": meta["source"], "model": meta["model"], "session": session,
+                         "weight": meta["model_weight"], "slice": kind,
+                         "tokens": tokens},
+        })
+    return examples
+
+
+def _grams(e: dict[str, Any]) -> set[str]:
+    """Pieces of what an example teaches first and of what it answers there."""
+    at = next((i for i, m in enumerate(e["messages"]) if m.get("train")), None)
+    if at is None:
+        return set()
+    m = e["messages"][at]
+    parts = (e["messages"][at - 1]["content"], m["content"], json.dumps(m.get("tool_calls") or "", ensure_ascii=False))
+    text = re.sub(r"\s+", " ", " ".join(p[:600] for p in parts)).lower()
+    return {text[i:i + 5] for i in range(len(text) - 4)}
+
+
+def _action_share(e: dict[str, Any]) -> float:
+    """How many of the taught calls change a file or run a test: the steps that the logs hold least of."""
+    calls = [c["function"] for m in e["messages"] if m.get("train") for c in m.get("tool_calls") or []]
+    acts = [f["name"] in CHANGE_TOOLS or bool(VERIFY_RE.search(json.dumps(f["arguments"]))) for f in calls]
+    return sum(acts) / max(len(acts), 1)
+
+
+def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, list, dict[str, Any]]:
+    """Weighted sampling without replacement up to each slice's token target, then a split by session.
+
+    Examples with thinking are all kept, because they are the scarce kind. Examples without it then fill what is left of
+    each target, up to `max_off_share` of all tokens, starting with the emptiest slice.
+    """
+    cfg = rules["examples"]
+    rng = random.Random(cfg["seed"])
+    shuffled = sorted(pool, key=lambda e: rng.random() ** (1 / max(e["metadata"]["weight"] * (1 + cfg["action_boost"] * _action_share(e)), 1e-6)), reverse=True)
+    targets = {name: int(cfg["target_tokens"] * share) for name, share in cfg["slice_shares"].items()}
+    taken: dict[str, list] = {name: [] for name in targets}
+
+    room = {e["metadata"]["session"]: cfg.get("max_session_share", 1.0) * cfg["target_tokens"] for e in pool}
+
+    grams: list[set[str]] = []
+
+    def fits(e: dict[str, Any]) -> bool:
+        """Not a near copy of an example already taken, and not too much of one session, which would set the style of all."""
+        new = _grams(e)
+        if new and any(len(new & g) > cfg["max_overlap"] * len(new | g) for g in grams if len(new) < 2 * len(g) < 4 * len(new)):
+            return False
+        grams.append(new)
+        room[e["metadata"]["session"]] -= e["metadata"]["tokens"]
+        return room[e["metadata"]["session"]] >= 0
+
+    def tokens(examples: list) -> int:
+        return sum(e["metadata"]["tokens"] for e in examples)
+
+    for e in shuffled:
+        if e["reasoning_effort"] != "off" and e["metadata"]["slice"] in taken and fits(e):
+            taken[e["metadata"]["slice"]].append(e)
+
+    def fill_off(name: str, budget: float) -> int:
+        size, added = tokens(taken[name]), 0
+        for e in shuffled:
+            if e["metadata"]["slice"] != name or e["reasoning_effort"] != "off":
+                continue
+            if size + added >= targets[name] or added + e["metadata"]["tokens"] > budget:
+                break
+            if not fits(e):
+                continue
+            taken[name].append(e)
+            added += e["metadata"]["tokens"]
+        return added
+
+    high = sum(map(tokens, taken.values()))
+    share = cfg["max_off_share"]
+    off_budget = high * share / (1 - share)
+    off = 0
+    for name in sorted(targets, key=lambda n: tokens(taken[n]) / max(targets[n], 1)):
+        off += fill_off(name, off_budget - off)
+    slices = {name: {"examples": len(ex), "tokens": tokens(ex), "target_tokens": targets[name],
+                     "short_by": max(0, targets[name] - tokens(ex))} for name, ex in taken.items()}
+    picked = [e for ex in taken.values() for e in ex]
+
+    def held_out(e: dict[str, Any]) -> bool:
+        digest = hashlib.sha256(f"{cfg['seed']}:{e['metadata']['session']}".encode()).hexdigest()
+        return int(digest[:8], 16) / 2**32 < cfg["validation_share"]
+
+    rng.shuffle(picked)
+    train, val = [e for e in picked if not held_out(e)], [e for e in picked if held_out(e)]
+    by_source = Counter()
+    for e in picked:
+        by_source[e["metadata"]["source"]] += e["metadata"]["tokens"]
+    return train, val, {"slices": slices, "tokens_by_source": dict(by_source), "off_share": round(off / max(high + off, 1), 3),
+                        "train": len(train), "validation": len(val)}
+
+
+def qwen4_counter(folder: Path) -> Count:
+    from transformers import PreTrainedTokenizerFast
+
+    template = (folder / "chat_template.jinja").read_text(encoding="utf-8")
+    tok = PreTrainedTokenizerFast(tokenizer_file=str(folder / "tokenizer.json"), chat_template=template)
+
+    def count(messages: list[dict[str, Any]], tools: list | None = None, effort: str = "off") -> int:
+        text = tok.apply_chat_template(messages, tools=tools or None, reasoning_effort=effort, tokenize=False)
+        return len(tok.encode(text, add_special_tokens=False))
+
+    return count
+
+
+_worker: dict[str, Any] = {}
+
+
+def _rules(config: Path) -> dict[str, Any]:
+    """The rules plus the people's names to replace, which stay out of this public repository."""
+    rules = load_rules(config)
+    listed = config.resolve().parents[1] / rules["examples"]["private_names_file"]
+    rules["examples"]["private_names"] = [n for n in listed.read_text(encoding="utf-8").splitlines() if n.strip()]
+    return rules
+
+
+def _catalog(paths: list[Path], keep: int, rules: dict[str, Any]) -> Catalog:
+    """Each source's most used tools, with every parameter that the logs show for them."""
+    uses: dict[str, Counter] = defaultdict(Counter)
+    params: dict[tuple[str, str], Counter] = defaultdict(Counter)
+    kinds: dict[tuple[str, str, str], dict[str, str]] = {}
+    for path in paths:
+        with path.open(encoding="utf-8") as f:
+            for record in map(json.loads, f):
+                source = record["metadata"]["source"]
+                for m in _portable(record["messages"], source, rules):
+                    for tool in _tools([_with_arguments(m)]) if m.get("tool_calls") else []:
+                        name, props = tool["function"]["name"], tool["function"]["parameters"]["properties"]
+                        uses[source][name] += 1
+                        params[source, name].update(props.keys())
+                        for key, kind in props.items():
+                            kinds.setdefault((source, name, key), kind)
+    return {source: {name: {key: kinds[source, name, key] for key, n in params[source, name].items() if n > 1}
+                     for name, _ in names.most_common(keep)} for source, names in uses.items()}
+
+
+def _start_worker(config: Path, tokenizer: Path, catalog: Catalog) -> None:
+    _worker.update(rules=_rules(config), count=qwen4_counter(tokenizer), catalog=catalog)
+
+
+def _build_line(line: str) -> list[dict[str, Any]]:
+    return build_examples(json.loads(line), _worker["rules"], _worker["count"], _worker["catalog"])
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("inputs", type=Path, nargs="+")
+    ap.add_argument("--tokenizer", type=Path, required=True, help="folder with tokenizer.json and chat_template.jinja")
+    ap.add_argument("--config", type=Path, default=norm.DEFAULT_CONFIG_PATH)
+    ap.add_argument("--out", type=Path, default=ROOT / "data" / "processed")
+    ap.add_argument("--pool", type=Path, help="also write every example that was available to choose from")
+    ap.add_argument("--workers", type=int, default=6)
+    args = ap.parse_args()
+    rules = load_rules(args.config)
+
+    catalog = _catalog(args.inputs, rules["examples"]["declared_tools"], rules)
+    pool, seen = [], set()
+    with ProcessPoolExecutor(args.workers, initializer=_start_worker, initargs=(args.config, args.tokenizer, catalog)) as workers:
+        for path in args.inputs:
+            with path.open(encoding="utf-8") as f:
+                for examples in workers.map(_build_line, f, chunksize=1):
+                    for e in examples:
+                        key = hashlib.sha256(json.dumps(e["messages"], sort_keys=True).encode()).digest()
+                        if key not in seen:
+                            seen.add(key)
+                            pool.append(e)
+    if args.pool:
+        args.pool.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in pool), encoding="utf-8", newline="\n")
+    train, val, manifest = assemble(pool, rules)
+    available = defaultdict(lambda: {"examples": 0, "tokens": 0})
+    for e in pool:
+        available[e["metadata"]["slice"]]["examples"] += 1
+        available[e["metadata"]["slice"]]["tokens"] += e["metadata"]["tokens"]
+    turns = [m["train"] for e in train for m in e["messages"] if m["role"] == "assistant"]
+    manifest.update(available=available, trained_turns=sum(turns), untrained_turns=len(turns) - sum(turns),
+                    effort=dict(Counter(e["reasoning_effort"] for e in train)),
+                    rules_sha256=hashlib.sha256(args.config.read_bytes()).hexdigest())
+    args.out.mkdir(parents=True, exist_ok=True)
+    for name, rows in (("train", train), ("val", val)):
+        with (args.out / f"{name}.jsonl").open("w", encoding="utf-8", newline="\n") as f:
+            f.writelines(json.dumps(e, ensure_ascii=False) + "\n" for e in rows)
+    (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(json.dumps(manifest, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

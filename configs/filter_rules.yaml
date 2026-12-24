@@ -42,6 +42,21 @@ sources:
       "gemini-[123]*": 0.5
     rebalance_weight: 2.0
 
+  # Generated Gemini 4 prose (Neon/Argon/Carbon/Hydrogen) collected via Gemini Enterprise and validated under
+  # data/interim. This is NOT a session log: provenance stays "gemini_enterprise"; never relabel it as antigravity.
+  gemini_enterprise:
+    enabled: true
+    format: "generated_jsonl"
+    description: "Gemini 4 generated prose collected via Gemini Enterprise (language/trivial candidates; no tools, no logs)"
+    model_allowlist:
+      - "gemini-4-*"
+    model_weights:
+      "gemini-4-neon-*": 1.5
+      "gemini-4-argon-*": 1.5
+      "gemini-4-carbon-*": 1.0
+      "gemini-4-hydrogen-*": 0.6
+    rebalance_weight: 1.5
+
   claude:
     enabled: true
     path: "~/.claude/projects"
@@ -127,6 +142,7 @@ truncation:
 language_policy:
   thai_prose_allowed_sources:
     - "antigravity"
+    - "gemini_enterprise"
   drop_thai_prose_from_sources:
     - "claude"
     - "codex"
@@ -157,3 +173,43 @@ safety:
   redact_secrets: true
   audit_report_no_raw_logs: true
   audit_report_no_local_paths: true
+
+# Training examples (scripts/03_filter_rebalance.py)
+examples:
+  max_tokens: 16384
+  # A later user turn shorter than this ("go on", "do it") needs the turns before it, so no example starts there
+  min_anchor_chars: 80
+  # Tighter than truncation.max_tool_result_chars, so that an example holds more assistant turns
+  max_tool_result_chars: 3000
+  planning_min_chars: 600
+  # Every example declares this many of its source's most used tools, whether it calls them or not
+  declared_tools: 12
+  # A long task goes on in a further example, which shows every earlier call but only this many of the latest results
+  keep_results: 3
+  max_old_argument_chars: 400
+  min_resumed_turns: 3
+  # Tools that only drive the display of one harness. Their calls are removed, because no target harness has them
+  bookkeeping_tools: ["update_focus", "update_steps", "todowrite", "TodoWrite"]
+  # A longer answer without tools or thinking is not a trivial request, and its missing thinking matters
+  trivial_max_tokens: 1500
+  target_tokens: 10000000
+  slice_shares:
+    tool: 0.40
+    recovery: 0.20
+    planning: 0.15
+    reasoning: 0.15
+    trivial: 0.05
+    language: 0.05
+  # Largest share of tokens from examples with no recorded thinking (trained as reasoning effort "off"). Round 1 used 0.30:
+  # Claude made only 18% of the trained characters, because most of its turns have no recorded thinking
+  max_off_share: 0.50
+  # Largest share of target_tokens from one session (ADR 0001 asks for a per-session cap)
+  max_session_share: 0.03
+  # One name per line; each becomes a made-up name. Git-ignored, because this repository is public
+  private_names_file: data/private_names.txt
+  # Weight of an example whose taught calls all change files or run tests is this many times higher, plus one
+  action_boost: 10
+  # Two examples that share more than this of their first taught turn count as copies, and one is left out
+  max_overlap: 0.6
+  validation_share: 0.10
+  seed: 3407
