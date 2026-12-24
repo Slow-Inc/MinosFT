@@ -778,6 +778,21 @@ def _post_error_turns(e: dict[str, Any]) -> int:
     return n
 
 
+LARGE_WRITE = 3000  # characters in the arguments of one call that changes a file
+
+
+def _thinking_turns(e: dict[str, Any]) -> tuple[int, int]:
+    """Taught turns of an example with thinking, and those of them that write a large file (#47).
+
+    Base Qwen4 thinks longest before a large write; only these turns show a short thought followed by one at effort "high".
+    """
+    if e["reasoning_effort"] == "off":
+        return 0, 0
+    taught = [m for m in e["messages"] if m["role"] == "assistant" and m.get("train")]
+    return len(taught), sum(any(c["function"]["name"] in CHANGE_TOOLS and len(json.dumps(c["function"]["arguments"], ensure_ascii=False)) >= LARGE_WRITE
+                                for c in m.get("tool_calls") or []) for m in taught)
+
+
 def _loop_rank(e: dict[str, Any]) -> int:
     """0: it edits then verifies (error->fix->verify included), 1: it reacts to a failure, 2: neither (#33).
 
@@ -924,7 +939,9 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
     prompts = Counter(next((m["content"] for m in e["messages"] if m["role"] == "user"), "") for e in picked)
     selected = {"edit_verify": sum(a for a, _ in loops), "error_fix_verify": sum(b for _, b in loops),
                 "post_error_turns": sum(map(_post_error_turns, picked)), "taught_turns": sum(map(_taught_turn_count, picked)),
-                "largest_same_prompt": max(prompts.values(), default=0)}
+                "largest_same_prompt": max(prompts.values(), default=0),
+                "thinking_turns": sum(_thinking_turns(e)[0] for e in picked),
+                "thinking_large_writes": sum(_thinking_turns(e)[1] for e in picked)}
     return train, val, {"slices": slices, "tokens_by_source": dict(by_source), "off_share": round(off / max(high + off, 1), 3),
                         "train": len(train), "validation": len(val), "selected": selected}
 

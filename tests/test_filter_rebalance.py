@@ -1196,7 +1196,21 @@ def test_manifest_counts_the_loops_and_post_error_turns_it_selected(rules):
     plain, loops = _loop_pool(2, 1, "high")
     _, _, manifest = fr.assemble(plain + loops, rules)
     assert manifest["selected"] == {"edit_verify": 1, "error_fix_verify": 1, "post_error_turns": 3, "taught_turns": 9,
-                                    "largest_same_prompt": 1}
+                                    "largest_same_prompt": 1, "thinking_turns": 9, "thinking_large_writes": 0}
+
+
+def test_manifest_counts_the_turns_that_think_and_then_write_a_large_file(rules):
+    """The base model thinks longest before a large write (#47); the build reports how many such turns it teaches."""
+    rules["examples"].update(target_tokens=1000, slice_shares={"tool": 1.0}, validation_share=0.0, max_overlap=1.0,
+                             max_session_share=10, max_off_share=0.99)
+    def ex(i, effort, size):
+        return {"messages": [user(f"build {i} " + hashlib.sha512(str(i).encode()).hexdigest()),
+                             _tool_call(1, "Write", {"file_path": "a.html", "content": "x" * size}), result(1, "ok"),
+                             _tool_call(2, "Bash", {"command": "pytest -q"}), result(2, "1 passed")],
+                "tools": [], "reasoning_effort": effort,
+                "metadata": {"source": "claude", "model": "m", "session": f"s{i}", "slice": "tool", "tokens": 10, "weight": 1.0}}
+    _, _, manifest = fr.assemble([ex(0, "high", 5000), ex(1, "high", 100), ex(2, "off", 5000)], rules)
+    assert (manifest["selected"]["thinking_turns"], manifest["selected"]["thinking_large_writes"]) == (4, 1)
 
 
 def test_assemble_caps_single_step_examples_in_tool_slices_without_capping_trivial(rules):
