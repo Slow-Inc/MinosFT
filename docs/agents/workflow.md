@@ -28,4 +28,4 @@ Hard ordering: **PRD → issues → PR**. Never open a PR without a referenced i
 
 ## Verification mandate
 
-The fast verification command is `python -m pytest tests/ -q` (no lint or typecheck yet). It is not yet in `.claude/t4.json` `"verify"` — that lands with the Python CI swap (`docs/OPEN-WORK-LEDGER.md` Track 2), and the two must stay in sync. Verify every data-pipeline change against synthetic or redacted fixture logs (never commit raw `data/` or `*.jsonl`), and visually inspect normalized sample outputs before starting a training run.
+The fast verification command is `python -m pytest tests/ -q` (no lint or typecheck yet). `.claude/t4.json` `"verify"` and `.github/workflows/t4-verify.yml` both run it, and the two must stay in sync. Verify every data-pipeline change against synthetic or redacted fixture logs (never commit raw `data/` or `*.jsonl`), and visually inspect normalized sample outputs before starting a training run.
