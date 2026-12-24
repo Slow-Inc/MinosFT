@@ -97,10 +97,10 @@ POLL_CMD_RE = re.compile(
 )
 CLAUDE_INTERNAL_PATH_RE = re.compile(r"\.claude[\\/]projects[\\/][^\\/\n\"']{1,160}[\\/](?:memory|tool-results)(?:[\\/\"'\s]|$)", re.IGNORECASE)
 VISUAL_CLAIM_RE = re.compile(r"จากรูป|ในภาพ|Visual inspection reveals|Formulate options indicate")
+# A brief from an orchestrating agent is subagent work and stays (#25). Left out: the PAL planning role, whose answers
+# are PAL's own JSON schema, and probes or benchmarks that are not tasks.
 SKIP_PROMPT_RE = re.compile(
-    r"PAL MCP server|OpenClink|=== CONVERSATION HISTORY \(CONTINUATION\) ==="
-    r"|You are (?:an external CLI agent|the (?:Codex CLI code reviewer|planning agent)) operating"
-    r"|bench_edit\.py|Reply with exactly:\s*STDIN_OK"
+    r"You are the planning agent operating|bench_edit\.py|Reply with exactly:\s*STDIN_OK"
 )
 TANK_PROMPT_RE = re.compile(r"A tank holds \d+ litres\.")
 DOUBLE_DRIVE_URI_RE = re.compile(r"file:///([A-Za-z]):\1:/")

@@ -672,11 +672,19 @@ def test_new_harness_notices_and_slash_commands_are_not_requests(rules, notice):
 
 
 @pytest.mark.parametrize("prompt, source", [
-    ("You are the planning agent operating through the PAL MCP server on this task.", "antigravity"),
+    ("You are an external CLI agent operating through the PAL MCP server inside the workspace.", "antigravity"),
     ("OpenClink handoff: review the repository state carefully.", "codex"),
     ("=== CONVERSATION HISTORY (CONTINUATION) ===\nEarlier turn details here.", "codex"),
-    ("You are an external CLI agent operating inside the workspace.", "antigravity"),
     ("You are the Codex CLI code reviewer operating in read-only mode.", "codex"),
+])
+def test_briefs_from_an_orchestrating_agent_are_kept_as_subagent_work(rules, prompt, source):
+    """#25: a clink-delegated run is the same kind of data as a native subagent run."""
+    rules["examples"]["max_tokens"] = 300
+    assert build(record(user(prompt), say("ok", "p"), source=source), rules) != []
+
+
+@pytest.mark.parametrize("prompt, source", [
+    ("You are the planning agent operating through the PAL MCP server on this task.", "antigravity"),
     ("Edit bench_edit.py in the scratchpad directory.", "codex"),
     ("Reply with exactly: STDIN_OK", "codex"),
     ("A tank holds 12 litres. Pour more until it holds 20 litres.", "qwen4-self"),
