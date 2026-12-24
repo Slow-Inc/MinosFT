@@ -780,8 +780,11 @@ GIVEN_FIELDS = ("source", "session", "slice", "weight")  # what assemble() reads
 
 
 def _prompt_key(e: dict[str, Any]) -> bytes:
-    """What an example is asked and shown, without what it answers; a rewrite of the answers keeps it."""
-    asked = [m for m in e["messages"] if m["role"] != "assistant"]
+    """What an example is asked, and which calls it saw answered, without the answers or the results' text.
+
+    A rewrite keeps it: a backfill changes only the thinking, and fitting under `max_tokens` shortens old results.
+    """
+    asked = [m["tool_call_id"] if m["role"] == "tool" else m for m in e["messages"] if m["role"] != "assistant"]
     return hashlib.sha256(json.dumps(asked, sort_keys=True, ensure_ascii=False).encode()).digest()
 
 

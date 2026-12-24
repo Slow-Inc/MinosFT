@@ -934,3 +934,11 @@ def test_given_row_that_is_not_a_complete_example_is_skipped(rules, spoil):
     merged, counts = fr.merge_examples([built()], [bad], rules, count)
     assert [e["reasoning_effort"] for e in merged] == ["off"]
     assert counts["invalid"] == 1
+
+
+def test_given_example_whose_tool_results_were_trimmed_to_fit_still_replaces_its_original(rules):
+    trimmed = built(think="read a.py first", effort="high")
+    trimmed["messages"][2]["content"] = "o"  # the salvage step shortens old results to get under max_tokens
+    merged, counts = fr.merge_examples([built()], [trimmed], rules, count)
+    assert [e["reasoning_effort"] for e in merged] == ["high"]
+    assert counts["replaced"] == 1
