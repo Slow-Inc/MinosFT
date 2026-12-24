@@ -3,7 +3,8 @@
 
 version: 1
 
-# Models globally excluded across ALL sources (never use as teacher data)
+# Models globally excluded across ALL sources (never use as tool-use or reasoning teachers).
+# Pre-4 Gemini has one narrow exception: language_policy.language_only_models.
 global_model_denylist:
   - "deepseek*"
   - "glm*"
@@ -24,16 +25,21 @@ sources:
   antigravity:
     enabled: true
     path: "~/.gemini/antigravity/brain"
+    extra_paths:
+      - "~/.gemini/antigravity-cli/brain"
     format: "antigravity_jsonl"
-    description: "Gold-standard progressive thinking and parallel tool-use trajectories (Gemini 4 family: Neon > Helium > Hydrogen)"
+    description: "Gold-standard progressive thinking and parallel tool-use trajectories (Gemini 4 family: Neon = Argon > Helium > Hydrogen)"
     model_allowlist:
       - "gemini-4-*"
       - "gemini-helium-*"
     model_weights:
       "gemini-4-neon-*": 1.5
+      "gemini-4-argon-*": 1.5
       "gemini-helium-*": 1.0
       "gemini-4-helium-*": 1.0
       "gemini-4-hydrogen-*": 0.6
+      # Language-only records (see language_policy.language_only_models)
+      "gemini-[123]*": 0.5
     rebalance_weight: 2.0
 
   claude:
@@ -116,7 +122,7 @@ truncation:
     - "api-request-shape"
 
 # Language & prose quality policy:
-# Natural Thai prose comes ONLY from Gemini 4 (antigravity).
+# Natural Thai prose comes ONLY from Gemini (antigravity).
 # Drop stiff translation-like Thai prose from Claude/Codex/OpenCode (keep them for tool calls & English technical/recovery turns).
 language_policy:
   thai_prose_allowed_sources:
@@ -125,6 +131,15 @@ language_policy:
     - "claude"
     - "codex"
     - "opencode"
+  # Denylisted as teachers, but their standalone prose (no tool call since the user prompt)
+  # is kept as separate records marked training_use: language_only.
+  language_only_models:
+    antigravity:
+      - "gemini-1*"
+      - "gemini-2*"
+      - "gemini-3*"
+  # Drops one-token probes such as "PONG" and injection-test answers
+  language_only_min_chars: 200
   thai_script_regex: '[\u0E00-\u0E7F]'
   cjk_leakage:
     enabled: true

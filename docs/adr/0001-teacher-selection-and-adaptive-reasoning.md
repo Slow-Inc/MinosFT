@@ -1,6 +1,6 @@
 # ADR 0001: Teacher Selection, Progressive Reasoning Filter, and Two-Stage Training Strategy
 
-- **Status:** Accepted
+- **Status:** Accepted (pre-4 Gemini exclusion and Gemini 4 tier order amended by [ADR 0002](0002-pre4-gemini-language-only.md))
 - **Date:** 2026-12-22
 - **Area:** Data Curation, Model Architecture & Training Pipeline
 - **Related artifacts:** `configs/filter_rules.yaml`, `scripts/01_audit_logs.py`, `docs/audit_report.md`, `PRODUCT.md`, `docs/superpowers/plans/2026-12-22-minosft-master-plan.md`

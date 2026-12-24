@@ -82,14 +82,14 @@ Case-insensitive glob matching (`fnmatch`). Check **global denylist FIRST** — 
   - `glm*`, `*glm*`
   - `qwen3.8*`, `qwen38*`
   - `space-bunny*`, `muse-spark*`, `kimi*`
-  - `gemini-1*`, `gemini-2*`, `gemini-3*` *(NO Gemini below version 4)*
+  - `gemini-1*`, `gemini-2*`, `gemini-3*` *(language-only exception: see 3.2)*
   - `<synthetic>`, `<unknown>`, empty/null model IDs
 
 - **Allowed Teachers & Effective Weights (`source_weight * model_tier_weight`):**
 
 | Source | `rebalance_weight` | Allowed Model Patterns | Tier Weights (`model_weights`) |
 | :--- | ---: | :--- | :--- |
-| `antigravity` | `2.0` | `gemini-4-*`, `gemini-helium-*` | `gemini-4-neon-*`: **`1.5`** > `gemini-helium-*` / `gemini-4-helium-*`: **`1.0`** > `gemini-4-hydrogen-*`: **`0.6`** |
+| `antigravity` | `2.0` | `gemini-4-*`, `gemini-helium-*` | `gemini-4-neon-*` / `gemini-4-argon-*`: **`1.5`** > `gemini-helium-*` / `gemini-4-helium-*`: **`1.0`** > `gemini-4-hydrogen-*`: **`0.6`** |
 | `claude` | `1.5` | `claude-opus-*`, `claude-sonnet-*` | `1.0` (project weights applied downstream during rebalancing) |
 | `codex` | `1.0` | `gpt-6*`, `gpt-5.6-*` | `1.0` |
 | `opencode` | `1.0` | `gpt-5.6-sol`, `gpt-5.6-luna` | `1.0` |
@@ -103,6 +103,7 @@ Case-insensitive glob matching (`fnmatch`). Check **global denylist FIRST** — 
   - If a non-Gemini-4 assistant turn has **Thai prose AND no `tool_calls`**: **drop the turn** and increment `dropped_thai_prose[source]`.
   - If a non-Gemini-4 assistant turn has **Thai prose WITH `tool_calls`**: **blank `content = ""`** and keep the English/code `tool_calls` (increment `dropped_thai_prose[source]`).
   - Keep pure English technical turns, tool calls, and error-recovery turns from all allowed sources.
+- **Pre-4 Gemini (`gemini-1*`, `gemini-2*`, `gemini-3*`) is language-only (ADR 0002).** Keep a Thai or English answer of at least `200` chars when no tool was called since the user prompt. Emit it as its own prompt/answer record with no `tool_calls`, empty `reasoning_content`, `thinking_tier: null`, and `training_use: "language_only"`.
 
 ### 3.3 CJK Leakage Filter (`0%` target)
 

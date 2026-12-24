@@ -275,6 +275,7 @@ def test_model_allowlist_denylist_and_gemini4_tier_weights():
     w_helium = mod.get_model_weight("antigravity", "gemini-helium-high", rules)
     w_hydro = mod.get_model_weight("antigravity", "gemini-4-hydrogen-tiered-xhigh", rules)
     assert w_neon > w_helium > w_hydro > 0
+    assert mod.get_model_weight("antigravity", "gemini-4-argon-high", rules) == w_neon
 
     assert mod.is_model_allowed("opencode", "deepseek-v4.1-flash", rules) is False
     assert mod.is_model_allowed("opencode", "glm-5.3-flash", rules) is False
@@ -351,6 +352,98 @@ def test_thai_prose_source_policy(tmp_path: Path):
     assert any("Repository status is clean." in (m.get("content") or "") for m in asst_msgs)
     assert cl_out[0]["metadata"]["has_thai_prose"] is False
     assert cl_stats["dropped_thai_prose"]["claude"] == 1
+
+
+def _write_antigravity(tmp_path: Path, records):
+    fp = tmp_path / "transcript_full.jsonl"
+    fp.write_text("\n".join(json.dumps(r) for r in records), encoding="utf-8")
+    return fp
+
+
+def _select_model(name, request):
+    return {
+        "type": "USER_INPUT",
+        "content": (
+            f"<USER_REQUEST>\n{request}\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\n"
+            f"The user changed setting `Model Selection` from None to {name}. No need to comment on this change.\n"
+            "</USER_SETTINGS_CHANGE>"
+        ),
+    }
+
+
+def test_pre4_gemini_yields_only_standalone_prose(tmp_path: Path):
+    mod = load_norm_module()
+    rules = load_rules()
+    thai = "LoRA คือวิธีปรับโมเดลแบบประหยัด " * 10 + "จบ"
+    english = "LoRA is a low-rank adapter. " * 10 + "End."
+    fp = _write_antigravity(
+        tmp_path,
+        [
+            _select_model("Gemini 3.8 Flash (High)", "อธิบาย LoRA หน่อย"),
+            {"type": "PLANNER_RESPONSE", "thinking": "old model thinking", "content": thai},
+            {"type": "USER_INPUT", "content": "Explain it in English"},
+            {"type": "PLANNER_RESPONSE", "content": english},
+            # Real logs hold 160+ injection-test probes with one-token answers
+            {"type": "USER_INPUT", "content": "Reply with exactly the word PONG and nothing else."},
+            {"type": "PLANNER_RESPONSE", "content": "AGY_BLOCK_9Q4"},
+            # An answer built on tool output must not become a tool-free example
+            {"type": "USER_INPUT", "content": "รันเทสต์ให้หน่อย"},
+            {"type": "PLANNER_RESPONSE", "content": "กำลังรัน", "tool_calls": [{"name": "run_command", "args": {"c": "pytest"}}]},
+            {"type": "RUN_COMMAND", "content": "9 passed"},
+            {"type": "PLANNER_RESPONSE", "content": "เทสต์ผ่านทั้งหมดแล้ว " * 20},
+            {"type": "USER_INPUT", "content": "สรุปอีกที"},
+            {"type": "PLANNER_RESPONSE", "content": thai},
+        ],
+    )
+    stats = mod.new_manifest_stats()
+
+    out = mod.normalize_antigravity_file(fp, rules, stats)
+
+    assert [r["messages"] for r in out] == [
+        [
+            {"role": "user", "content": "อธิบาย LoRA หน่อย"},
+            {"role": "assistant", "content": thai, "reasoning_content": ""},
+        ],
+        [
+            {"role": "user", "content": "Explain it in English"},
+            {"role": "assistant", "content": english, "reasoning_content": ""},
+        ],
+        [
+            {"role": "user", "content": "สรุปอีกที"},
+            {"role": "assistant", "content": thai, "reasoning_content": ""},
+        ],
+    ]
+    meta = out[0]["metadata"]
+    assert meta["training_use"] == "language_only"
+    assert meta["model"] == "gemini-3.8-flash-high"
+    assert meta["thinking_tier"] is None
+    assert stats["language_only_records"]["antigravity"] == 3
+    assert [r["metadata"]["tools_used_earlier"] for r in out] == [False, False, True]
+    assert mod.is_model_allowed("antigravity", meta["model"], rules) is False
+    # Weaker than every approved Gemini 4 tier
+    assert 0 < meta["model_weight"] < mod.get_model_weight("antigravity", "gemini-4-hydrogen-high", rules)
+
+
+def test_antigravity_model_selection_line_recovers_gemini4_but_unlabelled_stays_excluded(tmp_path: Path):
+    mod = load_norm_module()
+    rules = load_rules()
+    answer = {"type": "PLANNER_RESPONSE", "thinking": "plan", "content": "สวัสดีครับ"}
+
+    labelled = mod.normalize_antigravity_file(
+        _write_antigravity(tmp_path, [_select_model("Gemini 4 Neon (Medium)", "สวัสดี"), answer]),
+        rules,
+        mod.new_manifest_stats(),
+    )
+    assert labelled[0]["metadata"]["model"] == "gemini-4-neon-medium"
+    assert labelled[0]["metadata"]["training_use"] == "full"
+    assert labelled[0]["messages"][-1]["reasoning_content"] == "plan"
+
+    unlabelled = mod.normalize_antigravity_file(
+        _write_antigravity(tmp_path, [{"type": "USER_INPUT", "content": "สวัสดี"}, answer]),
+        rules,
+        mod.new_manifest_stats(),
+    )
+    assert unlabelled == []
 
 
 def test_cjk_leakage_filter_drops_stray_cjk_on_non_chinese_prompt(tmp_path: Path):
