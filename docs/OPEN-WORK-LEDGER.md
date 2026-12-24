@@ -1,4 +1,4 @@
-# Open Work Ledger — consolidated single source (2026-12-22)
+# Open Work Ledger — consolidated single source (2026-12-24)
 
 > **Why this file exists:** open work was scattered across GitHub issues, ADRs, plans, and
 > DONE.md. Agents read issues but often miss the MD. This ledger consolidates **everything
@@ -12,43 +12,43 @@ decision) · 🔴 **UNTRACKED** (MD-only, no GitHub issue — highest miss-risk)
 
 ---
 
-## Track 1 — MinosFT Pipeline & Training Roadmap (`README.md` §7)
+## Track 1 — MinosFT Data Pipeline, Training & Eval
 
 | Item | Status | Gate | Next action |
 |---|---|---|---|
-| Run `scripts/01_audit_logs.py` (read-only audit of text, `thinking`, `signature`, base64, `is_error`, `compact` markers, `tool_result` > 20k chars, MCP tools) (#2) | ✅ | Merged via PR #3 (`88ed73f`) | Done (`README.md:141`) |
-| Define sanitize, truncation, MCP mapping, and domain rebalance weights in `configs/filter_rules.yaml` (#2) | ✅ | Merged via PR #3 (`88ed73f`) | Done (`README.md:142`) |
-| Build `scripts/02_redact_normalize.py` (`Qwen4-35B-A3B` chat template + secret/path redaction + Thai Prose Source Policy + CJK filter) and visually inspect real samples (#4) | ✅ | Pending review & merge (`feat/4-redact-normalize`) | Verify `tests/test_redact_normalize.py` + bounded dry-run manifest and merge #4 (`README.md:143`) |
-| Fix Claude `message.id` dedup dropping thinking and parallel tool calls (#6) | ✅ | Merged via PR #7 (`f577da2`) | Done |
-| Allow pre-4 Gemini as language-only data and raise Argon to the Neon tier (#8, ADR 0002) | ✅ | Pending review & merge (`feat/gemini-pre4-language-only`) | Review and merge; `03_filter_rebalance.py` must honour `training_use` |
-| Redactor covers common credential formats and personal emails; `--sanitize` cleans imported exports (#10) | ✅ | Pending review & merge (`fix/redactor-credential-formats`, stacked on PR #9) | Merge PR #9 first |
-| Recover 14 Gemini 4 sessions that start with `SYSTEM_MESSAGE` and have no user message, so the normalizer drops them | 🔴 | — | File issue (`data-pipeline`, `Feature`) |
-| Source Trivial-prompt Calibration and Pure Reasoning Anchor data (0 tool-free sessions in the `claude` and `antigravity` output), plus more Gemini 4 sessions (21 after #8) | 🔴 | Developer decision on sources | File issue (`data-pipeline`, `Feature`) |
-| `scripts/01_audit_logs.py` counts Claude log records as turns: 96,015 reported vs 52,561 unique `message.id` | 🔴 | — | File issue (`data-pipeline`, `bug`); correct README §3 and `docs/audit_report.md` |
-| Build `scripts/03_filter_rebalance.py` (segment main sessions, truncate long `tool_result`, upweight Recovery trajectories, session-level train/val split) | 🔴 | `02_redact_normalize.py` | File issue (`data-pipeline`, `Feature`) (`README.md:124`) |
-| Benchmark LoRA/QLoRA memory & throughput on local dual-GPU hardware (28GB VRAM / 48GB DDR5) | 🔴 | Target training framework & `Qwen4-35B-A3B` config | File issue (`training`, `Optimization`); lock batch size, sequence length, offloading config (`README.md:144`) |
-| Train first LoRA baseline (`train/run_lora.py`, `configs/lora_qwen4_35b_a3b.yaml`) and evaluate vs base model on Deepseek Harness / OpenCode Browser / `Strata-xeno` | 🔴 | Processed dataset + hardware benchmark | File issue (`training` + `eval`, `Feature`) (`README.md:145`) |
+| Audit logs & `configs/filter_rules.yaml` (#2) | ✅ | Merged via PR #3 (`88ed73f`) | Done |
+| Build `scripts/02_redact_normalize.py` (#4) | ✅ | Merged via PR #5 (`54876e0`) | Done |
+| Fix Claude `message.id` dedup dropping thinking & parallel calls (#6) | ✅ | Merged via PR #7 (`f577da2`) | Done |
+| Allow pre-4 Gemini as language-only data and raise Argon to Neon tier (#8, ADR 0002) | ✅ | Open PR #9 (`feat/gemini-pre4-language-only`) | Review & merge (retarget child PR #11 first) |
+| Redactor covers common credential formats, personal emails & `--sanitize` (#10) | ✅ | Open PR #11 (`fix/redactor-credential-formats`, stacked on #9) | Merge after PR #9 |
+| Bring Colab rules of `dynamic-kvcache` and `mip-research` into MinosFT (#14) | ✅ | Open PR #15 (`docs/colab-rules`) | Review & merge |
+| Q4 GGUF Colab A100 training probe & stochastic Q8_0 merge (`train/merge_lora_gguf.py`) (#12) | ✅ | Draft PR #17 (`feat/12-q4-training-probe`) | Finalize & merge after Round 2g verification |
+| Build `scripts/03_filter_rebalance.py`, Round 2 dataset & 8-criteria eval diagnostics (#13, #16) | ✅ | Draft PR #18 (`feat/13-filter-rebalance`) | Retarget child PRs (#20/#22/#24/#26/#27) before merging |
+| Let `03_filter_rebalance.py` take `--examples` prebuilt replacements (#19) | ✅ | Open PR #20 (`feat/19-prebuilt-examples`, stacked on #18) | Merge in stack order |
+| CJK leakage gate and eval detect Hangul and Kana (#21) | ✅ | Open PR #22 (`fix/21-cjk-hangul-kana`) | Merge in stack order |
+| Record build input files in `manifest.json` (#23) | ✅ | Open PR #24 (`feat/23-build-inputs`) | Merge in stack order |
+| Keep clink-delegated runs as subagent data (#25) | ✅ | Open PR #26 (`feat/25-keep-clink-runs`) | Merge in stack order |
+| Favor multi-step edit→verify loops, protect planning rows, recalibrate slice targets, translate 2,211 Claude Thai `<think>` turns (`05_translate_claude_thinking.py`) & add reusable `ge_batch_runner.py` (#27) | ✅ | Pending PR on `feat/27-multistep-planning-targets` (`processed_r2g` built & audited: 1,536 ex / 8.68M tok, `off_share: 0.30`, `edit_then_verify: 129`, `285` tests passing) | Open & merge PR #27 in stack order |
+| Train Round 2g LoRA on `data/processed_r2g` and evaluate vs Base `Qwen4-35B-A3B` across all 8 criteria on Deepseek Harness / OpenCode Browser / `Strata-xeno` | 🟢 | `data/processed_r2g` ready (unblocked) | Launch Round 2g Colab A100 run & evaluate merged GGUF |
+| Recover 14 Gemini 4 sessions that start with `SYSTEM_MESSAGE` and have no user message | 🔴 | — | File issue (`data-pipeline`, `Feature`) if more Antigravity volume is needed |
+| `scripts/01_audit_logs.py` counts Claude log records as turns (96,015 vs 52,561 unique `message.id`) | 🔴 | — | File issue (`data-pipeline`, `Bug`) and update `docs/audit_report.md` |
 
 ---
 
-## Track 2 — Bootstrap Follow-ups & CI Hardening (`infra`)
+## Track 2 — Infrastructure & CI Hardening (`infra`)
 
 | Item | Status | Gate | Next action |
 |---|---|---|---|
-| Commit & push Active-tier T4 bootstrap files to `main` | 🟢 | Developer inspection | Review working tree diff and commit when approved |
-| Swap `.github/workflows/t4-verify.yml` (and decide on `t4-e2e.yml`) from Bun/Playwright template to Python checks (`pytest`, `ruff`, typecheck) | 🟡 | Python tooling choice (`uv`/`pip`/`poetry`, `ruff`, `mypy`/`pyright`) | Update workflows once first Python scaffold lands |
-| Arm `.claude/t4.json` `"verify"` and record commands in `CLAUDE.md` | 🟡 | First Python code + tests landing | Set `"verify"` to the fast check command (unit + lint) and keep in sync with `t4-verify.yml` |
-| Create `T4 main gate` ruleset on `main` | 🟡 | First CI run reporting required checks | Configure required status checks (`lint`, `typecheck`, `test`, `build` or Python equivalents), disallow direct pushes to `main` |
-| Enable GitHub `security_and_analysis` (Dependabot alerts / secret scanning / CodeQL) | 🟡 | Developer decision (optional) | Enable in repository settings if desired for this public repo (especially helpful given session-log secret-redaction risks) |
+| Active-tier T4 bootstrap (`#1`) | ✅ | Merged (`a2f3287`) | Done |
+| Swap `.github/workflows/t4-verify.yml` (and `t4-e2e.yml`) from Bun/Playwright template to Python checks (`pytest`, `ruff`) | 🟡 | Stacked pipeline PRs landing on `main` | Update workflows once #9–#27 merge to `main` |
+| Arm `.claude/t4.json` `"verify"` with `python -m pytest -q` | 🟡 | CI workflow swap | Keep `.claude/t4.json` in sync with `t4-verify.yml` |
+| Create `T4 main gate` ruleset on `main` | 🟡 | First green Python CI run | Configure required status checks & disallow direct pushes |
+| Enable GitHub `security_and_analysis` (Dependabot / secret scanning / CodeQL) | 🟡 | Developer decision (optional) | Enable in GitHub repo settings if desired |
 
 ---
 
-## Management Plan — phased execution order
+## Management Plan — current execution order
 
-**Phase 0 — Land the bootstrap.** Inspect the working tree, commit the Active-tier T4 operating layer, and confirm `.githooks/` is enabled per clone (`git config core.hooksPath .githooks`).
-**Phase 1 — Tracking hygiene.** File GitHub issues (bilingual EN+TH) for the 🔴 UNTRACKED Roadmap items in Track 1 so they are tracked before implementation starts.
-**Phase 2 — Data pipeline & first Python gate.** Implement `scripts/01_audit_logs.py` with tests, choose Python tooling, update `t4-verify.yml` for Python, and arm `.claude/t4.json` `"verify"`.
-**Phase 3 — Rules, normalization & hardware benchmark.** Produce `docs/audit_report.md`, lock `configs/filter_rules.yaml`, build `02_redact_normalize.py` and `03_filter_rebalance.py`, and benchmark LoRA/QLoRA on 28GB VRAM / 48GB DDR5.
-**Phase 4 — Baseline training, eval & server-side gate.** Train LoRA baseline, evaluate against the base model on all target harnesses, and activate the `T4 main gate` ruleset on `main`.
-
-**Gating summary:** `scripts/01_audit_logs.py` (Phase 2) is the multiplier — its real numbers unblock `configs/filter_rules.yaml`, secret/path redaction, normalization, and domain rebalancing, while also landing the first Python code that arms local and server-side CI gates.
+1. **Merge stacked data-pipeline PRs (`#9 -> #11`, `#15`, `#18 -> #20 -> #22/#24/#26 -> #27`)** — always retarget child PRs to `main` before merging a parent with `--delete-branch`.
+2. **Train & evaluate Round 2g (`data/processed_r2g`)** — run Colab A100 QLoRA, merge with stochastic Q8_0 (`train/merge_lora_gguf.py`), and score against base `Qwen4-35B-A3B` with `eval/harness_eval.py`.
+3. **Harden CI & `main` gate** — switch `t4-verify.yml` to `pytest`, arm `.claude/t4.json` `"verify"`, and activate the `T4 main gate` ruleset.
