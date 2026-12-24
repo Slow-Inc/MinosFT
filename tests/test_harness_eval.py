@@ -337,3 +337,55 @@ def test_cjk_score_counts_hangul_and_kana_as_well_as_han():
     """#21: the eval must flag what the data gate removes."""
     from eval.harness_eval import CJK_RE
     assert [bool(CJK_RE.search(t)) for t in ("เก็บ정보 ครบแล้ว", "the ファイル is saved", "结果", "ภาษาไทย only")] == [True, True, True, False]
+
+
+BUILDS = [t for t in TASKS.values() if t["kind"] == "build"]
+
+
+def test_build_tasks_ask_for_a_new_file_in_both_languages_with_room_to_think():
+    assert len(BUILDS) == 12 and all(t["max_tokens"] == 48000 for t in BUILDS)
+    assert len({t["prompt"] for t in BUILDS}) == 12
+    assert sum(any("\u0e00" <= ch <= "\u0e7f" for ch in t["prompt"]) for t in BUILDS) == 6
+
+
+def test_thinking_is_measured_up_to_the_first_action_and_up_to_the_first_write():
+    t = BUILDS[0]
+    row = run_task(model(act("list_dir", thinking="a" * 100, path=""), act("write_file", thinking="b" * 50, path="app.html", content="x" * 2000),
+                         say("Built app.html.")), t)
+    assert row["passed"] and (row["first_action_thinking"], row["first_write_thinking"]) == (100, 150)
+
+
+def test_a_model_that_only_talks_before_it_acts_carries_that_thinking_into_the_first_action():
+    row = run_task(model(act("write_file", thinking="p" * 9000, path="app.html", content="x" * 2000), say("Done.")), BUILDS[0])
+    assert (row["first_action_thinking"], row["first_write_thinking"]) == (9000, 9000)
+
+
+def test_a_build_needs_a_file_of_real_size_and_no_cut_off_reply():
+    t = BUILDS[0]
+    small = run_task(model(act("write_file", path="app.html", content="x" * 200), say("Done, it works.")), t)
+    assert not small["passed"] and small["unverified_claim"]
+    cut = run_task(model(act("write_file", path="app.html", content="x" * 2000), say("", thinking="z" * 50, finish="length")), t)
+    assert not cut["passed"]
+    never = run_task(model(say("Here is the plan.")), t)
+    assert not never["passed"] and never["first_write_thinking"] is None
+
+
+def test_a_build_task_gives_the_model_its_own_output_budget():
+    seen = []
+
+    def chat(messages, tools, **kw):
+        seen.append(kw)
+        return say("no")
+    run_task(chat, BUILDS[0])
+    run_task(chat, TASKS["lookup-0"])
+    assert seen == [{"max_tokens": 48000}, {}]
+
+
+def test_summary_reports_thinking_before_the_first_action_and_write_by_kind():
+    base = {"kind": "build", "passed": True, "tool_first": True, "claimed_without_tool": False, "calls": 1, "bad_calls": 0, "cut_off": False,
+            "thinking_chars": 0, "cjk": False}
+    rows = [base | {"first_action_thinking": 100, "first_write_thinking": 300}, base | {"first_action_thinking": 700, "first_write_thinking": 60000},
+            base | {"first_action_thinking": 200, "first_write_thinking": None}]
+    s = summarize(rows)["build"]
+    assert (s["first_action_thinking_n"], s["first_action_thinking_median"], s["first_action_thinking_max"]) == (3, 200, 700)
+    assert (s["first_write_thinking_n"], s["first_write_thinking_p90"], s["first_write_thinking_max"]) == (2, 60000, 60000)
