@@ -9,6 +9,9 @@ Each output line: {"messages", "tools", "reasoning_effort", "metadata"}. An assi
 the log did not record its thinking, so that a gap in the log is not taught as a decision not to think.
 
     python scripts/03_filter_rebalance.py --tokenizer DIR data/interim/full_normalized.jsonl ...
+
+`--examples FILE` (repeatable) adds examples built elsewhere, such as a thinking backfill. One whose prompt and tool
+results match a pool example replaces it, so the pool holds one version of each; the counts go to the manifest.
 """
 from __future__ import annotations
 
@@ -23,7 +26,7 @@ import sys
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("redact_normalize", ROOT / "scripts" / "02_redact_normalize.py")
@@ -773,6 +776,61 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
                         "train": len(train), "validation": len(val)}
 
 
+GIVEN_FIELDS = ("source", "session", "slice", "weight")  # what assemble() reads from an example's metadata
+
+
+def _prompt_key(e: dict[str, Any]) -> bytes:
+    """What an example is asked, and which calls it saw answered, without the answers or the results' text.
+
+    A rewrite keeps it: a backfill changes only the thinking, and fitting under `max_tokens` shortens old results.
+    """
+    asked = [m["tool_call_id"] if m["role"] == "tool" else m for m in e["messages"] if m["role"] != "assistant"]
+    return hashlib.sha256(json.dumps(asked, sort_keys=True, ensure_ascii=False).encode()).digest()
+
+
+def _is_complete(e: dict[str, Any], rules: dict[str, Any]) -> bool:
+    """Has everything assemble() and the manifest read, which build_examples() always writes."""
+    meta = e.get("metadata") or {}
+    if not e.get("messages") or not e.get("reasoning_effort") or any(meta.get(k) is None for k in GIVEN_FIELDS):
+        return False
+    return meta["slice"] in rules["examples"]["slice_shares"] and all(
+        "train" in m for m in e["messages"] if m["role"] == "assistant")
+
+
+def merge_examples(pool: list[dict[str, Any]], given: Iterable[dict[str, Any]], rules: dict[str, Any],
+                   count: Count) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Examples built elsewhere, such as a thinking backfill, join the pool (#19).
+
+    One whose prompt and tool results match a pool example replaces it, whatever that example's effort; the first given
+    example for a prompt wins. Tokens are counted again, because the producer's count may be stale.
+    """
+    at = {_prompt_key(e): i for i, e in enumerate(pool)}
+    merged = list(pool)
+    counts = dict.fromkeys(("replaced", "added", "duplicate", "over_cap", "invalid"), 0)
+    taken: set[bytes] = set()
+    for e in given:
+        if not _is_complete(e, rules):
+            counts["invalid"] += 1
+            continue
+        key = _prompt_key(e)
+        if key in taken:
+            counts["duplicate"] += 1
+            continue
+        tokens = count(e["messages"], e.get("tools"), e["reasoning_effort"])
+        if tokens > rules["examples"]["max_tokens"]:
+            counts["over_cap"] += 1
+            continue
+        taken.add(key)
+        e = {**e, "metadata": {**e["metadata"], "tokens": tokens}}
+        if key in at:
+            merged[at[key]] = e
+            counts["replaced"] += 1
+        else:
+            merged.append(e)
+            counts["added"] += 1
+    return merged, counts
+
+
 def qwen4_counter(folder: Path) -> Count:
     from transformers import PreTrainedTokenizerFast
 
@@ -833,6 +891,8 @@ def main() -> int:
     ap.add_argument("--out", type=Path, default=ROOT / "data" / "processed")
     ap.add_argument("--pool", type=Path, help="also write every example that was available to choose from")
     ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--examples", type=Path, action="append", default=[],
+                    help="already-built examples (jsonl); each replaces the pool example it rewrites (#19)")
     args = ap.parse_args()
     rules = load_rules(args.config)
 
@@ -847,6 +907,10 @@ def main() -> int:
                         if key not in seen:
                             seen.add(key)
                             pool.append(e)
+    example_counts = None
+    if args.examples:
+        given = (json.loads(line) for path in args.examples for line in norm._iter_jsonl_lines(path))
+        pool, example_counts = merge_examples(pool, given, rules, qwen4_counter(args.tokenizer))
     if args.pool:
         args.pool.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in pool), encoding="utf-8", newline="\n")
     train, val, manifest = assemble(pool, rules)
@@ -855,6 +919,8 @@ def main() -> int:
         available[e["metadata"]["slice"]]["examples"] += 1
         available[e["metadata"]["slice"]]["tokens"] += e["metadata"]["tokens"]
     turns = [m["train"] for e in train for m in e["messages"] if m["role"] == "assistant"]
+    if example_counts is not None:
+        manifest["examples_input"] = example_counts
     manifest.update(available=available, trained_turns=sum(turns), untrained_turns=len(turns) - sum(turns),
                     effort=dict(Counter(e["reasoning_effort"] for e in train)),
                     rules_sha256=hashlib.sha256(args.config.read_bytes()).hexdigest())
