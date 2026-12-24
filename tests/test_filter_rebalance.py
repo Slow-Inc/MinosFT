@@ -884,3 +884,53 @@ def test_paraphrased_restatement_loop_in_long_thinking_is_context_only(rules):
     msgs = [user("design the cache"), say("Here is the design.", loop_think),
             user("now write the release notes"), say("notes", "p")]
     assert [m["content"] for m in taught(build(record(*msgs, source="antigravity"), rules))] == ["notes"]
+
+
+# --examples: examples built elsewhere (thinking backfill, prose with thinking) join the pool (#19)
+
+def built(think="", effort="off", session="s1", slice_="tool", prompt="please fix the broken test"):
+    return {"messages": [user(prompt), {**call(0, think), "train": True}, result(0), {**say("done"), "train": True}], "tools": [], "reasoning_effort": effort,
+            "metadata": {"source": "claude", "model": "m", "session": session, "slice": slice_, "tokens": 1, "weight": 1.0}}
+
+
+def test_given_example_replaces_the_pool_example_with_the_same_prompt_and_results(rules):
+    pool = [built(), built(prompt="another task entirely, please")]
+    merged, counts = fr.merge_examples(pool, [built(think="the test imports a.py, so read it", effort="high")], rules, count)
+    assert len(merged) == 2
+    assert [e["reasoning_effort"] for e in merged if e["messages"][0]["content"] == "please fix the broken test"] == ["high"]
+    assert counts == {"replaced": 1, "added": 0, "duplicate": 0, "over_cap": 0, "invalid": 0}
+
+
+def test_given_example_that_rewrites_nothing_in_the_pool_is_added(rules):
+    merged, counts = fr.merge_examples([built()], [built(prompt="a task the pool never saw", effort="high")], rules, count)
+    assert [e["messages"][0]["content"] for e in merged] == ["please fix the broken test", "a task the pool never saw"]
+    assert counts["added"] == 1
+
+
+def test_second_given_example_for_the_same_prompt_is_left_out(rules):
+    first, second = built(think="read a.py first", effort="high"), built(think="a later rewrite", effort="high")
+    merged, counts = fr.merge_examples([built()], [first, second], rules, count)
+    assert [e["messages"][1]["reasoning_content"] for e in merged] == ["read a.py first"]
+    assert (counts["replaced"], counts["duplicate"]) == (1, 1)
+
+
+def test_given_example_over_the_token_limit_is_dropped_whatever_its_metadata_says(rules):
+    long = built(think=" ".join(["reason"] * 80), effort="high")  # says 1 token, counts past max_tokens=60
+    merged, counts = fr.merge_examples([built()], [long], rules, count)
+    assert [e["reasoning_effort"] for e in merged] == ["off"]
+    assert counts["over_cap"] == 1
+
+
+@pytest.mark.parametrize("spoil", [
+    lambda e: e["metadata"].pop("session"),
+    lambda e: e["metadata"].pop("weight"),
+    lambda e: e.pop("reasoning_effort"),
+    lambda e: e["metadata"].update(slice="essay"),
+    lambda e: e["messages"][1].pop("train", None) or e["messages"][3].update(train=True),
+])
+def test_given_row_that_is_not_a_complete_example_is_skipped(rules, spoil):
+    bad = built(effort="high")
+    spoil(bad)
+    merged, counts = fr.merge_examples([built()], [bad], rules, count)
+    assert [e["reasoning_effort"] for e in merged] == ["off"]
+    assert counts["invalid"] == 1
