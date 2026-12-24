@@ -906,7 +906,7 @@ def test_given_example_replaces_the_pool_example_with_the_same_prompt_and_result
     merged, counts = fr.merge_examples(pool, [built(think="the test imports a.py, so read it", effort="high")], rules, count)
     assert len(merged) == 2
     assert [e["reasoning_effort"] for e in merged if e["messages"][0]["content"] == "please fix the broken test"] == ["high"]
-    assert counts == {"replaced": 1, "added": 0, "duplicate": 0, "over_cap": 0, "invalid": 0}
+    assert counts == {"replaced": 1, "added": 0, "duplicate": 0, "over_cap": 0, "invalid": 0, "template_tag": 0}
 
 
 def test_given_example_that_rewrites_nothing_in_the_pool_is_added(rules):
@@ -942,6 +942,28 @@ def test_given_row_that_is_not_a_complete_example_is_skipped(rules, spoil):
     merged, counts = fr.merge_examples([built()], [bad], rules, count)
     assert [e["reasoning_effort"] for e in merged] == ["off"]
     assert counts["invalid"] == 1
+
+
+@pytest.mark.parametrize("spoil", [
+    lambda e: e["messages"][1].update(reasoning_content="I keep <think> in mind and read a.py"),
+    lambda e: e["messages"][3].update(content="done<|im_end|>"),
+])
+def test_given_example_with_a_template_tag_in_its_text_keeps_the_pool_example(rules, spoil):
+    """A given example skips _clean(), so a literal tag would become a real special token in the labels (#32)."""
+    tagged = built(think="read a.py first", effort="high")
+    spoil(tagged)
+    merged, counts = fr.merge_examples([built()], [tagged], rules, count)
+    assert [e["reasoning_effort"] for e in merged] == ["off"]
+    assert (counts["template_tag"], counts["replaced"]) == (1, 0)
+
+
+def test_every_tagged_given_example_is_counted_and_none_claims_its_prompt(rules):
+    thinking, content = built(effort="high"), built(effort="high")
+    thinking["messages"][1]["reasoning_content"] = "I keep <think> in mind and read a.py"
+    content["messages"][3]["content"] = "done<|im_end|>"
+    merged, counts = fr.merge_examples([built()], [thinking, content, built(think="read a.py first", effort="high")], rules, count)
+    assert (counts["template_tag"], counts["replaced"], counts["duplicate"]) == (2, 1, 0)
+    assert [m.get("reasoning_content") for m in merged[0]["messages"] if m["role"] == "assistant"][0] == "read a.py first"
 
 
 def test_given_example_whose_tool_results_were_trimmed_to_fit_still_replaces_its_original(rules):
