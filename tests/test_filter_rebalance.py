@@ -300,6 +300,7 @@ def test_failed_action_is_context_and_its_repair_is_trained(rules):
 @pytest.mark.parametrize("output", [
     "FAILED tests/test_a.py::test_add - assert 1 == 2\n1 failed in 0.1s",
     "src/a.ts(3,5): error TS2345: wrong type\nExit code: 2",
+    "FAILED tests/test_a.py::test_load - FileNotFoundError: [Errno 2] No such file or directory: 'cfg.yaml'",
 ])
 def test_a_test_or_build_run_that_finds_a_failure_is_taught(rules, output):
     """Running the check that shows the bug is the right step; only the result is bad news (#36)."""
@@ -311,10 +312,17 @@ def test_a_test_or_build_run_that_finds_a_failure_is_taught(rules, output):
     assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [True, True, True]
 
 
-@pytest.mark.parametrize("output", ["bash: pytest: command not found",
-                                    "<tool_use_error>File does not exist.</tool_use_error>",
-                                    "ERROR: file or directory not found: tests/test_b.py"])
+@pytest.mark.parametrize("output", [
+    "bash: pytest: command not found",
+    "<tool_use_error>File does not exist.</tool_use_error>",
+    "ERROR: file or directory not found: tests/test_b.py\nno tests ran in 0.01s\nExit code: 4",
+    "'pytest' is not recognized as an internal or external command\nExit code: 1",
+    "/usr/bin/python: No module named pytest\nExit code: 1",
+    "npm ERR! Missing script: \"test\"\nExit code: 1",
+    "PreToolUse:Bash hook error: blocked by policy",
+])
 def test_a_test_run_that_fails_by_its_own_mistake_is_not_taught(rules, output):
+    """A wrong command, script or path is the call's fault, so it stays untaught (#36)."""
     rules["examples"]["max_tokens"] = 400
     msgs = [user(), named(0, "Bash", command="pytest tests/test_b.py"), result(0, output),
             named(1, "Bash", command="ls tests"), result(1), say("done", "t")]

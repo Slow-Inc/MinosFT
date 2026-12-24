@@ -85,8 +85,10 @@ CHANGE_TOOLS = (*WRITE_TOOLS, "Edit", "edit", "edit_file")
 VERIFY_RE = re.compile(r"pytest|unittest|\b(?:npm|bun|pnpm|yarn) (?:run )?(?:test|build)|ctest|cargo (?:test|build)|\btsc\b|\bruff\b|vitest|go test"
                        r"|\bmake\b|playwright", re.IGNORECASE)
 READ_TOOLS = ("Read", "read", "read_file", "view_file")
-OWN_MISTAKE_RE = re.compile(r"<tool_use_error>|command not found|is not recognized as|No such file or directory"
-                            r"|file or directory not found|cannot find the path|Cannot find path|unrecognized arguments", re.IGNORECASE)
+# What a test, build or lint run prints when it found a problem in the code, as opposed to failing to run at all
+CHECK_FAILURE_RE = re.compile(r"^(?:FAILED|ERROR) \S+::|\b\d+ failed\b|\bAssertionError\b|^FAIL\b|^--- FAIL|test result: FAILED"
+                              r"|\bTests?:\s+\d+ failed|\berror TS\d+|\berror\[E\d+\]|error: could not compile|\berror CS\d+"
+                              r"|Build FAILED|\bFound \d+ errors?\b", re.MULTILINE)
 CODEX_CALL_RE = re.compile(r"\btools\.(\w+)\(")
 CODEX_COMMANDS = ("exec_command", "shell_command", "apply_patch")
 CODEX_ONLY_TOOLS = ("js", "wait", "request_user_input_async")  # they drive Codex's own browser and script cells
@@ -376,20 +378,19 @@ def _is_check(fn: dict[str, Any]) -> bool:
 
 
 def _call_was_wrong(fn: dict[str, Any] | None, failure: str) -> bool:
-    """A failure is the call's fault unless it is a check that did its job: a test or build run finds bad news (#36)."""
-    return fn is None or not _is_check(fn) or bool(OWN_MISTAKE_RE.search(failure))
+    """A failure is the call's fault unless it is a check whose output shows the problem it found (#36).
+
+    A check that did not run (a missing command, script or path, a harness denial) stays the call's fault.
+    """
+    return fn is None or not _is_check(fn) or not CHECK_FAILURE_RE.search(failure)
 
 
 def _with_known_results(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Drop tool results whose call is not there, and mark each call that its result shows was wrong as failed."""
     called, kept = set(), []
     calls = {c["id"]: c["function"] for m in messages for c in m.get("tool_calls") or []}
-    broken = set()
-    for m in messages:
-        if m["role"] == "tool":
-            text = _tool_text(m["content"])
-            if FAILURE_RE.search(text) and _call_was_wrong(calls.get(m["tool_call_id"]), text):
-                broken.add(m["tool_call_id"])
+    broken = {m["tool_call_id"] for m in messages
+              if _is_error(m) and _call_was_wrong(calls.get(m["tool_call_id"]), _tool_text(m["content"]))}
     for m in messages:
         called.update(c["id"] for c in m.get("tool_calls") or [])
         if m["role"] != "tool" or m["tool_call_id"] in called:
