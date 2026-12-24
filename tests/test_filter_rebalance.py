@@ -342,6 +342,10 @@ def test_a_test_or_build_run_that_finds_a_failure_is_taught(rules, output):
     "INTERNALERROR> AssertionError\nExit code: 3",
     "retry: 3 failed attempts\nbash: ruff: command not found",
     "Found 2 errors\n/usr/bin/python: No module named pytest\nExit code: 1",
+    "'ruff' is not recognized as an internal or external command\n2 failed\nExit code: 1",
+    "E902 The system cannot find the file specified. (os error 2)\nFound 1 error.\nExit code: 1",
+    "100% tests passed, 0 tests failed out of 5\ncat: notes.txt: No such file or directory\nExit code: 1",
+    "test result: ok. 5 passed; 0 failed\ncat: notes.txt: No such file or directory\nExit code: 1",
 ])
 def test_a_test_run_that_fails_by_its_own_mistake_is_not_taught(rules, output):
     """A wrong command, script or path is the call's fault, so it stays untaught (#36)."""

@@ -86,12 +86,12 @@ VERIFY_RE = re.compile(r"pytest|unittest|\b(?:npm|bun|pnpm|yarn) (?:run )?(?:tes
                        r"|\bmake\b|playwright", re.IGNORECASE)
 READ_TOOLS = ("Read", "read", "read_file", "view_file")
 # What a test, build or lint run prints when it found a problem in the code, as opposed to failing to run at all
-CHECK_FAILURE_RE = re.compile(r"^(?:FAILED|ERROR) \S+::|\b\d+ failed\b|\bAssertionError\b|ERROR collecting|^FAILED \((?:failures|errors)="
-                              r"|^(?:FAIL|ERROR): test|^FAIL\b|^--- FAIL|test result: FAILED|\bTests?:\s+\d+ failed|^\(fail\)"
-                              r"|\d+ problems? \(\d+ errors?|tests failed out of|\berror TS\d+|\berror\[E\d+\]|error: could not compile"
-                              r"|\berror CS\d+|Build FAILED|\bFound \d+ errors?\b|^\S+:\d+:\d+: (?:fatal )?error:", re.MULTILINE)
+CHECK_FAILURE_RE = re.compile(r"^(?:FAILED|ERROR) \S+::|\b[1-9]\d* failed\b|\bAssertionError\b|ERROR collecting|^FAILED \((?:failures|errors)="
+                              r"|^ERROR: test|^FAIL\b|^--- FAIL|^\(fail\)|\b\d+ problems? \([1-9]\d* errors?|\b[1-9]\d* tests failed out of"
+                              r"|\berror TS\d+|\berror\[E\d+\]|error: could not compile|\berror CS\d+|Build FAILED"
+                              r"|\bFound [1-9]\d* errors?\b|^\S+:\d+:\d+: (?:fatal )?error:", re.MULTILINE)
 # What shows the check itself never ran properly; it outweighs anything above that the same output happens to contain
-CHECK_BROKEN_RE = re.compile(r"command not found|is not recognized as|No module named \w|Missing script|INTERNALERROR|hook error")
+CHECK_BROKEN_RE = re.compile(r"command not found|is not recognized as|No module named \w|INTERNALERROR|\bE902\b")
 CODEX_CALL_RE = re.compile(r"\btools\.(\w+)\(")
 CODEX_COMMANDS = ("exec_command", "shell_command", "apply_patch")
 CODEX_ONLY_TOOLS = ("js", "wait", "request_user_input_async")  # they drive Codex's own browser and script cells
