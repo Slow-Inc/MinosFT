@@ -872,15 +872,20 @@ def merge_examples(pool: list[dict[str, Any]], given: Iterable[dict[str, Any]], 
     """Examples built elsewhere, such as a thinking backfill, join the pool (#19).
 
     One whose prompt and tool results match a pool example replaces it, whatever that example's effort; the first given
-    example for a prompt wins. Tokens are counted again, because the producer's count may be stale.
+    example for a prompt wins. Tokens are counted again, because the producer's count may be stale. A given example whose
+    text holds a template control tag is refused and the pool example kept: it skipped _clean(), which escapes them (#32).
     """
     at = {_prompt_key(e): i for i, e in enumerate(pool)}
     merged = list(pool)
-    counts = dict.fromkeys(("replaced", "added", "duplicate", "over_cap", "invalid"), 0)
+    counts = dict.fromkeys(("replaced", "added", "duplicate", "over_cap", "invalid", "template_tag"), 0)
     taken: set[bytes] = set()
     for e in given:
         if not _is_complete(e, rules):
             counts["invalid"] += 1
+            continue
+        text = json.dumps(e["messages"], ensure_ascii=False)
+        if CONTROL_RE.search(text) or TEMPLATE_TAG_RE.search(text):  # _clean() escapes these, but a given example skips it (#32)
+            counts["template_tag"] += 1
             continue
         key = _prompt_key(e)
         if key in taken:
