@@ -90,11 +90,11 @@ Case-insensitive glob matching (`fnmatch`). Check **global denylist FIRST** — 
 | Source | `rebalance_weight` | Allowed Model Patterns | Tier Weights (`model_weights`) |
 | :--- | ---: | :--- | :--- |
 | `antigravity` | `2.0` | `gemini-4-*`, `gemini-helium-*` | `gemini-4-neon-*` / `gemini-4-argon-*`: **`1.5`** > `gemini-helium-*` / `gemini-4-helium-*`: **`1.0`** > `gemini-4-hydrogen-*`: **`0.6`** |
-| `claude` | `1.5` | `claude-opus-*`, `claude-sonnet-*` | `1.0` (project weights applied downstream during rebalancing) |
+| `claude` | `1.5` | `claude-fable-*`, `claude-opus-*`, `claude-sonnet-*` | `claude-fable-*`: `1.5`; Opus and Sonnet: `1.0` (project weights applied downstream during rebalancing) |
 | `codex` | `1.0` | `gpt-6*`, `gpt-5.6-*` | `1.0` |
 | `opencode` | `1.0` | `gpt-5.6-sol`, `gpt-5.6-luna` | `1.0` |
 
-*(If another agent discovered in Step 1 contains verified `claude-opus-*`, `claude-sonnet-*`, `gpt-6*`, `gpt-5.6-*`, `gemini-4-*`, or `gemini-helium-*` turns, tag `metadata.source` with that agent's short lowercase name — e.g. `cursor`, `cline` — and apply the matching model weight and Thai Prose Source Policy below.)*
+*(If another agent discovered in Step 1 contains verified `claude-fable-*`, `claude-opus-*`, `claude-sonnet-*`, `gpt-6*`, `gpt-5.6-*`, `gemini-4-*`, or `gemini-helium-*` turns, tag `metadata.source` with that agent's short lowercase name — e.g. `cursor`, `cline` — and apply the matching model weight and Thai Prose Source Policy below.)*
 
 ### 3.2 Thai Prose Source Policy
 

@@ -32,7 +32,7 @@ LoRA SFT / Distillation (และ optional Stage 2 DPO/ORPO) pipeline สำห
 | รายการ | รายละเอียด |
 | :--- | :--- |
 | **Base model** | `Qwen4-35B-A3B` (MoE 35B total / 3B active) |
-| **Teacher sources** | 5 แหล่งหลัก: `antigravity` (Gemini 4), `gemini_enterprise` (Gemini 4 Neon/Carbon), `claude` (Opus/Sonnet), `codex` (GPT-5.6/6), `opencode` (GPT-5.6-sol/luna) |
+| **Teacher sources** | 5 แหล่งหลัก: `antigravity` (Gemini 4), `gemini_enterprise` (Gemini 4 Neon/Carbon), `claude` (Fable/Opus/Sonnet), `codex` (GPT-5.6/6), `opencode` (GPT-5.6-sol/luna) |
 | **Training method** | Stage 1: Conservative LoRA/QLoRA SFT -> Optional Stage 2: DPO/ORPO จาก negative traces จริง |
 | **Target harnesses** | Deepseek Harness, OpenCode Browser, `Strata-xeno`, `xeno-skills` |
 | **Local hardware** | Intel Core i5-13500, RTX 4070 Super 12GB + RTX 5060 Ti 16GB (VRAM รวม 28GB), DDR5 48GB |

@@ -103,3 +103,8 @@ Implemented in `configs/filter_rules.yaml:90-102` and `analyze_thinking_quality(
   - **Claude streaming `message.id` duplication:** Without deduplication in `scripts/02_redact_normalize.py`, Claude turns would be double-counted (`96,015` vs `52,557`). *Mitigation:* enforce `message.id` grouping before serialization and add a regression test.
   - **Pure Reasoning Anchor sourcing:** Most local reasoning trace files are `DeepSeek-R1`-derived (excluded). *Mitigation:* generate or curate allowed-teacher verified solutions against cached `MathArena`/`AIME`/`olympiadbench` prompts (or self-verified non-looping `Qwen4-35B-A3B` correct traces) before Stage 1 training.
   - **Local disk blocker:** Current free space (`21.19 GB` on `C:`, `1.53 GB` on `D:`) blocks downloading HF `Qwen4-35B-A3B` safetensors. *Mitigation:* Gate Phase B on freeing `60–80 GB` locally (or switching training to remote GPU storage) — tracked in the master plan.
+
+## Amendments
+
+- **2026-12-25 — Claude Fable is a teacher (#53).** `claude-fable-*` joins the `claude` allowlist with a tier weight of `1.5` over Opus and Sonnet. It was left out when there was little Fable data. The developer wants it most, as the top model, and Claude Code now keeps thinking summaries in its logs (`showThinkingSummaries`), so new Fable sessions carry thinking. The table above is left as decided on the day.
+- **2026-12-25 — the per-session cap is `0.06` (#49).** Raised from `0.03` to keep more of Claude's recorded thinking, which is the first thing the dataset must teach. The cost, accepted by the developer: the three largest sessions hold 19.7% of the selection, up from 10.3%.

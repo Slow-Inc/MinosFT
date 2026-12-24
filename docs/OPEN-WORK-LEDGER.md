@@ -1,4 +1,4 @@
-# Open Work Ledger — consolidated single source (2026-12-24)
+# Open Work Ledger — consolidated single source (2026-12-25)
 
 > **Why this file exists:** open work was scattered across GitHub issues, ADRs, plans, and
 > DONE.md. Agents read issues but often miss the MD. This ledger consolidates **everything
@@ -32,6 +32,18 @@ decision) · 🔴 **UNTRACKED** (MD-only, no GitHub issue — highest miss-risk)
 | English-prose collection (`collector_en_language`) fixes every answer at 650–1150 chars and, in 4 of the first 12 batches, one `Key trade-offs:` / `Next steps:` layout (#31) | 🟡 | Developer: fix after the collection finishes, **before** the Round 2g run | Pick an option on #31, measure the length/layout spread of the English `language` rows, close #31 |
 | Train Round 2g LoRA on `data/processed_r2g` and evaluate vs Base `Qwen4-35B-A3B` across all 8 criteria on Deepseek Harness / OpenCode Browser / `Strata-xeno` | 🟡 | **Blocked by #31** (English prose fixes answer length and layout — must close before training starts); rebuild of `processed_r2g` from `main` after the English-prose collection | Launch Round 2g Colab A100 run & evaluate merged GGUF. Also record the three criteria carried over from closed #12: peak VRAM + seconds/step + versions per length that fits; the merged GGUF loads in Strata and gives the taught answer while the base does not; the VM is stopped after the run (budget 9 compute units) |
 | `processed_r2g` was built on the pre-merge #27 branch (config at `06902b5`: Han-only `cjk_regex`; no `inputs` in the manifest). `03` applies `cjk_regex` (`_breaks_policy`), so a rebuild from `main` drops 3 windows with NFD Hangul jamo in a quoted filename and the counts shift — details in `DONE.md` (#29) | 🟡 | English-prose collection finishing (`collector_en_language`) | Run the planned rebuild from a `main` checkout; confirm the manifest has `inputs`; decide whether a quoted non-Thai filename should pass the #21 gate |
+| Selection fixes of 2026-12-25: template tags (#32), loops first (#33), failing test runs (#36), `high_pass_share` (#41, unset again by #47), session cap `0.06` (#49), Fable as teacher (#53) | ✅ | Merged via PRs #34, #35, #44, #45, #48, #50, #54 | Done — see `DONE.md` |
+| Eval: `build` tasks and thinking before the first action (#51) | ✅ | Merged via PR #52 (`d70df6c`) | Done |
+| Measure base `Qwen4-35B-A3B` on the `build` tasks and re-run it on the fixed engine with the diagnostics (#16) | 🟡 | A server with the base model | Run `eval/harness_eval.py`; a base result saved before #51 is refused by `eval/judge.py` |
+| A weak resumed window discards the rest of its task (#37) | 🟢 | — | TDD in `build_examples` |
+| `FAILURE_RE` misses harness denials, Internal Error and `apply_patch` verification failures (#38) | 🟢 | — | TDD |
+| Split the 5,039 Codex turns dropped as harness-only (#39) | 🟢 | — | Measure, then TDD |
+| Cap examples that share one opening prompt (#40) — the largest group grew from 27 to 51 with the wider session cap | 🟢 | — | TDD |
+| Spend the slice target on taught tokens, not on context (#46) | 🟡 | Do after #37 (same function) | Measure the split first |
+| The whole `reasoning` slice is 120 answers written by Qwen4 itself (`qwen4-self`): 99 open with a `##` heading, 115 use bold, 44.9 words per sentence against 24.4 for Gemini v2 — the style the fine-tune is meant to remove | 🔴 | Developer: agree to a rewrite | Have Gemini rewrite the answers; every one ends in `Answer: <value>`, so correctness can be checked |
+| Claude Code keeps thinking summaries since 2026-12-25 (`showThinkingSummaries`); what share of the new blocks survive `02`/`03`, and whether a summary still reads as a short thought before an action, is unmeasured | 🔴 | A day of logs | Run `02_redact_normalize.py` on the new logs, count taught turns with thinking, read samples |
+| Training speed (`seconds_per_token`) has never been recorded, so the epochs that fit in `--train-min 110` are unknown | 🔴 | An A100 session | Measure with `--max-steps` before the real run |
+| `reasoning` (67k of 500k tokens), `trivial` (65k) and `language` (210k) are far under their slice targets | 🟡 | #31 and the `qwen4-self` row | Use the v2 English prose at the next rebuild |
 | Retroactive `/code-review` + `/scrutinize` of `f577da2..4544746` — PRs #9–#26 merged into `main` 2026-12-24 11:53–11:56 UTC (#28 into `feat/25` at 11:52) with 0 reviews | 🔴 | — | File an issue, run both reviews, file findings as issues |
 | `trivial_carbon` (76 rows) is in `processed_r2g`: all 76 have empty thinking (`reasoning_effort: off`), so the rule "Carbon thinking only for multi-step planning" holds (Carbon thinking appears only in 10 `planning` rows, `high`); whether Carbon's visible prose may teach `trivial` answers was not stated by the developer ([note](../Obsidian-MinosFT/project/gemini-carbon-planning-only.md)) | 🔴 | Developer decision | Confirm or drop before the Round 2g run |
 | Recover 14 Gemini 4 sessions that start with `SYSTEM_MESSAGE` and have no user message | 🔴 | — | File issue (`data-pipeline`, `Feature`) if more Antigravity volume is needed |
@@ -44,8 +56,8 @@ decision) · 🔴 **UNTRACKED** (MD-only, no GitHub issue — highest miss-risk)
 | Item | Status | Gate | Next action |
 |---|---|---|---|
 | Active-tier T4 bootstrap (`#1`) | ✅ | Merged (`a2f3287`) | Done |
-| Swap `.github/workflows/t4-verify.yml` from the Bun/Playwright template to `python -m pytest tests/ -q` and delete `t4-e2e.yml` (#42) | ✅ | Pending merge of the #42 PR | Done. `ruff` is not configured and stays out |
-| Arm `.claude/t4.json` `"verify"` with `python -m pytest tests/ -q` (#42) | ✅ | Pending merge of the #42 PR | Keep `.claude/t4.json` in sync with `t4-verify.yml` |
+| Swap `.github/workflows/t4-verify.yml` from the Bun/Playwright template to `python -m pytest tests/ -q` and delete `t4-e2e.yml` (#42) | ✅ | Merged via PR #43 (`e791093`) | Done. `ruff` is not configured and stays out |
+| Arm `.claude/t4.json` `"verify"` with `python -m pytest tests/ -q` (#42) | ✅ | Merged via PR #43 (`e791093`) | Keep `.claude/t4.json` in sync with `t4-verify.yml` |
 | Create `T4 main gate` ruleset on `main` | 🟡 | First green Python CI run | Configure required status checks & disallow direct pushes |
 | Enable GitHub `security_and_analysis` (Dependabot / secret scanning / CodeQL) | 🟡 | Developer decision (optional) | Enable in GitHub repo settings if desired |
 
@@ -55,5 +67,6 @@ decision) · 🔴 **UNTRACKED** (MD-only, no GitHub issue — highest miss-risk)
 
 1. ~~**Merge stacked data-pipeline PRs**~~ — done 2026-12-24 (#9–#28 on `main` at `4544746`, range `f577da2..4544746`), with no reviews; the retroactive review row above is the follow-up. Keep the rule: retarget child PRs to `main` before merging a parent with `--delete-branch`.
 2. **Before training:** resolve #31 (English prose length/layout), rebuild `processed_r2g` from `main` after the English-prose collection, and confirm `trivial_carbon` scope with the developer.
+   Order set by the developer's goal of 2026-12-25 (Claude's direct thinking first, Gemini-like language a close second, coding as the main use): (a) measure the base model on the `build` tasks, (b) collect and measure the new Claude and Fable thinking, (c) settle the `qwen4-self` answers and #31, (d) #40 then #37–#39 and #46, (e) rebuild.
 3. **Train & evaluate Round 2g (`data/processed_r2g`)** — run Colab A100 QLoRA, merge with stochastic Q8_0 (`train/merge_lora_gguf.py`), and score against base `Qwen4-35B-A3B` with `eval/harness_eval.py`.
 4. **Harden the `main` gate** — CI runs `pytest` and `.claude/t4.json` `"verify"` is armed (#42); what is left is the `T4 main gate` ruleset, after the first green run on `main`.

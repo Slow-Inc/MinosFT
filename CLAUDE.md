@@ -6,7 +6,7 @@
 
 `Slow-Inc/MinosFT` is a **public** Python LoRA SFT / Distillation pipeline for
 training **`Qwen4-35B-A3B`** toward **Tool-first** behavior from Claude Code
-session logs (Opus 4.6+) — teaching real `call -> observe -> fix -> verify`
+session logs (Opus 4.6+, Fable 5+) — teaching real `call -> observe -> fix -> verify`
 trajectories instead of stripping `<think>` blocks or hallucinating runtime
 output. The operating layer below is installed at the **Active** tier.
 
