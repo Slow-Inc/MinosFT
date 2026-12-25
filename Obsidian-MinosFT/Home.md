@@ -4,7 +4,7 @@
 > One note = one memory. Unresolved `[[links]]` = memories worth writing.
 
 ## feedback — how agents should work here
-_(none recorded yet — add a note when a working preference or correction comes up)_
+- **NEVER run Claude benchmark / data-collection sessions inside the `MinosFT` repo directory** (e.g. `MinosFT/data/...`). Always place benchmark folders in a **separate standalone directory outside the repo** (e.g. `<workspace>/benchmarks/<pack>`) so `MinosFT/CLAUDE.md` is not auto-loaded into unrelated problem-solving sessions and cannot trigger `[reasoning_extraction]` false positives.
 
 ## project — ongoing goals / constraints not derivable from the code
 - [[project/fable-52-priority-and-language]] — Revised teacher & language hierarchy (2026-12-25, **Claude + Gemini 4 only; GPT/`codex`/`opencode` dropped**): **`Fable 5.2` = `Opus 5.6` (co-Tier 1, weight `2.0`, Keep-All)** — `Opus 5.6` leads FrontierCode 2.0 (`57.6%` vs `49.1%`), Terminal-Bench 4.1 (`73.0%` vs `66.2%`), and is **PRIMARY Frontend Design / 3D / Libraries** (`o01`–`o35` + `a01`–`a14`, `xHigh`); `Fable 5.2` is **#1 Language (above Gemini 4)** + Deep Architecture (High); **`Opus 5.5`** (`89.9%` SWE-bench Pro, `317` debug sessions) = Tier 2 Error Recovery (no Thai prose); Non-coding Creativity (`c01`–`c30`, `Fable 5.2`/`Opus 5.6`). Also records **`Qwen4-35B-A3B` base benchmarks** (56.8B gross / 3B active, DeepSWE `61.8`, GPQA `~86.9%`, WebDev Arena `~1565 Elo`) and **SFT-first / conditional Stage 2 DPO** strategy.
