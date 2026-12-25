@@ -385,6 +385,8 @@ def _mark_weak_turns(window: list[dict[str, Any]]) -> None:
                     or bloated_readonly or restated_loop
                     or keys & last or MASK_RE.search(dumped) or FERNET_RE.search(dumped)):
                 m["failed"] = True
+            # Blind applies only to the turn immediately reacting to a cleared image, not permanently to all later code turns.
+            blind = False
             last = set() if m.get("failed") and not keys & last else keys  # to try a failed call again is not to repeat it
             pictures |= {c["id"] for c in calls if c["function"]["name"] == "view_image" or (
                 c["function"]["name"] in READ_TOOLS and any(PICTURE_RE.search(p) for p in _strings(c["function"]["arguments"]) if len(p) < 400))}
@@ -616,20 +618,32 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         room = cfg["max_tokens"] // 2
         if count(past) <= room:
             return past
-        turns = [n for n, m in enumerate(past) if m["role"] == "assistant"]
-        if len(turns) < MIN_LATEST_STEPS:
-            return None
-        head = [*past[:turns[0]], {"role": "user", "content": OMITTED}]
-        room -= count(head)
-        lo, hi = 1, len(turns)
-        while lo < hi:
-            mid = (lo + hi) // 2
-            if count(past[turns[mid]:]) <= room:
-                hi = mid
-            else:
-                lo = mid + 1
-        first = turns[lo] if lo < len(turns) else None
-        return None if first is None or turns.index(first) > len(turns) - MIN_LATEST_STEPS else head + past[first:]
+        def _fit_suffix(seq: list[dict[str, Any]], min_steps: int) -> list[dict[str, Any]] | None:
+            t_idx = [n for n, m in enumerate(seq) if m["role"] == "assistant"]
+            if len(t_idx) < min_steps:
+                return None
+            hd = [*seq[:t_idx[0]], {"role": "user", "content": OMITTED}]
+            avail = room - count(hd)
+            if avail <= 0:
+                return None
+            lo, hi = 1, len(t_idx)
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if count(seq[t_idx[mid]:]) <= avail:
+                    hi = mid
+                else:
+                    lo = mid + 1
+            first = t_idx[lo] if lo < len(t_idx) else None
+            return None if first is None or t_idx.index(first) > len(t_idx) - min_steps else hd + seq[first:]
+
+        fitted = _fit_suffix(past, MIN_LATEST_STEPS)
+        if fitted is not None:
+            return fitted
+        # Fallback: shorten ALL past tool arguments (including recent big Writes in context_only history) so long builds keep going.
+        past_short = [_shortened(m, cfg["max_old_argument_chars"]) for m in past]
+        if count(past_short) <= room:
+            return past_short
+        return _fit_suffix(past_short, 1)
 
     def trainable(m: dict[str, Any], effort: str) -> bool:
         """Not the reply a short request refers to, not a failed action, and not a turn whose thinking the log lost."""
@@ -709,8 +723,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             if m["role"] == "assistant":
                 m["train"] = trainable(m, effort)
         if resumed and sum(m.get("train", False) for m in window) < cfg["min_resumed_turns"]:
-            i = max(i, stop)
-            continue  # too little to teach for the context it needs
+            continue  # too little to teach for this resumed window; keep scanning later windows (#37)
         window = _with_known_results(window)
         for m in window:
             m.pop("context_only", None)
@@ -860,7 +873,12 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
 
     room = {e["metadata"]["session"]: cfg.get("max_session_share", 1.0) * cfg["target_tokens"] for e in pool}
     max_per_prompt = cfg.get("max_examples_per_prompt")
+    protected_pats = [str(p).lower() for p in (cfg.get("protected_models") or [])]
     prompt_counts: dict[str, int] = {}
+
+    def _is_protected(e: dict[str, Any]) -> bool:
+        m = str((e.get("metadata") or {}).get("model") or "").strip().lower()
+        return bool(m and protected_pats and any(fnmatch.fnmatch(m, pat) for pat in protected_pats))
 
     def _opening_prompt_key(e: dict[str, Any]) -> str:
         for m in e.get("messages") or []:
@@ -872,16 +890,18 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
 
     def fits(e: dict[str, Any]) -> bool:
         """Not a near copy of an example already taken, within per-prompt cap (#40), and not too much of one session."""
+        protected = _is_protected(e)
         pkey = _opening_prompt_key(e)
-        if max_per_prompt and pkey and prompt_counts.get(pkey, 0) >= max_per_prompt:
+        if not protected and max_per_prompt and pkey and prompt_counts.get(pkey, 0) >= max_per_prompt:
             return False
         new = _grams(e)
         if new and any(len(new & g) > cfg["max_overlap"] * len(new | g) for g in grams if len(new) < 2 * len(g) < 4 * len(new)):
             return False
-        if room[e["metadata"]["session"]] - e["metadata"]["tokens"] < 0:
+        if not protected and room[e["metadata"]["session"]] - e["metadata"]["tokens"] < 0:
             return False
         grams.append(new)
-        room[e["metadata"]["session"]] -= e["metadata"]["tokens"]
+        if not protected:
+            room[e["metadata"]["session"]] -= e["metadata"]["tokens"]
         if pkey:
             prompt_counts[pkey] = prompt_counts.get(pkey, 0) + 1
         return True
