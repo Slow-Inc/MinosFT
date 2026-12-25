@@ -1313,7 +1313,7 @@ def test_build_inputs_are_described_with_kind_size_and_time(tmp_path):
 
 
 def test_assemble_caps_duplicate_opening_prompts_and_keeps_out_of_both_splits(rules):
-    """#40: cap examples sharing the same opening user prompt and keep them in a single split."""
+    """#40: cap examples sharing the same opening user prompt (non-protected models) and keep them in a single split."""
     rules["examples"].update(
         target_tokens=5000, max_off_share=0.5, max_session_share=1.0,
         max_overlap=1.0, validation_share=0.5, max_examples_per_prompt=4,
@@ -1325,7 +1325,7 @@ def test_assemble_caps_duplicate_opening_prompts_and_keeps_out_of_both_splits(ru
                 {**call(i, f"unique step {i} reasoning"), "train": True},
             ],
             "tools": [], "reasoning_effort": "high",
-            "metadata": {"source": "claude", "model": "claude-fable-5-2", "session": f"s{i}", "slice": "tool", "tokens": 50, "weight": 1.0},
+            "metadata": {"source": "claude", "model": "claude-opus-5-5", "session": f"s{i}", "slice": "tool", "tokens": 50, "weight": 1.0},
         }
         for i in range(10)
     ]
@@ -1334,6 +1334,46 @@ def test_assemble_caps_duplicate_opening_prompts_and_keeps_out_of_both_splits(ru
     assert manifest["selected"]["largest_same_prompt"] == 4
     # All 4 examples sharing one opening prompt must land in the SAME split (never both train and val)
     assert (len(train) == 4 and len(val) == 0) or (len(train) == 0 and len(val) == 4)
+
+
+def test_protected_models_keep_all_bypass_session_and_prompt_caps(rules):
+    """Fable 5.2 and Opus 5.6 (protected_models) bypass max_session_share and max_examples_per_prompt caps."""
+    rules["examples"].update(
+        target_tokens=1000, max_off_share=0.5, max_session_share=0.10,
+        max_overlap=1.0, validation_share=0.0, max_examples_per_prompt=2,
+    )
+    pool = [
+        {
+            "messages": [
+                user("Same opening prompt in one long Opus 5.6 session"),
+                {**call(i, f"distinct phase {i} reasoning"), "train": True},
+            ],
+            "tools": [], "reasoning_effort": "high",
+            "metadata": {"source": "claude", "model": "claude-opus-5-6", "session": "same_sess", "slice": "tool", "tokens": 80, "weight": 3.0},
+        }
+        for i in range(6)
+    ]
+    train, val, _ = fr.assemble(pool, rules)
+    assert len(train + val) == 6
+
+
+def test_blind_applies_only_to_immediate_post_image_turn(rules):
+    """Reading a screenshot marks the immediate reply context_only, but later coding/build turns in the same task stay trainable."""
+    rules["examples"]["max_tokens"] = 600
+    msgs = [
+        user("Build a landing page and inspect the screenshot"),
+        named(1, "Read", file_path="shot.png"),
+        result(1, fr.CLEARED),
+        named(2, "Edit", file_path="index.html", old_string="h1", new_string="h1 class='hero'"),
+        result(2, "ok"),
+        named(3, "Bash", command="npm run build"),
+        result(3, "dist/index.html built ok"),
+        say("Build succeeded.", "verified build"),
+    ]
+    [ex] = build(record(*msgs, source="claude"), rules)
+    assts = [m for m in ex["messages"] if m["role"] == "assistant"]
+    # Turn 0 (Read shot.png) -> True; Turn 1 (immediate post-image Edit) -> False; Turn 2 (npm run build) -> True; Turn 3 (final) -> True
+    assert [m["train"] for m in assts] == [True, False, True, True]
 
 
 def test_restated_paragraph_allows_long_progressive_fable_summary():
