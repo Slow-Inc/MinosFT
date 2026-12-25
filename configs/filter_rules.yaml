@@ -216,9 +216,11 @@ examples:
   slice_min_examples:
     trivial: 300
     language: 300
-  # Largest share of tokens from examples with no recorded thinking (trained as reasoning effort "off"). Round 1 used 0.30:
-  # Claude made only 18% of the trained characters, because most of its turns have no recorded thinking
-  max_off_share: 0.50
+  # Largest share of tokens from examples with no recorded thinking (trained as reasoning effort "off").
+  # Lowered 0.50 -> 0.20 (2026-12-26): Round 2g+ now has ~15-16M high-effort Claude + Gemini 4 tokens with real
+  # thinking summaries, so keeping >=80% high-effort avoids spending half of LoRA updates on old Opus 5.5 logs
+  # that only lacked thinking because showThinkingSummaries was off.
+  max_off_share: 0.20
   # Largest share of a slice target that examples with thinking may take before the others, by slice (#41). No slice is
   # bounded (#47): `recovery: 0.5` gave 55 more error->fix->verify loops and cost 196 of 2,322 taught turns with thinking,
   # and base Qwen4 already recovers from failed calls; what it lacks is a short thought before the action
