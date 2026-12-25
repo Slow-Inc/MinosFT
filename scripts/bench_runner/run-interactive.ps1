@@ -22,6 +22,16 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root     = if ($Root) { (Resolve-Path -LiteralPath $Root).Path } else { Split-Path -Parent $PSScriptRoot }
+# Guard: never run benchmark sessions inside a project repo containing CLAUDE.md
+$probeDir = $root
+while ($probeDir) {
+    if (Test-Path -LiteralPath (Join-Path $probeDir 'CLAUDE.md')) {
+        throw "Refusing to run benchmark inside project repo ($probeDir contains CLAUDE.md). Move benchmark folders to a separate standalone directory."
+    }
+    $nextDir = Split-Path -Parent $probeDir
+    if (-not $nextDir -or $nextDir -eq $probeDir) { break }
+    $probeDir = $nextDir
+}
 $logRoot  = Join-Path $root '_bench-logs'
 New-Item -ItemType Directory -Force $logRoot | Out-Null
 $status   = Join-Path $logRoot 'status.log'
@@ -196,7 +206,7 @@ if (Test-Path -LiteralPath $status) {
             $open[$Matches[3]] = @{ Pid = [int]$Matches[4]; Attempt = [int]$Matches[5]; Sid = $Matches[6]; Resume = ($Matches[2] -eq 'RESUME')
                                     Start = [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', $inv) }
         }
-        elseif ($line -match '\s(DONE|LIMIT|RETRY|STALLED|TIMEOUT|CLOSED)\s+([a-z]+\d+)\b') { $open.Remove($Matches[2]) }
+        elseif ($line -match '\s(DONE|LIMIT|RETRY|STALLED|TIMEOUT|CLOSED|REFUSED)\s+([a-z]+\d+)\b') { $open.Remove($Matches[2]) }
     }
 }
 Get-ChildItem -LiteralPath $root -Directory |
@@ -301,6 +311,12 @@ while ($resumeQ.Count -gt 0 -or $running.Count -gt 0 -or ($queue.Count -gt 0 -an
             }
             elseif ($s.Last -eq 'assistant' -and -not $s.ApiError -and ($s.TurnEnd -or $s.Stop -in 'end_turn', 'stop_sequence')) {
                 if ($alive) { Close-Window $job }
+                $isRefusal = ($s.ToolUse -eq 0 -and $s.Text.Length -lt 600 -and $s.Text -match "(?i)\b(I cannot|I can't|I'm unable to|cannot assist|unable to fulfill|violates? .*policy|safeguard)\b")
+                if ($isRefusal) {
+                    [IO.File]::WriteAllText((Join-Path $job.LogDir 'refused.txt'), $s.Text)
+                    Write-Status "REFUSED $($job.Id) $sum :: $tail"
+                    continue
+                }
                 $first = $job.Start; $ff = Join-Path $job.LogDir 'first-start.txt'
                 if (Test-Path -LiteralPath $ff) { $first = [datetime]::Parse((Get-Content -LiteralPath $ff -Raw).Trim(), $inv, [Globalization.DateTimeStyles]::RoundtripKind) }
                 [ordered]@{ id = $job.Id; session_id = $job.Sid; transcript = $path; attempts = $job.Attempt
