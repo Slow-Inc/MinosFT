@@ -309,7 +309,7 @@ def _portable(messages: list[dict[str, Any]], source: str, rules: dict[str, Any]
                     program |= plain is None
                     c = c | {"function": plain or c["function"]}
                 program |= source == "codex" and c["function"]["name"] in CODEX_ONLY_TOOLS
-                program |= source == "claude" and c["function"]["name"] in CLAUDE_ONLY_TOOLS
+                program |= source == "claude" and (c["function"]["name"] in CLAUDE_ONLY_TOOLS or c["function"]["name"].startswith("mcp__"))
                 calls.append(c)
             if not calls and not m["content"]:
                 continue
@@ -1157,6 +1157,8 @@ def _catalog(paths: list[Path], keep: int, rules: dict[str, Any]) -> Catalog:
             for record in map(json.loads, f):
                 source = record["metadata"]["source"]
                 for m in _portable(record["messages"], source, rules):
+                    if m.get("failed"):
+                        continue
                     for tool in _tools([_with_arguments(m)]) if m.get("tool_calls") else []:
                         name, props = tool["function"]["name"], tool["function"]["parameters"]["properties"]
                         uses[source][name] += 1
