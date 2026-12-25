@@ -11,6 +11,7 @@ global_model_denylist:
   - "*glm*"
   - "qwen3.8*"
   - "qwen38*"
+  - "gpt-*"
   - "space-bunny*"
   - "muse-spark*"
   - "kimi*"
@@ -66,9 +67,13 @@ sources:
       - "claude-fable-*"
       - "claude-opus-*"
       - "claude-sonnet-*"
-    # Fable is the top model and the teacher wanted most (#53)
+    # Tier hierarchy (2026-12-25): Fable 5.2 = Opus 5.6 (co-Tier 1, 2.0, Keep-All) > Opus 5.5 / Sonnet 5.6 (1.0)
+    # Benchmarks: Opus 5.6 leads FrontierCode 2.0 (57.6% vs 49.1%) & Terminal-Bench 4.1 (73.0% vs 66.2%) + Frontend Design
     model_weights:
-      "claude-fable-*": 1.5
+      "claude-fable-*": 2.0
+      "claude-opus-5-6*": 2.0
+      "claude-opus-*": 1.0
+      "claude-sonnet-*": 1.0
     rebalance_weight: 1.5
     project_rebalance_weights:
       # Downweight heavy C++/CUDA research skew (81.0% of raw Claude bytes)
@@ -82,24 +87,20 @@ sources:
       default: 1.0
 
   codex:
-    enabled: true
+    enabled: false
     path: "~/.codex/sessions"
     format: "codex_jsonl_zst"
-    description: "Codex CLI rollout sessions (.jsonl / .jsonl.zst)"
-    model_allowlist:
-      - "gpt-6*"
-      - "gpt-5.6-*"
-    rebalance_weight: 1.0
+    description: "Disabled (2026-12-25): GPT dropped so dataset is 100% Claude + Gemini 4"
+    model_allowlist: []
+    rebalance_weight: 0.0
 
   opencode:
-    enabled: true
+    enabled: false
     path: "~/.local/share/opencode/opencode.db"
     format: "opencode_sqlite"
-    description: "OpenCode SQLite database (strictly filtered to GPT-5.6 teacher models)"
-    model_allowlist:
-      - "gpt-5.6-sol"
-      - "gpt-5.6-luna"
-    rebalance_weight: 1.0
+    description: "Disabled (2026-12-25): GPT dropped so dataset is 100% Claude + Gemini 4"
+    model_allowlist: []
+    rebalance_weight: 0.0
 
   gemini_cli:
     enabled: false
@@ -147,6 +148,10 @@ language_policy:
   thai_prose_allowed_sources:
     - "antigravity"
     - "gemini_enterprise"
+  # Model-level Thai prose exceptions (2026-12-25): Fable 5.2 (Tier 1) and Opus 5.6 (Tier 2)
+  thai_prose_allowed_models:
+    - "claude-fable-*"
+    - "claude-opus-5-6*"
   drop_thai_prose_from_sources:
     - "claude"
     - "codex"
@@ -230,6 +235,8 @@ examples:
   multistep_boost: 2.0
   # Cap single-step (<=1 taught turn) share in tool-bearing slices (tool/recovery/planning) when multi-step exists (#27)
   max_single_step_share: 0.25
+  # Cap examples sharing the same opening user prompt (#40) so long multi-window tasks don't dominate style
+  max_examples_per_prompt: 5
   # Two examples that share more than this of their first taught turn count as copies, and one is left out
   max_overlap: 0.6
   validation_share: 0.10

@@ -1309,3 +1309,35 @@ def test_build_inputs_are_described_with_kind_size_and_time(tmp_path):
     got = fr.describe_inputs([sessions], [given])
     assert [(d["path"], d["kind"], d["bytes"]) for d in got] == [(str(sessions), "sessions", 5), (str(given), "examples", 1)]
     assert got[0]["modified_utc"] == "1970-01-02T00:00:00Z"
+
+
+def test_assemble_caps_duplicate_opening_prompts(rules):
+    """#40: cap examples sharing the same opening user prompt."""
+    rules["examples"].update(
+        target_tokens=5000, max_off_share=0.5, max_session_share=1.0,
+        max_overlap=1.0, validation_share=0.0, max_examples_per_prompt=2,
+    )
+    pool = [
+        {
+            "messages": [
+                user("Build the exact same repeated prompt across many windows"),
+                {**call(i, f"unique step {i} reasoning"), "train": True},
+            ],
+            "tools": [], "reasoning_effort": "high",
+            "metadata": {"source": "claude", "model": "claude-fable-5-2", "session": f"s{i}", "slice": "tool", "tokens": 50, "weight": 1.0},
+        }
+        for i in range(6)
+    ]
+    train, val, _ = fr.assemble(pool, rules)
+    assert len(train + val) == 2
+
+
+def test_restated_paragraph_allows_long_progressive_fable_summary():
+    """Long showThinkingSummaries (>30 short paragraphs) with 1 adjacent topic-continuation pair should not trip loop filter."""
+    paras = [f"Designing distinct subsystem module number {i} with custom handler alpha_{i} beta_{i} gamma_{i} delta_{i}." for i in range(35)]
+    # Add 1 adjacent topic-continuation pair (~0.55 Jaccard) without exact repetition
+    paras[10] = "Working out vertex diagonal shading across dark corners for smooth voxel lighting transitions."
+    paras[11] = "Still working out vertex diagonal shading across dark corners to ensure smooth voxel mesh rendering."
+    thinking = "\n\n".join(paras)
+    assert len(thinking) > 2500
+    assert fr._has_restated_paragraph(thinking) is False

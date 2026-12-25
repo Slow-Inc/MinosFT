@@ -1,0 +1,73 @@
+---
+name: fable-52-priority-and-language
+type: project
+description: Revised teacher & language hierarchy (2026-12-25): Fable 5.2 is #1 in BOTH overall value and language (above Gemini 4); Opus 5.6 ties with Gemini 4 Neon/Carbon for language; Opus 5.5 / Sonnet 5.6 stay tool/thinking-only (no Thai prose).
+---
+
+# Revised Teacher & Language Priority Hierarchy (2026-12-25)
+
+> **Project Mission / Post-Training North Star:** MinosFT is **not** pre-training new knowledge — its mission is to **push `Qwen4-35B-A3B` to the absolute ceiling of its existing pre-training knowledge** (`56.8B` gross / `3B` active) through **pure behavioral Post-Training**: eliminating Qwen-family circular mental-simulation loops and AI-slop defaults, transferring **Claude `Opus 5.6` + `Fable 5.2`** design taste, 3D/library craft, and closed-loop test/visual self-verification, and speaking in **clear, natural `Fable 5.2 + Gemini 4` Thai/English prose** (SFT-first, then conditional Stage 2 DPO/ORPO to close any remaining gap against the base model's parameter ceiling).
+
+## Developer Decision
+
+### 1. Language / Prose Quality Ranking (Thai + English)
+
+| Tier | Models | Rationale |
+|---|---|---|
+| **Tier 1 (#1 — above Gemini 4)** | **`Fable 5.2` (`claude-fable-5-2`)** | Clearest, most direct answers; no sycophancy / overly-rosy framing, yet natural and not stiff like older Opus. |
+| **Tier 2 (tied)** | **`Opus 5.6`** ≈ **`Gemini 4 Neon`** / **`Gemini 4 Carbon`** *(prose/trivial; Carbon thinking still planning-only)* | Opus 5.6 writes clearly on par with Gemini 4 Neon/Carbon; admit Opus 5.6 prose alongside Gemini 4. |
+| **Tier 3** | **`Gemini 4 Helium`** > **`Gemini 4 Hydrogen`** | Secondary Gemini 4 language coverage. |
+| **Excluded from Thai prose** | **`Opus 5.5`**, **`Sonnet 5.6`**, older Claude, `codex`, `opencode` | Keep for `<think>`, tool calling, and error recovery only; keep Thai prose excluded. |
+
+### 2. Adaptive Reasoning 3-Tier Teacher Role Mapping
+
+| Tier | Role | Primary Teachers | Why (measured on disk) |
+|---|---|---|---|
+| **Tier 1 (Trivial / short Q&A)** | `<think>` empty or `< 50c` | `Gemini 4 Neon / Carbon` (trivial), `Fable 5.2` short replies | Zero overthinking on simple queries. |
+| **Tier 2 (Daily routine tool calls & Error Recovery)** | Fast, balanced `<think>` (`100–600c`), high parallel, real error fixes | **`Opus 5.6`** (`med 137c`, `0` read-only bloat, `34.2%` parallel) + **`Opus 5.5`** (`med 164c`, `512` error-recovery cases) + `Fable 5.2` follow-up debug turns | Daily workhorse speed & crisp tool discipline. |
+| **Tier 3A (Frontend, Modern UX/UI, 3D Interactive & Creative Libraries — PRIMARY)** | Agency/Awwwards-grade visual taste, bespoke typography, 3D modeling/R3F/GSAP/Framer/Radix, multi-angle visual critique-and-fix | **`Opus 5.6`** (`High` / **`xHigh`** — **PRIMARY Frontend Design teacher**, Keep-All: `o01`–`o35` + `a01`–`a14`) | Confirmed superior visual polish, font embedding, ARIA depth (`64` vs `24` on `o02` vs `f02`), and `xHigh` frontend craft. |
+| **Tier 3B (Backend, Systems, Algorithms & Deep Architecture)** | Deep, non-circular progressive design (`self_check = 0.11/1k`), high parallel (`71.4%`), automated tests | **`Fable 5.2`** (High mode — **PRIMARY Backend/Systems/Architecture teacher**, Keep-All) + `Gemini 4 Neon / Carbon` progressive planning (`65` Enterprise rows) | Hard architecture/systems design taste without Qwen4's circular loops. |
+
+### 3. Retention Constraint for Fable 5.2 High Mode
+
+- Fable 5.2 is intentionally run in **High** reasoning mode. Do not downgrade effort or drop long High-mode turns.
+- **Two pipeline traps measured on `f01`–`f15`:**
+  1. `showThinkingSummaries` emits sequential short summary paragraphs whose adjacent overlap reaches `max_para_jaccard = 0.55–0.73` even when `self_check = 0.00/1k` (zero circularity) — this will falsely trip `03_filter_rebalance.py`'s `paraphrase loop (Jaccard >= 0.45)` filter unless exempted/adjusted for Fable 5.2.
+  2. `examples.max_tokens` (`16,384`) can drop Fable 5.2's big design+Write turns (`30k–52k` think + `30k–88k` Write; `Voxel Pangoda 1` `69.9k` think). Verify Fable 5.2 retention before rebuilding `processed_r2g`.
+
+### 4. Drop GPT (`codex` + `opencode`) Completely (2026-12-25)
+
+- **Decision:** Exclude all GPT sources (`codex`, `opencode`, `gpt-*`) from training so the entire dataset is **100% Claude + Gemini 4**.
+- **Rationale:** In `processed_r2g`, `codex` (692k tok / 51 ex) + `opencode` (62k tok / 5 ex) were only 8.6% of tokens with almost zero readable `<think>` (`0` in codex, `10` in opencode), inflating `off_share` and mixing GPT's overly cautious tool style into a Claude+Gemini policy. With 42+ Fable 5.2 Benchmark tasks and Opus 5.6 runs, `tool`/`recovery` pools have ample headroom.
+
+### 5. `Qwen4-35B-A3B` Base Capability, SFT-First Strategy & Expanded Frontend Target (`25` Tasks)
+
+- **Base Model Profile (`Qwen4-35B-A3B`):**
+  - Architecture: ~`56.8B` gross (`35B` MoE core + `20B` sparse N-gram/Engram table + `2B` MTP head), `3B` active/token, hybrid Gated DeltaNet + Qwen Sparse Attention (QSA), native `1M` context, native Vision-Language.
+  - Published Benchmarks: **DeepSWE v1.1 `61.8`**, **LiveCodeBench `65–82%`**, **GPQA Diamond `~86.9%`**, **MMMU-Pro `~76.0%`**, **WebDev Arena `~1564–1565 Elo`** (model card explicitly highlights frontend/UI/UX & 3D web design).
+  - **Implication for Post-Training:** Base intelligence & coding/visual knowledge are already strong; the real bottleneck observed locally is **behavioral policy** (circular 60k–137k mental-simulation loops, tool hesitation, stiff/leaked language, and generic AI-template UI priors). Behavioral LoRA SFT therefore has high leverage to unlock Claude-grade workflow + design taste without needing pre-training knowledge injection.
+- **Loop Strategy (SFT-First, Conditional Stage 2 DPO/ORPO):**
+  - Run **Round 2g LoRA SFT** first and evaluate A/B against base `Qwen4-35B-A3B` across all 8 criteria (`#16`).
+  - Only run **Stage 2 DPO/ORPO** (`chosen`: Fable/Opus direct thinking, `rejected`: base Qwen4 circular loops) if eval shows workflow/language/taste pass while circular loops still persist on hard tasks.
+- **Expanded Frontend, Modern Design & 3D Interactive Collection (`35` Opus 5.6 Tasks, `o01`–`o35`):**
+  - Target raised to **`35` `pure-claude` interactive `Opus 5.6` tasks** (`o01`–`o05` on `High`, **`o06`–`o35` on `xHigh`**) in `D:\Github\Opus 5.6\Frontend-Benchmark\` — adding a dedicated **10-task Procedural 3D Interactive & Modeling pack (`o26`–`o35`)** after inspecting base `Qwen4-35B-A3B`'s `Deepseek Harness\Frontend\src\three\Headphones.tsx` (which had disconnected floating ear-cup joints, primitive-stack geometry, and zero multi-angle visual checks):
+  - **Keep-All Policy for `Opus 5.6` (same protected status as `Fable 5.2`):** Keep **100% of useful `Opus 5.6` sessions and turns** (`claude-opus-5-6*`) intact without dropping them to per-session caps, slice caps, or paraphrase gates — only strip genuinely useless artifacts (empty/aborted sessions, giant `base64` image blobs, redacted secrets, CJK leakage). On rebuild, verify whether any single `xHigh` turn exceeds `max_tokens: 16,384` and raise the limit (up to 24k–32k within A100 VRAM) rather than dropping turns.
+    - **Coverage (`8` Landing Pages · `14` 3D Interactive/Procedural Modeling & Spatial · `4` Dashboards · `4` Productivity/AI/Docs · `5` E-Commerce/Booking/Mobile; `28` EN + `7` TH; `20` single-file + `15` multi-file Vite+React+TS+Tailwind/R3F):**
+    - `o01`–`o05` (done, `5/35`): Single-file Editorial Architecture Landing, Fintech Dashboard, Industrial Audio Configurator, Design System Workbench, Multi-Step Billing Checkout (`77` turns, `60` `<think>`, `~46%` parallel, `0` purple AI-slop).
+    - `o06`–`o11`: Single-file DevTools/AI SaaS Landing (Precision Dark), Conference Landing (Swiss Poster/Neo-Brutalist), 3D Product Viewer, 3D WebGL Agency Hero, 3D Global Latency Globe, Spatial Node-Graph Editor.
+    - `o12`–`o15`: Single-file Thai UX/UI (`4` TH: Cinema Seat Booking, Specialty Coffee Landing, Dark Portfolio Tracker, Linear Team Calendar).
+    - `o16`–`o25`: Multi-file Production Vite + React + TypeScript + Tailwind / Three.js (`7` EN + `3` TH: Observability Command Center, Stripe/Mintlify Developer Docs Portal, Minimalist Apparel Storefront, Claude/v0 AI Split-Pane Artifact Studio, Kanban Board, 3D Lounge Chair Configurator, Mobile-First FinTech Wallet, Thai Condo BTS/MRT Map, Thai Boutique Hotel Landing+Booking, Thai SaaS/Studio Landing Page).
+    - `o26`–`o35`: **3D Interactive & Procedural 3D Modeling Pack (`10` tasks, `xHigh`, mandatory 4-angle joint/clipping visual verification):** R3F Scroll-Choreographed Headphones & Exploded View, Vintage Rangefinder Camera & Exploded Lens, Custom 65% Mechanical Keyboard + Coiled Cable, Architectural Glass Pavilion + Dynamic Sun, Isometric Developer Desk Diorama (Day/Night), 6-Axis Articulated Robot Arm Simulator, Autonomous Quadcopter Drone & Telemetry, Procedural Bonsai Glass Terrarium, Topographic Terrain + Contour Shader, R3F Scroll-Telling Luxury Mechanical Watch Landing Page.
+- **Awwwards & Production Frontend Library Mastery Pack (`14` Opus 5.6 `xHigh` tasks, `a01`–`a14` in `D:\Github\Opus 5.6\Awwwards-Benchmark\`):**
+  - `a01`–`a08`: 8 curated Creative Developer prompts from `ohmiler/awesome-frontend-prompts` (`02-forma`, `03-orbital`, `04-brut`, `05-aether`, `06-velocity`, `08-frequency`, `09-strata`, `10-synapse`) covering `GSAP ScrollTrigger/ScrollTo`, `Matter.js`, `WebGL Fluid`, `D3.js`, `Web Audio`, and `R3F`.
+  - **Holdout Eval (NEVER train on):** `ohmiler/01-void` (matches Base `Qwen4`'s existing output in `Deepseek Harness\Frontend`) and `ohmiler/07-nocturne` — reserved strictly for fair before/after A/B evaluation.
+  - `a09`–`a14`: 6 Production Library Mastery prompts covering `Framer Motion + Lenis`, `Radix UI + TanStack Table + Recharts + cmdk`, `React Flow (@xyflow/react) + Zustand`, `R3F + @react-three/postprocessing`, `React Hook Form + Zod + Sonner (TH)`, and `PixiJS + GSAP + Web Audio`.
+- **Non-Coding Creativity Collection from Claude (`Fable 5.2` / `Opus 5.6`, `30` TH+EN tasks — `c01`–`c30`):**
+  - Gap identified (2026-12-25): Claude logs on disk cover coding/architecture/design creativity well, but contain almost zero open-ended non-coding creativity (product ideation, brainstorming, storytelling, brand copywriting, creative strategy in TH+EN).
+  - Decision: Created `30` isolated folders (`c01`–`c30`, `15` TH + `15` EN across 6 creative pillars) in `D:\Github\Claude-Creativity-Benchmark\` to run on `Fable 5.2` / `Opus 5.6` (`pure-claude` interactive) before final Round 2g rebuild so non-coding creative style also reflects Claude's clarity and originality (zero cliché/flattery).
+
+## Pipeline Follow-ups (for `configs/filter_rules.yaml` / `03_filter_rebalance.py`)
+
+- **Done (in working tree, `361 passed`):** Disabled `codex` and `opencode` (`enabled: false`, `gpt-*` in `global_model_denylist`), updated Claude weights to **`claude-fable-*` = `2.0` and `claude-opus-5-6*` = `2.0` (co-Tier 1, Keep-All)** > `Opus 5.5` / `Sonnet 5.6` (`1.0`) — backed by Dec 2026 benchmarks (`Opus 5.6`: FrontierCode 2.0 `57.6%` vs `Fable 5.2` `49.1%`, Terminal-Bench 4.1 `73.0%` vs `66.2%`, AA Intelligence Index `65` vs `62`; `Opus 5.5`: `89.9%` SWE-bench Pro / `93.9%` Multilingual with `317` debug sessions + `111` `Opus 5.6` debug sessions already in pool).
+- **Done (in working tree):** Model-level `language_policy.thai_prose_allowed_models: ["claude-fable-*", "claude-opus-5-6*"]`, Fable/Opus `showThinkingSummaries` paraphrase fix, and `#40` `max_examples_per_prompt: 5`.
+- **On next rebuild:** Verify `Fable 5.2` High and `Opus 5.6` `xHigh` turns survive `max_tokens` and per-session caps (Keep-All protected).

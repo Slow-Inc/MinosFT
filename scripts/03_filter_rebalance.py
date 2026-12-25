@@ -324,11 +324,22 @@ def _has_restated_paragraph(thinking: str) -> bool:
         return False
     paras = [set(WORD_RE.findall(p.lower())) for p in thinking.split("\n\n")]
     paras = [p for p in paras if len(p) >= LOOP_PARA_MIN_WORDS]
+    # Long progressive thinking summaries (e.g. Fable 5.2 showThinkingSummaries with 100+ short paragraphs)
+    # naturally share technical nouns across adjacent paragraphs without looping; require >=3 pairs or near-exact copy.
+    threshold_pairs = 3 if len(paras) > 30 else 1
+    hits = 0
     for i in range(len(paras)):
         for j in range(i + 1, len(paras)):
             union = paras[i] | paras[j]
-            if union and len(paras[i] & paras[j]) / len(union) >= LOOP_PARA_JACCARD:
+            if not union:
+                continue
+            jac = len(paras[i] & paras[j]) / len(union)
+            if jac >= 0.85:
                 return True
+            if jac >= LOOP_PARA_JACCARD:
+                hits += 1
+                if hits >= threshold_pairs:
+                    return True
     return False
 
 
@@ -534,7 +545,7 @@ def _slice(messages: list[dict[str, Any]], use: str, rules: dict[str, Any], sour
     return "planning" if max(map(len, thinking)) > rules["examples"]["planning_min_chars"] else "tool"
 
 
-def _breaks_policy(messages: list[dict[str, Any]], source: str, rules: dict[str, Any]) -> bool:
+def _breaks_policy(messages: list[dict[str, Any]], source: str, rules: dict[str, Any], model: str | None = None) -> bool:
     prompt = ""
     for m in messages:
         if m["role"] == "user":
@@ -543,7 +554,7 @@ def _breaks_policy(messages: list[dict[str, Any]], source: str, rules: dict[str,
             reports = [c["function"]["arguments"].get("message", "") for c in m.get("tool_calls") or []
                        if c["function"]["name"] == "SubagentHandback" and isinstance(c["function"]["arguments"], dict)]
             text = "\n".join(t for t in (m["content"], *reports) if isinstance(t, str) and t)
-            if norm.should_drop_thai_prose(source, text, rules):
+            if norm.should_drop_thai_prose(source, text, rules, model=model):
                 return True
             if norm.has_cjk_leakage(f"{m.get('reasoning_content') or ''}\n{text}", prompt, rules):
                 return True
@@ -688,7 +699,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             window.pop()
         found = len(window) - led
         i = start + found if found > 0 else max(end, start + 1)
-        if found <= 0 or _breaks_policy(window, meta["source"], rules):
+        if found <= 0 or _breaks_policy(window, meta["source"], rules, model=meta.get("model")):
             continue
         for m in window:
             if m["role"] == "assistant":
@@ -844,17 +855,32 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
     taken: dict[str, list] = {name: [] for name in targets}
 
     room = {e["metadata"]["session"]: cfg.get("max_session_share", 1.0) * cfg["target_tokens"] for e in pool}
+    max_per_prompt = cfg.get("max_examples_per_prompt")
+    prompt_counts: dict[str, int] = {}
+
+    def _opening_prompt_key(e: dict[str, Any]) -> str:
+        for m in e.get("messages") or []:
+            if m.get("role") == "user":
+                return re.sub(r"\W+", " ", str(m.get("content") or "").lower()).strip()[:120]
+        return ""
 
     grams: list[set[str]] = []
 
     def fits(e: dict[str, Any]) -> bool:
-        """Not a near copy of an example already taken, and not too much of one session, which would set the style of all."""
+        """Not a near copy of an example already taken, within per-prompt cap (#40), and not too much of one session."""
+        pkey = _opening_prompt_key(e)
+        if max_per_prompt and pkey and prompt_counts.get(pkey, 0) >= max_per_prompt:
+            return False
         new = _grams(e)
         if new and any(len(new & g) > cfg["max_overlap"] * len(new | g) for g in grams if len(new) < 2 * len(g) < 4 * len(new)):
             return False
+        if room[e["metadata"]["session"]] - e["metadata"]["tokens"] < 0:
+            return False
         grams.append(new)
         room[e["metadata"]["session"]] -= e["metadata"]["tokens"]
-        return room[e["metadata"]["session"]] >= 0
+        if pkey:
+            prompt_counts[pkey] = prompt_counts.get(pkey, 0) + 1
+        return True
 
     def tokens(examples: list) -> int:
         return sum(e["metadata"]["tokens"] for e in examples)

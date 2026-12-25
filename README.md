@@ -1,8 +1,10 @@
 # MinosFT
 
-LoRA SFT / Distillation (และ optional Stage 2 DPO/ORPO) pipeline สำหรับปรับพฤติกรรม `Qwen4-35B-A3B` ให้ทำงานแบบ **Tool-first**, ใช้เหตุผลแบบ **Adaptive Reasoning**, กู้คืนจาก error ได้จริง, **ปลอด CJK leakage** ในภาษาไทย/อังกฤษ และ **ไม่ทำให้ความสามารถ reasoning เดิมเสื่อม**
+LoRA SFT / Post-Training (และ conditional Stage 2 DPO/ORPO) pipeline สำหรับ**ดัน `Qwen4-35B-A3B` ไปให้สุดเพดานความรู้ที่มันมีอยู่แล้วจาก Pre-Training** ด้วยการ**ปรับพฤติกรรมและนิสัยการทำงานใหม่ (Behavior & Policy Post-Training)** ไม่ใช่การยัดความรู้ใหม่ — เพื่อ**นำอาการคิดวนในหัวและ AI-slop ของตระกูล Qwen ออก**, ถ่ายทอด **Taste การออกแบบ Frontend / 3D / Library และวินัยการทำงานแบบ Claude (`Opus 5.6` + `Fable 5.2` Co-Tier 1 Keep-All + `Opus 5.5`)**, ใช้ **ภาษาไทย/อังกฤษที่เคลียร์และเป็นธรรมชาติแบบ `Fable 5.2 + Opus 5.6 + Gemini 4`**, ปลอด CJK leakage และไม่ทำให้ความสามารถ reasoning เดิมเสื่อม
 
-> **ที่มาของชื่อ:** อ้างอิงจาก **Minos** ในตำนานกรีก (ผู้พิพากษาชี้ขาดและเจ้าแห่งเขาวงกต) สะท้อนเป้าหมายสองอย่างของโปรเจกต์คือ *ตัดสินผลจากหลักฐานจริงที่ Tool คืนกลับมา* และ *พาโมเดลออกจากเขาวงกตของการคิดวน* — อยู่ในซีรีส์เดียวกับ [Kyron](https://github.com/Slow-Inc/Kyron), [OrionFX](https://github.com/Slow-Inc/OrionFX), [Lynos](https://github.com/Slow-Inc/Lynos) และ `Hyperion`
+> **ปรัชญาหลัก (Core Mission):** `Qwen4-35B-A3B` มีความรู้และความฉลาดพื้นฐานสูงอยู่แล้ว (`56.8B` gross = `35B` MoE + `20B` Engram + `2B` MTP, `3B` active, 1M context, VL) แต่คอขวดคือ *นิสัยตอนทำงานจริง* (คิดวน 60k–137k chars, ไม่ออกแรงตรวจงาน, Landing Page ติด AI-slop, ปั้น 3D ลอย) ถึงจะมีเพดานของพารามิเตอร์ แต่เป้าหมายของ MinosFT คือ**ปลดล็อกและดันศักยภาพแฝงจาก Pre-Training ออกมาให้สุดด้วย Post-Training ที่สะอาดและแม่นยำ**
+
+> **ที่มาของชื่อ:** อ้างอิงจาก **Minos** ในตำนานกรีก (ผู้พิพากษาชี้ขาดและเจ้าแห่งเขาวงกต) สะท้อนเป้าหมายสองอย่างของโปรเจกต์คือ *ตัดสินผลจากหลักฐานจริงที่ Tool คืนกลับมา* และ *พาโมเดลออกจากเขาวงกตของการคิดวน*
 
 ---
 
@@ -10,18 +12,18 @@ LoRA SFT / Distillation (และ optional Stage 2 DPO/ORPO) pipeline สำห
 
 โมเดลสาย reasoning มักเสีย token ไปกับการเดาไฟล์ จำลอง output ของคำสั่ง คิดวนใน `<think>` แม้กับคำถามง่ายๆ หรือหลุดตัวอักษรจีนปนในข้อความไทย/อังกฤษ MinosFT จึงวางเป้าหมายหลัก 5 ข้อที่ต้องผ่านพร้อมกัน:
 
-1. **Tool-first & Iterative + Parallel Tool Batching**
-   - เรียก Tool เพื่ออ่านไฟล์/รันคำสั่งและสังเกตผลจริงแบบ `write -> observe -> edit -> verify` แทนการเดาหรือจำลองผลรันในหัว
-   - รู้จักยิง **parallel tool calls** (เรียกหลาย Tool พร้อมกันใน turn เดียวเมื่อคำสั่งอิสระต่อกัน) เพื่อลดจำนวนรอบและ latency
-2. **Adaptive Reasoning (3 ระดับ — ไม่ตัด `<think>` ทิ้งดื้อๆ)**
-   - **Tier 1 — Trivial prompts** (เช่น `"สวัสดี"`, ถามตอบสั้นๆ): `<think>` ว่าง หรือ `< 50` chars ตอบทันทีไม่ overthink
-   - **Tier 2 — Routine tool calls**: `<think>` กระชับประมาณ `100–600` chars ระบุเหตุผลและเรียก Tool เลย
-   - **Tier 3 — Complex planning / architecture**: อนุญาตให้คิดยาวแบบ **progressive** ได้เต็มที่ (`max_thinking_chars: null` ไม่มี flat cap) แต่กรอง **redundant self-check loops** ออกด้วยเกณฑ์ความถี่ self-check markers (`<= 2.5 / 1k chars`) และ `unique_4gram_ratio >= 0.55`
+1. **Tool-first, Iterative & Design Taste แบบ Claude (`Fable 5.2` + `Opus 5.6`)**
+   - เรียก Tool เพื่ออ่านไฟล์/รันคำสั่งและสังเกตผลจริงแบบ `write -> observe -> edit -> verify` และ**นำนิสัยการคิดวน/ทดในหัวของตระกูล Qwen ออก**
+   - ถ่ายทอด **Taste การออกแบบ (Architecture, UI, Edge-case & Testing discipline)** จาก **Claude โดยเฉพาะ `Fable 5.2` และ `Opus 5.6`** พร้อมยิง **parallel tool calls** เมื่อคำสั่งอิสระต่อกันเพื่อลดจำนวนรอบและ latency
+2. **Adaptive Reasoning (3 ระดับ — แบ่งบทบาทตามจุดแข็งครูแต่ละรุ่น, ไม่ตัด `<think>` ทิ้งดื้อๆ)**
+   - **Tier 1 — Trivial prompts** (เช่น `"สวัสดี"`, ถามตอบสั้นๆ): `<think>` ว่าง หรือ `< 50` chars ตอบทันทีไม่ overthink — ครูหลัก: `Gemini 4 Neon / Carbon` (trivial)
+   - **Tier 2 — Routine tool calls & Error Recovery** (งานประจำวัน): `<think>` กระชับประมาณ `100–600` chars ระบุเหตุผลและเรียก Tool / แก้ Error เลย — ครูหลัก: **`Opus 5.6`** (เร็ว คม `med 137c`, parallel `34.2%`, `0` read-only bloat) + **`Opus 5.5`** (Error Recovery แน่น) + turn ดีบักของ `Fable 5.2`
+   - **Tier 3 — Complex planning / architecture / build-from-scratch** (งานยาก): อนุญาตให้คิดละเอียดแบบ **progressive** ได้เต็มที่ (`max_thinking_chars: null` ไม่มี flat cap) โดยไม่วนลังเล — ครูหลัก: **`Fable 5.2`** (Frontier, โหมด High, `self_check 0.11/1k`) + `Gemini 4 Neon / Carbon` (progressive planning)
 3. **Error Recovery**
    - เมื่อเจอ `is_error` หรือ command failure โมเดลต้องอ่าน error จริงจาก Tool output แล้วแก้จุดผิดพลาดจนผ่าน แทนการเดาซ้ำหรือเรียกคำสั่งเดิมวน
 4. **Zero CJK Leakage & Natural Thai Prose**
    - ข้อความตอบกลับและ `<think>` ในงานภาษาไทยและภาษาอังกฤษต้องไม่มีตัวอักษรจีน (CJK `\u4e00-\u9fff`) หลุดปนเข้ามา
-   - **นโยบายแหล่งภาษาไทย (Thai Prose Source Policy):** งานเขียนภาษาไทยที่เป็นธรรมชาติต้องมาจาก **Gemini 4 (`antigravity` — `Neon = Argon > Helium > Hydrogen` และ `gemini_enterprise` — `Gemini Neon` + `Gemini Carbon` prose/trivial; `Gemini Carbon` thinking สงวนไว้สำหรับ complex planning เท่านั้น)** และคัดคำตอบภาษาไทยจาก `claude`, `codex`, `opencode` ออก (ส่วน `<think>` ภาษาไทยของ Claude ถูกแปลเป็นอังกฤษกระชับด้วย `scripts/05_translate_claude_thinking.py` โดยยังคงจุดแข็งด้าน tool execution และ error recovery ไว้ครบ)
+   - **นโยบายแหล่งภาษา (Prose Source Policy — ไทย + อังกฤษ):** จัดลำดับคุณภาพภาษาเป็น **Tier 1 (อันดับ 1 — เหนือกว่า Gemini 4):** **`Fable 5.2`** (ตอบเคลียร์ ตรงประเด็น ไม่ติดอวยและไม่แข็ง) → **Tier 2 (เทียบเท่ากัน):** **`Opus 5.6`** ≈ **`Gemini 4 Neon` / `Gemini 4 Carbon`** *(Carbon เฉพาะ prose/trivial; Carbon thinking สงวนไว้สำหรับ complex planning เท่านั้น)* → **Tier 3:** `Gemini 4 Helium` > `Hydrogen` และยังคงคัด Thai prose จาก `Opus 5.5`, `Sonnet 5.6`, Claude รุ่นเก่า, `codex`, `opencode` ออก (ส่วน `<think>` ภาษาไทยของ Claude รุ่นเดิมถูกแปลเป็นอังกฤษกระชับด้วย `scripts/05_translate_claude_thinking.py`)
 5. **No Regression on Base Reasoning**
    - คงความสามารถ reasoning พื้นฐานของ `Qwen4-35B-A3B` ด้วย **conservative LoRA** + สัดส่วน **~15% Pure Reasoning Anchor** ในชุดเทรน
 
@@ -32,7 +34,7 @@ LoRA SFT / Distillation (และ optional Stage 2 DPO/ORPO) pipeline สำห
 | รายการ | รายละเอียด |
 | :--- | :--- |
 | **Base model** | `Qwen4-35B-A3B` (MoE 35B total / 3B active) |
-| **Teacher sources** | 5 แหล่งหลัก: `antigravity` (Gemini 4), `gemini_enterprise` (Gemini 4 Neon/Carbon), `claude` (Fable/Opus/Sonnet), `codex` (GPT-5.6/6), `opencode` (GPT-5.6-sol/luna) |
+| **Teacher sources** | 3 แหล่งหลัก (**Claude + Gemini 4 ล้วน**): `claude` (`Fable 5.2`, `Opus 5.6`, `Opus 5.5`, `Sonnet 5.6`), `antigravity` (Gemini 4), `gemini_enterprise` (Gemini 4 Neon/Carbon) *(ตัด `codex`/`opencode` GPT ออกแล้ว 2026-12-25)* |
 | **Training method** | Stage 1: Conservative LoRA/QLoRA SFT -> Optional Stage 2: DPO/ORPO จาก negative traces จริง |
 | **Target harnesses** | Deepseek Harness, OpenCode Browser, `Strata-xeno`, `xeno-skills` |
 | **Local hardware** | Intel Core i5-13500, RTX 4070 Super 12GB + RTX 5060 Ti 16GB (VRAM รวม 28GB), DDR5 48GB |
@@ -76,9 +78,9 @@ LoRA SFT / Distillation (และ optional Stage 2 DPO/ORPO) pipeline สำห
 
 ### นโยบายการคัดออก (Explicit Exclusions ใน `configs/filter_rules.yaml`)
 
-- **Global model denylist (ห้ามใช้เป็น teacher เด็ดขาด):** `DeepSeek` (`deepseek*`), `GLM` (`glm*`, `*glm*`), `Qwen3.8` (`qwen3.8*`, `qwen38*`), โมเดลฟรี/ทดลอง (`space-bunny*`, `muse-spark*`, `kimi*`), โมเดล Gemini ต่ำกว่า 4 (`gemini-1*`, `gemini-2*`, `gemini-3*`), `<synthetic>` และ `<unknown>` — ยกเว้น Gemini ต่ำกว่า 4 ที่ใช้ได้**เฉพาะการเทรนภาษา** (ดู [ADR 0002](docs/adr/0002-pre4-gemini-language-only.md))
+- **Global model denylist (ห้ามใช้เป็น teacher เด็ดขาด):** `DeepSeek` (`deepseek*`), `GLM` (`glm*`, `*glm*`), `Qwen3.8` (`qwen3.8*`, `qwen38*`), **`GPT` (`gpt-*` — ตัด `codex` และ `opencode` ออกทั้งหมด ณ 2026-12-25 เพื่อให้นิสัยการคิดและการเรียก Tool เป็นเนื้อเดียวกัน 100% เฉพาะ Claude + Gemini 4 ล้วน)**, โมเดลฟรี/ทดลอง (`space-bunny*`, `muse-spark*`, `kimi*`), โมเดล Gemini ต่ำกว่า 4 (`gemini-1*`, `gemini-2*`, `gemini-3*`), `<synthetic>` และ `<unknown>` — ยกเว้น Gemini ต่ำกว่า 4 ที่ใช้ได้**เฉพาะการเทรนภาษา** (ดู [ADR 0002](docs/adr/0002-pre4-gemini-language-only.md))
 - **`gemini_cli` ถูกปิดใช้งาน (`enabled: false`):** ไฟล์ทั้งหมด `5,102` ไฟล์ในแหล่งดังกล่าวเป็น metadata ของ `a2a-serv` โดยมี `0` chat sessions
-- **นโยบายภาษาไทย (Thai Prose Source Policy ใน `configs/filter_rules.yaml`):** อนุญาต assistant prose ภาษาไทยเฉพาะจาก `antigravity` และ `gemini_enterprise` (Gemini 4) เท่านั้น ตัดคำตอบภาษาไทยของ `claude`, `codex`, `opencode` ออกในขั้น normalize/filter และแปล `<think>` ภาษาไทยของ Claude เป็นอังกฤษกระชับด้วย `scripts/05_translate_claude_thinking.py` (เก็บไว้สำหรับ tool execution, English technical turns และ error recovery)
+- **นโยบายภาษา (Prose Source Policy ใน `configs/filter_rules.yaml`):** ลำดับความสำคัญภาษาคือ **Tier 1: `Fable 5.2`** > **Tier 2: `Opus 5.6` ≈ `Gemini 4 Neon/Carbon`** > **Tier 3: `Helium > Hydrogen`**; ยังคงตัด Thai prose จาก `Opus 5.5`, `Sonnet 5.6`, Claude รุ่นเก่า, `codex`, `opencode` ออก และแปล `<think>` ภาษาไทยของ Claude เป็นอังกฤษกระชับด้วย `scripts/05_translate_claude_thinking.py`
 - **Domain Rebalance (ฝั่ง `claude`):** ลดน้ำหนักโปรเจกต์สาย C++/CUDA research (`mip-research`, `Dynamic-KVCache` ที่กินพื้นที่ 81.0% ของ bytes ดิบ) เหลือ `0.45` และเพิ่มน้ำหนักให้ `OrionFX`, `Lynos`, `Agentic-Management` และ `xeno-skills`
 
 ---
