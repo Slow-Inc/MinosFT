@@ -7,6 +7,8 @@ description: Revised teacher & language hierarchy (2026-12-25): Fable 5.2 is #1 
 # Revised Teacher & Language Priority Hierarchy (2026-12-25)
 
 > **Project Mission / Post-Training North Star:** MinosFT is **not** pre-training new knowledge — its mission is to **push `Qwen4-35B-A3B` to the absolute ceiling of its existing pre-training knowledge** (`56.8B` gross / `3B` active) through **pure behavioral Post-Training**: eliminating Qwen-family circular mental-simulation loops and AI-slop defaults, transferring **Claude `Opus 5.6` + `Fable 5.2`** design taste, 3D/library craft, and closed-loop test/visual self-verification, and speaking in **clear, natural `Fable 5.2 + Gemini 4` Thai/English prose** (SFT-first, then conditional Stage 2 DPO/ORPO to close any remaining gap against the base model's parameter ceiling).
+>
+> **Why Post-Training Is Co-Equal (or Higher-Leverage) for SWE:** Pre-training builds the knowledge library, but in real-world SWE & Frontend work, realized performance is dominated by **post-training execution habits** (disciplined CoT, tool-first evidence gathering, error recovery, restraint, and design taste). `Qwen4-35B-A3B` hits the **Goldilocks size** (enough knowledge for real production work, yet light enough for consumer PCs at 3B active); its bottleneck is **not** missing knowledge, but **how it selects and deploys its pre-trained knowledge** (poor layout/color taste, low token efficiency from circular overthinking, and weak verification habits)—all of which are directly fixable via Post-Training. This explains why Anthropic's heavy post-training focus yields top-tier SWE discipline & taste (even when older Claude Thai prose sounded stiff, later refined in `Fable 5.2` and `Opus 5.6`), and why open-weight models trained with outcome-only RLVR/GRPO suffer from single-turn mental-simulation overthinking despite strong pre-training.
 
 ## Developer Decision
 
@@ -62,9 +64,31 @@ description: Revised teacher & language hierarchy (2026-12-25): Fable 5.2 is #1 
   - `a01`–`a08`: 8 curated Creative Developer prompts from `ohmiler/awesome-frontend-prompts` (`02-forma`, `03-orbital`, `04-brut`, `05-aether`, `06-velocity`, `08-frequency`, `09-strata`, `10-synapse`) covering `GSAP ScrollTrigger/ScrollTo`, `Matter.js`, `WebGL Fluid`, `D3.js`, `Web Audio`, and `R3F`.
   - **Holdout Eval (NEVER train on):** `ohmiler/01-void` (matches Base `Qwen4`'s existing output in `Deepseek Harness\Frontend`) and `ohmiler/07-nocturne` — reserved strictly for fair before/after A/B evaluation.
   - `a09`–`a14`: 6 Production Library Mastery prompts covering `Framer Motion + Lenis`, `Radix UI + TanStack Table + Recharts + cmdk`, `React Flow (@xyflow/react) + Zustand`, `R3F + @react-three/postprocessing`, `React Hook Form + Zod + Sonner (TH)`, and `PixiJS + GSAP + Web Audio`.
+- **One-Liner High-Agency / Underspecified CoT Self-Briefing Pack (`20` Opus 5.6 `xHigh` tasks, `u01`–`u20` in `D:\Github\Opus 5.6\Underspecified-Benchmark\`):**
+  - **Why:** Real users rarely write 2,000-char specs — they say *"ใส่เต็มเลยเอาให้ประทับใจ"* / *"Go all out"*. Training only on detailed prompts causes Spec-Dependency where small models freeze or fall back to AI-slop on short prompts.
+  - **Design:** `10` TH + `10` EN (`6` Landing Pages, `6` 3D Interactive, `5` Web Apps, `3` Micro-Games/Visual Toys) with **zero colors, fonts, layouts, or libraries specified**, forcing `Opus 5.6` `xHigh` to autonomously design palette, typography, scale, stack, micro-interactions, and visual checks inside `<think>` (CoT).
 - **Non-Coding Creativity Collection from Claude (`Fable 5.2` / `Opus 5.6`, `30` TH+EN tasks — `c01`–`c30`):**
   - Gap identified (2026-12-25): Claude logs on disk cover coding/architecture/design creativity well, but contain almost zero open-ended non-coding creativity (product ideation, brainstorming, storytelling, brand copywriting, creative strategy in TH+EN).
   - Decision: Created `30` isolated folders (`c01`–`c30`, `15` TH + `15` EN across 6 creative pillars) in `D:\Github\Claude-Creativity-Benchmark\` to run on `Fable 5.2` / `Opus 5.6` (`pure-claude` interactive) before final Round 2g rebuild so non-coding creative style also reflects Claude's clarity and originality (zero cliché/flattery).
+
+### 6. Target Open-Weight Failure Modes Fixed by MinosFT Post-Training
+
+| Open-Weight / Local Model Failure Mode | Post-Training Fix in MinosFT Dataset |
+|---|---|
+| **Circular Overthinking & Single-Turn Mental Simulation** (`61k–137k` chars before writes, `2k–13k` before `grep`) | 3-tier adaptive `<think>` (`Gemini 4` trivial + `Opus 5.6` fast tool + `Fable 5.2` progressive deep) + drop `qwen4-self` |
+| **AI-Slop UI & Generic Landing Page Priors** | `Opus 5.6` `xHigh` Keep-All (`o01`–`o35` + `a01`–`a14` across 7 aesthetics & modern libs) |
+| **Disconnected Procedural 3D Primitives** | `o26`–`o35` (`ExtrudeGeometry` bevel, `TubeGeometry`/`CatmullRomCurve3`, hierarchical joints + mandatory 4-angle visual checks) |
+| **Spec-Dependency on Short Prompts** (freezes or outputs slop on *"ใส่เต็มเลยเอาให้ประทับใจ"*) | `u01`–`u20` One-Liner High-Agency pack (`Opus 5.6` `xHigh` autonomous CoT self-briefing with Claude restraint) |
+| **Multi-Phase Drift / Babysitting / Instruction Attenuation** | Long autonomous `pure-claude` multi-turn trajectories (10–25+ turns) + real repo logs |
+| **Default Collapse** (one rigid layout/length/tone for everything) | `Gemini 4 Neon` v2 (`xs/s/m/l`, 0 fixed labels) + diverse 7-aesthetic Frontend + 6-pillar `c01`–`c30` Creativity |
+| **Sycophancy & Flattery** | `Fable 5.2` + `Opus 5.6` direct honesty + strict flattery filter (`FLATTERY_RE`) |
+| **Speculative API / Flag Confabulation** | `a01`–`a14` modern libraries + teacher habit of checking `--help`/source/tests before claiming |
+| **Whole-File Rewrites & Unverified Claims** | Surgical `Edit` diffs from `Opus 5.5`/`5.6`/`Fable 5.2` + `write → build/test → visual check → fix` loops |
+| **Repeated Failed Tool Calls** | Filtered out in `03_filter_rebalance.py` + `error_fix_verify` loops prioritized |
+| **Weak Code Review / Non-Critical Praise** | Covered by `187` real `/code-review`, `/scrutinize`, and `/security-review` sessions (`Opus 5.5` `162` + `Opus 5.6` `25`) |
+| **CJK Leakage & Stiff Textbook Thai** | Strict Han/Hangul/Kana gate + `Fable 5.2` / `Opus 5.6` / `Gemini 4` prose + `2,211` translated Claude Thai `<think>` turns |
+
+*(Two hard base-model ceilings that Post-Training cannot invent—only compensate for via habits: (1) post-cutoff API facts → compensated by checking `--help`/docs first; (2) 3B-active 1-shot spatial/architectural capacity → compensated by closed-loop test & multi-angle visual self-correction.)*
 
 ## Pipeline Follow-ups (for `configs/filter_rules.yaml` / `03_filter_rebalance.py`)
 
