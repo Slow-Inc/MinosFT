@@ -90,6 +90,10 @@ description: Revised teacher & language hierarchy (2026-12-25): Fable 5.2 is #1 
 
 *(Two hard base-model ceilings that Post-Training cannot invent—only compensate for via habits: (1) post-cutoff API facts → compensated by checking `--help`/docs first; (2) 3B-active 1-shot spatial/architectural capacity → compensated by closed-loop test & multi-angle visual self-correction.)*
 
+### 7. Future Stage (Round 3 — Optional): Multimodal VLM LoRA for Visual Critique Taste
+- **Why deferred from Round 2g:** Round 2g is Text-Only SFT (images stripped to `[cleared]` and immediate post-image turns marked `blind` / `train: false` to prevent visual hallucination). Round 2g still teaches the *habit* of taking screenshots and inspecting them, while leaving `Qwen4-35B-A3B-VL`'s native Vision Encoder (`MMMU-Pro ~76%`) intact.
+- **How to unlock later (zero re-collection):** Pair the real desktop/mobile/4-angle screenshots already saved inside `u01`–`u20`, `a01`–`a14`, and `o01`–`o35` with `Opus 5.6` `xHigh`'s exact post-image visual critique + CSS/3D fix turns to train a dedicated Multimodal VLM LoRA pass.
+
 ## Pipeline Follow-ups (for `configs/filter_rules.yaml` / `03_filter_rebalance.py`)
 
 - **Done (in working tree, `361 passed`):** Disabled `codex` and `opencode` (`enabled: false`, `gpt-*` in `global_model_denylist`), updated Claude weights to **`claude-fable-*` = `2.0` and `claude-opus-5-6*` = `2.0` (co-Tier 1, Keep-All)** > `Opus 5.5` / `Sonnet 5.6` (`1.0`) — backed by Dec 2026 benchmarks (`Opus 5.6`: FrontierCode 2.0 `57.6%` vs `Fable 5.2` `49.1%`, Terminal-Bench 4.1 `73.0%` vs `66.2%`, AA Intelligence Index `65` vs `62`; `Opus 5.5`: `89.9%` SWE-bench Pro / `93.9%` Multilingual with `317` debug sessions + `111` `Opus 5.6` debug sessions already in pool).
