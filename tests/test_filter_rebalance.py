@@ -835,9 +835,27 @@ def test_wrapper_probe_and_ambiguous_tank_examples_are_dropped(rules, prompt, so
 
 def test_claude_only_tools_are_context_only(rules):
     rules["examples"]["max_tokens"] = 300
-    for tool_name in ("ToolSearch", "Monitor", "TaskStop", "PushNotification", "SendMessage"):
+    for tool_name in ("ToolSearch", "Monitor", "TaskStop", "PushNotification", "SendMessage",
+                      "mcp__claude-in-chrome__computer", "mcp__office__doc_find_replace"):
         msgs = [user(), named(1, tool_name, target="main"), result(1), say("done", "ok")]
         assert [m["content"] for m in taught(build(record(*msgs, source="claude"), rules))] == ["done"], tool_name
+
+
+def test_catalog_excludes_failed_claude_only_and_mcp_tools(tmp_path: Path, rules):
+    rec = record(
+        user(),
+        named(1, "mcp__claude-in-chrome__computer", action="click"),
+        result(1, "ok"),
+        named(2, "ToolSearch", query="select:Read"),
+        result(2, "ok"),
+        named(3, "Bash", command="ls"),
+        result(3, "ok"),
+        source="claude",
+    )
+    p = tmp_path / "in.jsonl"
+    p.write_text(json.dumps(rec) + "\n", encoding="utf-8")
+    cat = fr._catalog([p], 12, rules)
+    assert list(cat["claude"].keys()) == ["Bash"]
 
 
 @pytest.mark.parametrize("cmd", [
