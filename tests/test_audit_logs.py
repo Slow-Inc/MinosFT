@@ -57,10 +57,13 @@ def test_model_allowlist_and_denylist():
     assert mod.is_model_allowed("antigravity", "gemini-4-neon-medium", rules) is True
     assert mod.is_model_allowed("antigravity", "gemini-helium-high", rules) is True
     assert mod.is_model_allowed("antigravity", "gemini-4-hydrogen-tiered-xhigh", rules) is True
+    assert mod.is_model_allowed("claude", "claude-fable-5-2", rules) is True
+    assert mod.is_model_allowed("claude", "claude-opus-5-6", rules) is True
     assert mod.is_model_allowed("claude", "claude-opus-5-5", rules) is True
-    assert mod.is_model_allowed("codex", "gpt-6.1-sol", rules) is True
-    assert mod.is_model_allowed("opencode", "gpt-5.6-luna", rules) is True
-    assert mod.is_model_allowed("opencode", "gpt-5.6-sol", rules) is True
+    # GPT (codex / opencode) excluded as of 2026-12-25 (100% Claude + Gemini 4)
+    assert mod.is_model_allowed("codex", "gpt-6.1-sol", rules) is False
+    assert mod.is_model_allowed("opencode", "gpt-5.6-luna", rules) is False
+    assert mod.is_model_allowed("opencode", "gpt-5.6-sol", rules) is False
     assert mod.is_model_allowed("gemini_enterprise", "gemini-4-neon-enterprise", rules) is True
     assert mod.is_model_allowed("gemini_enterprise", "gemini-4-carbon-enterprise", rules) is True
     assert mod.is_model_allowed("gemini_enterprise", "gemini-3-pro", rules) is False
@@ -191,6 +194,9 @@ def test_audit_antigravity_file(tmp_path: Path):
 def test_audit_codex_zst_file(tmp_path: Path):
     mod = load_audit_module()
     rules = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
+    rules["global_model_denylist"] = [p for p in rules["global_model_denylist"] if p != "gpt-*"]
+    rules["sources"]["codex"]["enabled"] = True
+    rules["sources"]["codex"]["model_allowlist"] = ["gpt-6*"]
     fp = tmp_path / "rollout.jsonl.zst"
     records = [
         {"type": "turn_context", "payload": {"model": "gpt-6.1-sol"}},
@@ -215,6 +221,9 @@ def test_audit_codex_zst_file(tmp_path: Path):
 def test_audit_opencode_db_filters_deepseek_and_glm(tmp_path: Path):
     mod = load_audit_module()
     rules = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
+    rules["global_model_denylist"] = [p for p in rules["global_model_denylist"] if p != "gpt-*"]
+    rules["sources"]["opencode"]["enabled"] = True
+    rules["sources"]["opencode"]["model_allowlist"] = ["gpt-5.6-luna", "gpt-5.6-sol"]
     db = tmp_path / "opencode.db"
     con = sqlite3.connect(db)
     con.execute("CREATE TABLE message (id TEXT, session_id TEXT, data TEXT)")

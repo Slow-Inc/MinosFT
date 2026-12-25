@@ -134,7 +134,8 @@ def test_gemini_enterprise_generated_thai_prose_and_trivial_are_kept(rules):
 
 
 def _pool(n, slice_, tokens=10, session=None):
-    return [{"messages": [user(f"{slice_} {i}")], "reasoning_effort": "high", "metadata": {"slice": slice_, "weight": 1.0, "tokens": tokens,
+    prefix = f"{session} " if session else ""
+    return [{"messages": [user(f"{prefix}{slice_} {i}")], "reasoning_effort": "high", "metadata": {"slice": slice_, "weight": 1.0, "tokens": tokens,
              "source": "claude", "session": session or f"{slice_}{i}"}} for i in range(n)]
 
 
@@ -1309,3 +1310,72 @@ def test_build_inputs_are_described_with_kind_size_and_time(tmp_path):
     got = fr.describe_inputs([sessions], [given])
     assert [(d["path"], d["kind"], d["bytes"]) for d in got] == [(str(sessions), "sessions", 5), (str(given), "examples", 1)]
     assert got[0]["modified_utc"] == "1970-01-02T00:00:00Z"
+
+
+def test_assemble_caps_duplicate_opening_prompts_and_keeps_out_of_both_splits(rules):
+    """#40: cap examples sharing the same opening user prompt and keep them in a single split."""
+    rules["examples"].update(
+        target_tokens=5000, max_off_share=0.5, max_session_share=1.0,
+        max_overlap=1.0, validation_share=0.5, max_examples_per_prompt=4,
+    )
+    pool = [
+        {
+            "messages": [
+                user("Build the exact same repeated prompt across many windows"),
+                {**call(i, f"unique step {i} reasoning"), "train": True},
+            ],
+            "tools": [], "reasoning_effort": "high",
+            "metadata": {"source": "claude", "model": "claude-fable-5-2", "session": f"s{i}", "slice": "tool", "tokens": 50, "weight": 1.0},
+        }
+        for i in range(10)
+    ]
+    train, val, manifest = fr.assemble(pool, rules)
+    assert len(train + val) == 4
+    assert manifest["selected"]["largest_same_prompt"] == 4
+    # All 4 examples sharing one opening prompt must land in the SAME split (never both train and val)
+    assert (len(train) == 4 and len(val) == 0) or (len(train) == 0 and len(val) == 4)
+
+
+def test_restated_paragraph_allows_long_progressive_fable_summary():
+    """Long showThinkingSummaries (150+ paragraphs >=20 words) with scattered topic overlaps should not trip loop filter,
+    while near-exact copies still fail."""
+    paras = [" ".join(f"sym_{i}_{w}" for w in range(30)) for i in range(160)]
+    # Add 5 local topic-continuation pairs (~0.55 Jaccard, >=25 words each) across 160 paragraphs (below 160 // 10 = 16)
+    for k in (10, 40, 70, 100, 130):
+        paras[k] = (
+            f"Working out vertex diagonal shading across dark corners for smooth voxel lighting transitions "
+            f"while calibrating ambient occlusion weights and normal smoothing groups across chunk boundary pass_{k} extra_a_{k} extra_b_{k} extra_c_{k}."
+        )
+        paras[k + 1] = (
+            f"Still working out vertex diagonal shading across dark corners to ensure smooth voxel mesh rendering "
+            f"while adjusting ambient occlusion weights and vertex normal blending across chunk boundary pass_{k} extra_d_{k} extra_e_{k} extra_f_{k}."
+        )
+    thinking = "\n\n".join(paras)
+    assert len(thinking) > 10000
+    assert fr._has_restated_paragraph(thinking) is False
+    # Near-exact duplicate adjacent paragraph still trips the guard
+    paras[51] = paras[50]
+    assert fr._has_restated_paragraph("\n\n".join(paras)) is True
+
+
+def test_merge_examples_rejects_disabled_sources_and_denied_models(rules):
+    """Prebuilt --examples rows from disabled sources (codex/opencode) or denied models (gpt-*) must not leak into the pool."""
+    codex_ex = {
+        "messages": [user("fix bug"), {**say("fixed"), "train": True}],
+        "tools": [], "reasoning_effort": "off",
+        "metadata": {"source": "codex", "model": "gpt-5.6-codex", "session": "c1", "slice": "tool", "tokens": 20, "weight": 1.0},
+    }
+    denied_model_ex = {
+        "messages": [user("fix bug 2"), {**say("fixed 2"), "train": True}],
+        "tools": [], "reasoning_effort": "off",
+        "metadata": {"source": "claude", "model": "gpt-5.6-sol", "session": "c2", "slice": "tool", "tokens": 20, "weight": 1.0},
+    }
+    ok_ex = {
+        "messages": [user("explain ok"), {**say("clear answer"), "train": True}],
+        "tools": [], "reasoning_effort": "off",
+        "metadata": {"source": "gemini_enterprise", "model": "gemini-4-neon", "session": "g1", "slice": "language", "tokens": 20, "weight": 1.5},
+    }
+    merged, counts = fr.merge_examples([], [codex_ex, denied_model_ex, ok_ex], rules, count)
+    assert counts["invalid"] == 2
+    assert counts["added"] == 1
+    assert [e["metadata"]["source"] for e in merged] == ["gemini_enterprise"]

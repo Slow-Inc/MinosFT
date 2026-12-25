@@ -752,6 +752,11 @@ def test_loop_filter_keeps_long_plan_and_truncates_20k_tool_result():
 def test_codex_zst_and_opencode_sqlite_normalize_unified_schema(tmp_path: Path):
     mod = load_norm_module()
     rules = load_rules()
+    rules["global_model_denylist"] = [p for p in rules["global_model_denylist"] if p != "gpt-*"]
+    rules["sources"]["codex"]["enabled"] = True
+    rules["sources"]["codex"]["model_allowlist"] = ["gpt-6*"]
+    rules["sources"]["opencode"]["enabled"] = True
+    rules["sources"]["opencode"]["model_allowlist"] = ["gpt-5.6-luna", "gpt-5.6-sol"]
 
     # Codex .jsonl.zst
     cx_fp = tmp_path / "rollout.jsonl.zst"
@@ -841,10 +846,16 @@ def test_cjk_leakage_filter_also_sees_hangul_and_kana(tmp_path: Path):
 
 
 def test_claude_fable_sessions_are_teacher_logs_at_the_top_weight():
-    """Fable is the top Claude model and the teacher wanted most (#53)."""
+    """Fable 5.2 == Opus 5.6 (co-Tier 1, 2.0) > Opus 5.5 / Sonnet 5.6 (1.0), and Fable 5.2 / Opus 5.6 Thai prose is allowed."""
     mod = load_norm_module()
     rules = load_rules()
     assert mod.is_model_allowed("claude", "claude-fable-5-2", rules) is True
-    assert mod.get_model_weight("claude", "claude-fable-5-2", rules) > mod.get_model_weight("claude", "claude-opus-5-6", rules)
-    assert mod.get_model_weight("claude", "claude-opus-5-6", rules) == mod.get_model_weight("claude", "claude-sonnet-5-6", rules)
+    assert mod.get_model_weight("claude", "claude-fable-5-2", rules) == mod.get_model_weight("claude", "claude-opus-5-6", rules) == 3.0
+    assert mod.get_model_weight("claude", "claude-opus-5-6", rules) > mod.get_model_weight("claude", "claude-opus-5-5", rules)
+    assert mod.get_model_weight("claude", "claude-opus-5-5", rules) == mod.get_model_weight("claude", "claude-sonnet-5-6", rules)
+    # Model-level Thai prose policy: Fable 5.2 & Opus 5.6 allowed, Opus 5.5 & Sonnet 5.6 dropped
+    assert mod.should_drop_thai_prose("claude", "สรุปงานเรียบร้อยแล้วครับ", rules, model="claude-fable-5-2") is False
+    assert mod.should_drop_thai_prose("claude", "สรุปงานเรียบร้อยแล้วครับ", rules, model="claude-opus-5-6") is False
+    assert mod.should_drop_thai_prose("claude", "สรุปงานเรียบร้อยแล้วครับ", rules, model="claude-opus-5-5") is True
+    assert mod.should_drop_thai_prose("claude", "สรุปงานเรียบร้อยแล้วครับ", rules, model="claude-sonnet-5-6") is True
     assert mod.is_model_allowed("claude", "claude-haiku-5-5", rules) is False

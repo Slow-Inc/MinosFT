@@ -404,10 +404,20 @@ def has_cjk_leakage(assistant_text: str | None, user_prompt: str | None, rules: 
     return True
 
 
-def should_drop_thai_prose(source: str, assistant_prose: str | None, rules: dict[str, Any]) -> bool:
+def should_drop_thai_prose(
+    source: str,
+    assistant_prose: str | None,
+    rules: dict[str, Any],
+    model: str | None = None,
+) -> bool:
     if not assistant_prose or not has_thai_text(assistant_prose, rules):
         return False
     lp = rules.get("language_policy", {})
+    if model:
+        allowed_models = lp.get("thai_prose_allowed_models", [])
+        low = model.lower()
+        if any(fnmatch.fnmatch(low, pat.lower()) for pat in allowed_models):
+            return False
     allowed = set(lp.get("thai_prose_allowed_sources", ["antigravity"]))
     dropped = set(lp.get("drop_thai_prose_from_sources", ["claude", "codex", "opencode"]))
     if source in dropped or source not in allowed:
@@ -650,8 +660,8 @@ def _emit_assistant_turn(
         stats["dropped_cjk_leakage"] += 1
         return None, prev_call_sig
 
-    # 2. Thai Prose Source Policy
-    if should_drop_thai_prose(source, prose, rules):
+    # 2. Thai Prose Source Policy (with model-level allowlist for Fable 5.2 & Opus 5.6)
+    if should_drop_thai_prose(source, prose, rules, model=model):
         stats["dropped_thai_prose"][source] += 1
         if not tool_calls:
             return None, prev_call_sig

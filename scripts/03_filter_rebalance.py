@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fnmatch
 import hashlib
 import importlib.util
 import json
@@ -324,11 +325,25 @@ def _has_restated_paragraph(thinking: str) -> bool:
         return False
     paras = [set(WORD_RE.findall(p.lower())) for p in thinking.split("\n\n")]
     paras = [p for p in paras if len(p) >= LOOP_PARA_MIN_WORDS]
-    for i in range(len(paras)):
-        for j in range(i + 1, len(paras)):
+    n = len(paras)
+    # Long progressive thinking summaries (e.g. Fable 5.2 / Opus 5.6 showThinkingSummaries with 100-220 paragraphs)
+    # naturally share technical nouns across distant sections; scan local windows (i+1..i+3) with proportional threshold.
+    long_summary = n > 30
+    threshold_pairs = max(3, n // 10) if long_summary else 1
+    hits = 0
+    for i in range(n):
+        j_end = min(i + 4, n) if long_summary else n
+        for j in range(i + 1, j_end):
             union = paras[i] | paras[j]
-            if union and len(paras[i] & paras[j]) / len(union) >= LOOP_PARA_JACCARD:
+            if not union:
+                continue
+            jac = len(paras[i] & paras[j]) / len(union)
+            if jac >= 0.85:
                 return True
+            if jac >= LOOP_PARA_JACCARD:
+                hits += 1
+                if hits >= threshold_pairs:
+                    return True
     return False
 
 
@@ -534,7 +549,7 @@ def _slice(messages: list[dict[str, Any]], use: str, rules: dict[str, Any], sour
     return "planning" if max(map(len, thinking)) > rules["examples"]["planning_min_chars"] else "tool"
 
 
-def _breaks_policy(messages: list[dict[str, Any]], source: str, rules: dict[str, Any]) -> bool:
+def _breaks_policy(messages: list[dict[str, Any]], source: str, rules: dict[str, Any], model: str | None = None) -> bool:
     prompt = ""
     for m in messages:
         if m["role"] == "user":
@@ -543,7 +558,7 @@ def _breaks_policy(messages: list[dict[str, Any]], source: str, rules: dict[str,
             reports = [c["function"]["arguments"].get("message", "") for c in m.get("tool_calls") or []
                        if c["function"]["name"] == "SubagentHandback" and isinstance(c["function"]["arguments"], dict)]
             text = "\n".join(t for t in (m["content"], *reports) if isinstance(t, str) and t)
-            if norm.should_drop_thai_prose(source, text, rules):
+            if norm.should_drop_thai_prose(source, text, rules, model=model):
                 return True
             if norm.has_cjk_leakage(f"{m.get('reasoning_content') or ''}\n{text}", prompt, rules):
                 return True
@@ -688,7 +703,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             window.pop()
         found = len(window) - led
         i = start + found if found > 0 else max(end, start + 1)
-        if found <= 0 or _breaks_policy(window, meta["source"], rules):
+        if found <= 0 or _breaks_policy(window, meta["source"], rules, model=meta.get("model")):
             continue
         for m in window:
             if m["role"] == "assistant":
@@ -844,17 +859,32 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
     taken: dict[str, list] = {name: [] for name in targets}
 
     room = {e["metadata"]["session"]: cfg.get("max_session_share", 1.0) * cfg["target_tokens"] for e in pool}
+    max_per_prompt = cfg.get("max_examples_per_prompt")
+    prompt_counts: dict[str, int] = {}
+
+    def _opening_prompt_key(e: dict[str, Any]) -> str:
+        for m in e.get("messages") or []:
+            if m.get("role") == "user":
+                return re.sub(r"\W+", " ", str(m.get("content") or "").lower()).strip()[:120]
+        return ""
 
     grams: list[set[str]] = []
 
     def fits(e: dict[str, Any]) -> bool:
-        """Not a near copy of an example already taken, and not too much of one session, which would set the style of all."""
+        """Not a near copy of an example already taken, within per-prompt cap (#40), and not too much of one session."""
+        pkey = _opening_prompt_key(e)
+        if max_per_prompt and pkey and prompt_counts.get(pkey, 0) >= max_per_prompt:
+            return False
         new = _grams(e)
         if new and any(len(new & g) > cfg["max_overlap"] * len(new | g) for g in grams if len(new) < 2 * len(g) < 4 * len(new)):
             return False
+        if room[e["metadata"]["session"]] - e["metadata"]["tokens"] < 0:
+            return False
         grams.append(new)
         room[e["metadata"]["session"]] -= e["metadata"]["tokens"]
-        return room[e["metadata"]["session"]] >= 0
+        if pkey:
+            prompt_counts[pkey] = prompt_counts.get(pkey, 0) + 1
+        return True
 
     def tokens(examples: list) -> int:
         return sum(e["metadata"]["tokens"] for e in examples)
@@ -926,8 +956,35 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
         slices[name] = info
     picked = [e for ex in taken.values() for e in ex]
 
+    # Keep both same-session AND same-opening-prompt examples in the same split (#40).
+    parent: dict[str, str] = {}
+
+    def _find(x: str) -> str:
+        while parent.get(x, x) != x:
+            parent[x] = parent.get(parent[x], parent[x])
+            x = parent[x]
+        return x
+
+    def _union(a: str, b: str) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            if ra < rb:
+                parent[rb] = ra
+            else:
+                parent[ra] = rb
+
+    for e in picked:
+        skey = f"s:{e['metadata']['session']}"
+        parent.setdefault(skey, skey)
+        pkey = _opening_prompt_key(e)
+        if pkey:
+            pk = f"p:{pkey}"
+            parent.setdefault(pk, pk)
+            _union(skey, pk)
+
     def held_out(e: dict[str, Any]) -> bool:
-        digest = hashlib.sha256(f"{cfg['seed']}:{e['metadata']['session']}".encode()).hexdigest()
+        root = _find(f"s:{e['metadata']['session']}")
+        digest = hashlib.sha256(f"{cfg['seed']}:{root}".encode()).hexdigest()
         return int(digest[:8], 16) / 2**32 < cfg["validation_share"]
 
     rng.shuffle(picked)
@@ -936,7 +993,7 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
     for e in picked:
         by_source[e["metadata"]["source"]] += e["metadata"]["tokens"]
     loops = [_loops(e) for e in picked]
-    prompts = Counter(next((m["content"] for m in e["messages"] if m["role"] == "user"), "") for e in picked)
+    prompts = Counter(_opening_prompt_key(e) for e in picked if _opening_prompt_key(e))
     selected = {"edit_verify": sum(a for a, _ in loops), "error_fix_verify": sum(b for _, b in loops),
                 "post_error_turns": sum(map(_post_error_turns, picked)), "taught_turns": sum(map(_taught_turn_count, picked)),
                 "largest_same_prompt": max(prompts.values(), default=0),
@@ -979,8 +1036,18 @@ def merge_examples(pool: list[dict[str, Any]], given: Iterable[dict[str, Any]], 
     merged = list(pool)
     counts = dict.fromkeys(("replaced", "added", "duplicate", "over_cap", "invalid", "template_tag"), 0)
     taken: set[bytes] = set()
+    denylist = [str(p).lower() for p in rules.get("global_model_denylist", [])]
     for e in given:
         if not _is_complete(e, rules):
+            counts["invalid"] += 1
+            continue
+        meta = e["metadata"]
+        src_cfg = rules.get("sources", {}).get(meta["source"])
+        if src_cfg is not None and src_cfg.get("enabled") is False:
+            counts["invalid"] += 1
+            continue
+        model = str(meta.get("model") or "").strip().lower()
+        if model and any(fnmatch.fnmatch(model, pat) for pat in denylist):
             counts["invalid"] += 1
             continue
         text = json.dumps(e["messages"], ensure_ascii=False)
