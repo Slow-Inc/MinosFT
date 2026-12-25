@@ -111,7 +111,7 @@ CLAUDE_TEMP_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 BENCH_FOLDER_RE = re.compile(
-    r"(?:(?:Opus\s+5\.6|Fable\s+5\.2)(?:\\\\|/|\\)+(?:(?:Underspecified|Awwwards|Frontend|Reasoning)-)?Benchmark|(?:Underspecified|Awwwards|Frontend|Reasoning|Claude-Creativity)-Benchmark)",
+    r"(?:(?:Opus\s+5\.6|Fable\s+5\.2)(?:\\\\|/|\\)+(?:(?:Underspecified|Awwwards|Frontend|Reasoning)-Benchmark|Benchmark|SWE-Bench-Real)|(?:Underspecified|Awwwards|Frontend|Reasoning|Claude-Creativity)-Benchmark|SWE-Bench-Real)",
     re.IGNORECASE,
 )
 VISUAL_CLAIM_RE = re.compile(r"จากรูป|ในภาพ|Visual inspection reveals|Formulate options indicate")
@@ -225,7 +225,7 @@ def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable
     low = text.lower()
     if "appdata" in low and "claude" in low:
         text = CLAUDE_TEMP_PATH_RE.sub("./tmp_work", text)
-    if "benchmark" in low:
+    if "benchmark" in low or "swe-bench-real" in low:
         text = BENCH_FOLDER_RE.sub("workspace", text)
     if "file:///" in text:
         text = DOUBLE_DRIVE_URI_RE.sub(r"file:///\1:/", text)
@@ -361,7 +361,7 @@ def _has_restated_paragraph(thinking: str) -> bool:
     return False
 
 
-def _mark_weak_turns(window: list[dict[str, Any]]) -> None:
+def _mark_weak_turns(window: list[dict[str, Any]], *, protected: bool = False) -> None:
     """Turns that stay as context but would teach a bad habit: to wait, to repeat, to guess a path, to describe a picture it cannot see."""
     seen, last, pictures, blind = "", set(), set(), False
     gap = any(m["content"] == OMITTED for m in window)
@@ -390,7 +390,7 @@ def _mark_weak_turns(window: list[dict[str, Any]]) -> None:
             visual_claim = bool(VISUAL_CLAIM_RE.search(m["content"] + "\n" + (m.get("reasoning_content") or "")))
             thinking = (m.get("reasoning_content") or "").strip()
             bloated_readonly = (
-                not m["content"].strip() and bool(calls) and len(thinking) > BLOAT_THINK_CHARS
+                not protected and not m["content"].strip() and bool(calls) and len(thinking) > BLOAT_THINK_CHARS
                 and all(_is_readonly_call(c) for c in calls)
             )
             restated_loop = _has_restated_paragraph(thinking)
@@ -723,7 +723,9 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         window = lead + window
         start, led = i, len(lead)
         _mark_blind_edits(window)
-        _mark_weak_turns(window)
+        protected = any(fnmatch.fnmatch(str(meta.get("model") or "").strip().lower(), str(p).lower())
+                        for p in (cfg.get("protected_models") or []))
+        _mark_weak_turns(window, protected=protected)
 
         while window:
             effort = "high" if any(trainable(m, "high") for m in window) else "off"
@@ -740,8 +742,6 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             if m["role"] == "assistant":
                 m["train"] = trainable(m, effort)
         trained_turns = [m for m in window if m.get("train", False)]
-        protected = any(fnmatch.fnmatch(str(meta.get("model") or "").strip().lower(), str(p).lower())
-                        for p in (cfg.get("protected_models") or []))
         substantial = sum(len(json.dumps(m, ensure_ascii=False)) for m in trained_turns) >= 2000
         if resumed and len(trained_turns) < cfg["min_resumed_turns"] and not (protected and trained_turns) and not substantial:
             continue  # too little to teach for this resumed window; keep scanning later windows (#37)

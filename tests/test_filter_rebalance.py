@@ -1020,6 +1020,25 @@ def test_bloated_thinking_before_readonly_call_is_context_only_while_write_is_ke
     assert flags == [False, False, True, True]
 
 
+def test_protected_model_progressive_thinking_before_readonly_call_is_kept(rules):
+    rules["examples"]["max_tokens"] = 4000
+    prog_think = "\n\n".join(f"Tracing module_{i} dependency graph and checking invariant_{i} across callers." for i in range(30))
+    assert len(prog_think) > 1500
+    msgs = [
+        user(r"fix bug in C:/work/Opus 5.6/SWE-Bench-Real/s01/app.py"),
+        named(1, "Read", file_path="app.py", think=prog_think),
+        result(1, "x = 1"),
+        say("found root cause", "p"),
+    ]
+    rec = record(*msgs, source="claude")
+    rec["metadata"]["model"] = "claude-opus-5-6"
+    [ex] = build(rec, rules)
+    flags = [m["train"] for m in ex["messages"] if m["role"] == "assistant"]
+    assert flags == [True, True]
+    assert "SWE-Bench-Real" not in json.dumps(ex)
+    assert "C:/work/workspace/s01/app.py" in json.dumps(ex)
+
+
 def test_paraphrased_restatement_loop_in_long_thinking_is_context_only(rules):
     rules["examples"]["max_tokens"] = 4000
     p1 = " ".join(f"word{i}" for i in range(40))
