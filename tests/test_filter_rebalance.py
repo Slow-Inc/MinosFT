@@ -518,6 +518,83 @@ def test_bookkeeping_calls_of_one_harness_disappear(rules):
     assert "update_focus" not in json.dumps(ex)
 
 
+def test_claude_artifacts_mcp_glob_calls_disappear(rules):
+    rules["examples"]["max_tokens"] = 300
+    msgs = [
+        user("build a landing page in this repo"),
+        named(1, "mcp__claude-artifacts__guide", topic="design"),
+        result(1, "# Pages\nAn artifact style guide..."),
+        named(2, "Write", file_path="index.html", content="<h1>hi</h1>"),
+        result(2, "ok"),
+        named(3, "mcp__claude-artifacts__publish_files", files=["index.html"]),
+        result(3, "published"),
+        say("built index.html", "ok"),
+    ]
+    [ex] = build(record(*msgs, source="claude"), rules)
+    names = [c["function"]["name"] for m in ex["messages"] for c in m.get("tool_calls") or []]
+    assert names == ["Write"]
+    assert "mcp__claude-artifacts__" not in json.dumps(ex)
+
+
+def test_claude_scratchpad_paths_are_normalized(rules):
+    rules["examples"]["max_tokens"] = 500
+    msgs = [
+        user(r"render frames in C:/work/Opus 5.6/Underspecified-Benchmark/u01 - demo"),
+        named(1, "Bash", command=r"python C:/Users/alice/AppData/Local/Temp/claude/s/460805242791/scratchpad/render.py"),
+        result(1, "rendered"),
+        named(2, "Bash", command=r"cat ~/AppData/Local/Temp/claude/s/000049237418/scratchpad/harness/run.js"),
+        result(2, "log ok"),
+        named(3, "Bash", command=r"cat C:\Users\alice\.claude\projects\demo-proj\session.jsonl"),
+        result(3, "ok"),
+        say("rendered frames using ./tmp_work/render.py", "ok"),
+    ]
+    [ex] = build(record(*msgs, source="claude"), rules)
+    dumped = json.dumps(ex)
+    assert "AppData/Local/Temp/claude" not in dumped
+    assert "Opus 5.6" not in dumped
+    assert "C:/work/workspace/u01 - demo" in dumped
+    assert "./tmp_work/render.py" in dumped
+    assert "./tmp_work/harness/run.js" in dumped
+    # Turn 3 accessed .claude/projects/ -> marked context-only (not taught)
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [True, True, False, True]
+
+
+def test_protected_model_bypasses_single_step_cap(rules):
+    rules["examples"].update(target_tokens=5000, max_single_step_share=0.20, slice_shares={"tool": 1.0})
+    topics = ["quantum compiler", "furniture studio", "acoustic synth", "kinetic typography", "orbital mechanics"]
+    def mk(idx, turns, model):
+        topic = topics[idx]
+        msgs = [user(f"build {topic} prototype number {idx} from scratch")]
+        for t in range(turns):
+            msgs.extend([{"role": "assistant", "content": f"implementing {topic} phase {t} module", "reasoning_content": f"designing {topic} step {t}", "train": True,
+                          "tool_calls": [{"id": f"c{idx}_{t}", "type": "function", "function": {"name": "Bash", "arguments": {"command": f"run_{topic.replace(' ', '_')}_{t}"}}}]},
+                         {"role": "tool", "tool_call_id": f"c{idx}_{t}", "content": "ok"}])
+        return {"messages": msgs, "tools": [], "reasoning_effort": "high",
+                "metadata": {"source": "claude", "model": model, "session": f"s{idx}", "weight": 2.0, "slice": "tool", "tokens": 200}}
+    pool = [mk(0, 2, "claude-sonnet-5-6"), *[mk(i, 1, "claude-opus-5-6") for i in range(1, 5)]]
+    train, val, _ = fr.assemble(pool, rules)
+    chosen = train + val
+    assert sum(1 for e in chosen if e["metadata"]["model"] == "claude-opus-5-6") == 4
+
+
+def test_protected_model_resumed_window_keeps_single_turn(rules):
+    rules["examples"].update(max_tokens=320, keep_results=1, min_resumed_turns=3)
+    msgs = [user("build the full interactive studio page in this repo"), *steps(8, text="word " * 25)]
+    rec = record(*msgs, source="claude")
+    rec["metadata"]["model"] = "claude-opus-5-6"
+    exs = build(rec, rules)
+    assert len(exs) >= 2
+    assert any(sum(1 for m in e["messages"] if m.get("train")) < 3 for e in exs[1:])
+
+
+def test_shortened_clears_long_reasoning_in_context_history():
+    msg = {"role": "assistant", "content": "", "reasoning_content": "plan " * 200,
+           "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "Write", "arguments": {"content": "x" * 600}}}]}
+    short = fr._shortened(msg, 100)
+    assert short["reasoning_content"] == ""
+    assert len(short["tool_calls"][0]["function"]["arguments"]["content"]) < 200
+
+
 def test_a_codex_script_with_one_command_becomes_that_command(rules):
     rules["examples"]["max_tokens"] = 200
     script = 'const r = await tools.exec_command({cmd:"git status: {a: 1}",workdir:"C:/x", max_output_tokens:2500});text(r.output)'

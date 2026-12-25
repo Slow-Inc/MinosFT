@@ -105,7 +105,15 @@ POLL_CMD_RE = re.compile(
     r"|^\s*sleep\s+\d+\s*(?:;|&&)|^\s*echo ok\s*$",
     re.IGNORECASE,
 )
-CLAUDE_INTERNAL_PATH_RE = re.compile(r"\.claude[\\/]projects[\\/][^\\/\n\"']{1,160}[\\/](?:memory|tool-results)(?:[\\/\"'\s]|$)", re.IGNORECASE)
+CLAUDE_INTERNAL_PATH_RE = re.compile(r"\.claude[\\/]projects[\\/][^\\/\n\"']{1,160}", re.IGNORECASE)
+CLAUDE_TEMP_PATH_RE = re.compile(
+    r"(?:(?:[A-Za-z]:|/[a-z])?(?:\\\\|/|\\)+Users(?:\\\\|/|\\)+[^\\/\n\"']+(?:\\\\|/|\\)+|~(?:\\\\|/|\\)+)?AppData(?:\\\\|/|\\)+Local(?:\\\\|/|\\)+Temp(?:\\\\|/|\\)+claude(?:\\\\|/|\\)+(?:s(?:\\\\|/|\\)+\d+(?:\\\\|/|\\)+scratchpad|[0-9a-f]+(?:\\\\|/|\\)+[0-9a-f-]+(?:\\\\|/|\\)+tasks)",
+    re.IGNORECASE,
+)
+BENCH_FOLDER_RE = re.compile(
+    r"(?:(?:Opus\s+5\.6|Fable\s+5\.2)(?:\\\\|/|\\)+(?:(?:Underspecified|Awwwards|Frontend|Reasoning)-)?Benchmark|(?:Underspecified|Awwwards|Frontend|Reasoning|Claude-Creativity)-Benchmark)",
+    re.IGNORECASE,
+)
 VISUAL_CLAIM_RE = re.compile(r"จากรูป|ในภาพ|Visual inspection reveals|Formulate options indicate")
 # A brief from an orchestrating agent is subagent work and stays (#25). Left out: the PAL planning role, whose answers
 # are PAL's own JSON schema, and probes or benchmarks that are not tasks.
@@ -214,6 +222,11 @@ def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable
     text, tokens = CONTROL_RE.subn(r"<|\1 |>", text) if "<|" in text else (text, 0)
     text, tags = TEMPLATE_TAG_RE.subn(r"<\1\2 >", text) if "<" in text else (text, 0)
     text = hide(text)
+    low = text.lower()
+    if "appdata" in low and "claude" in low:
+        text = CLAUDE_TEMP_PATH_RE.sub("./tmp_work", text)
+    if "benchmark" in low:
+        text = BENCH_FOLDER_RE.sub("workspace", text)
     if "file:///" in text:
         text = DOUBLE_DRIVE_URI_RE.sub(r"file:///\1:/", text)
     if "\ue200" in text:
@@ -280,12 +293,13 @@ def _command_in_script(script: str) -> dict[str, Any] | None:
 
 def _portable(messages: list[dict[str, Any]], source: str, rules: dict[str, Any]) -> list[dict[str, Any]]:
     """The session without what only its own harness has: bookkeeping tools, and Codex's scripts around single commands."""
-    skip, dropped, kept = set(rules["examples"]["bookkeeping_tools"]), set(), []
+    skip, dropped, kept = tuple(rules["examples"]["bookkeeping_tools"]), set(), []
     for m in messages:
         if m["role"] == "tool" and m["tool_call_id"] in dropped:
             continue
         if m.get("tool_calls"):
-            dropped |= {c["id"] for c in m["tool_calls"] if c["function"]["name"] in skip}
+            dropped |= {c["id"] for c in m["tool_calls"]
+                        if any(fnmatch.fnmatch(c["function"]["name"], pat) for pat in skip)}
             calls, program = [], False
             for c in _with_arguments(m)["tool_calls"]:
                 if c["id"] in dropped:
@@ -439,9 +453,12 @@ def _shortened(m: dict[str, Any], limit: int) -> dict[str, Any]:
             return [cut(x) for x in v]
         return v[:limit * 3 // 4] + CUT + v[-limit // 4:] if isinstance(v, str) and len(v) > limit else v
 
-    if not m.get("tool_calls"):
-        return m
-    return m | {"tool_calls": [c | {"function": c["function"] | {"arguments": cut(c["function"]["arguments"])}} for c in m["tool_calls"]]}
+    out = m
+    if m.get("reasoning_content") and len(m["reasoning_content"]) > limit:
+        out = out | {"reasoning_content": ""}
+    if not out.get("tool_calls"):
+        return out
+    return out | {"tool_calls": [c | {"function": c["function"] | {"arguments": cut(c["function"]["arguments"])}} for c in out["tool_calls"]]}
 
 
 def _one_turn_each(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -722,7 +739,11 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         for m in window:
             if m["role"] == "assistant":
                 m["train"] = trainable(m, effort)
-        if resumed and sum(m.get("train", False) for m in window) < cfg["min_resumed_turns"]:
+        trained_turns = [m for m in window if m.get("train", False)]
+        protected = any(fnmatch.fnmatch(str(meta.get("model") or "").strip().lower(), str(p).lower())
+                        for p in (cfg.get("protected_models") or []))
+        substantial = sum(len(json.dumps(m, ensure_ascii=False)) for m in trained_turns) >= 2000
+        if resumed and len(trained_turns) < cfg["min_resumed_turns"] and not (protected and trained_turns) and not substantial:
             continue  # too little to teach for this resumed window; keep scanning later windows (#37)
         window = _with_known_results(window)
         for m in window:
@@ -909,8 +930,8 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
     def tokens(examples: list) -> int:
         return sum(e["metadata"]["tokens"] for e in examples)
 
-    def single_step_allowed(name: str, is_single: bool) -> bool:
-        if not is_single or name not in TOOL_SLICES or max_single is None or max_single >= 1.0:
+    def single_step_allowed(name: str, e: dict[str, Any]) -> bool:
+        if _is_protected(e) or _taught_turn_count(e) > 1 or name not in TOOL_SLICES or max_single is None or max_single >= 1.0:
             return True
         cur = taken[name]
         multi_cnt = sum(1 for x in cur if _taught_turn_count(x) > 1)
@@ -928,7 +949,7 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
         if high_room.get(name, math.inf) < e["metadata"]["tokens"]:
             passed_over[name].append(e)
             continue
-        if single_step_allowed(name, _taught_turn_count(e) <= 1) and fits(e):
+        if single_step_allowed(name, e) and fits(e):
             taken[name].append(e)
             if name in high_room:
                 high_room[name] -= e["metadata"]["tokens"]
@@ -942,7 +963,7 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
         for e in cands:
             if size + added >= targets[name] or added + e["metadata"]["tokens"] > budget:
                 break
-            if not single_step_allowed(name, _taught_turn_count(e) <= 1):
+            if not single_step_allowed(name, e):
                 continue
             if not fits(e):
                 continue
@@ -961,7 +982,7 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
         for e in waiting:
             if size >= targets[name]:
                 break
-            if single_step_allowed(name, _taught_turn_count(e) <= 1) and fits(e):
+            if single_step_allowed(name, e) and fits(e):
                 taken[name].append(e)
                 size += e["metadata"]["tokens"]
     slices = {}

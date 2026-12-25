@@ -186,7 +186,9 @@ safety:
 
 # Training examples (scripts/03_filter_rebalance.py)
 examples:
-  max_tokens: 16384
+  # Raised from 16384 -> 32768 (2026-12-26) so big Fable 5.2 High (up to ~27.1k tok, e.g. f19) and Opus 5.6 xHigh
+  # (~21k tok) single design+Write turns are never dropped; train on 80GB-class GPU or gradient-checkpointed QLoRA.
+  max_tokens: 32768
   # A later user turn shorter than this ("go on", "do it") needs the turns before it, so no example starts there
   min_anchor_chars: 80
   # Tighter than truncation.max_tool_result_chars, so that an example holds more assistant turns
@@ -198,8 +200,8 @@ examples:
   keep_results: 3
   max_old_argument_chars: 400
   min_resumed_turns: 3
-  # Tools that only drive the display of one harness. Their calls are removed, because no target harness has them
-  bookkeeping_tools: ["update_focus", "update_steps", "todowrite", "TodoWrite"]
+  # Tools that only drive the display of one harness (or Claude.ai artifacts MCP). Their calls are removed, because no target harness has them
+  bookkeeping_tools: ["update_focus", "update_steps", "todowrite", "TodoWrite", "mcp__claude-artifacts__*"]
   # A longer answer without tools or thinking is not a trivial request, and its missing thinking matters
   trivial_max_tokens: 1500
   target_tokens: 10000000
