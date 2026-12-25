@@ -17,9 +17,15 @@ $Host.UI.RawUI.WindowTitle = "bench $Id ($Model $Effort)"
 $env:ENABLE_CLAUDEAI_MCP_SERVERS   = 'false'
 $env:CLAUDE_CODE_NO_MODEL_FALLBACK = '1'      # a one-model benchmark must not switch model on a limit
 
+$claudeDir = Join-Path $HOME '.claude'
+$mcpFile   = Join-Path $claudeDir 'gsq-empty-mcp.json'
+$setFile   = Join-Path $claudeDir 'pure-claude-settings.json'
+if (-not (Test-Path -LiteralPath $mcpFile)) { New-Item -ItemType Directory -Force $claudeDir | Out-Null; [IO.File]::WriteAllText($mcpFile, '{"mcpServers":{}}') }
+if (-not (Test-Path -LiteralPath $setFile)) { New-Item -ItemType Directory -Force $claudeDir | Out-Null; [IO.File]::WriteAllText($setFile, '{"disableAllHooks":true}') }
+
 $pure = @('--model', $Model, '--effort', $Effort,
-          '--strict-mcp-config', '--mcp-config', "$HOME\.claude\gsq-empty-mcp.json", '--no-chrome',
-          '--disable-slash-commands', '--settings', "$HOME\.claude\pure-claude-settings.json",
+          '--strict-mcp-config', '--mcp-config', $mcpFile, '--no-chrome',
+          '--disable-slash-commands', '--settings', $setFile,
           '--permission-mode', 'auto')
 
 if ($ResumeMessage) {

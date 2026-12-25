@@ -97,12 +97,18 @@ function Get-State([string]$path) {
 }
 
 function Test-LimitCleared {
-    # Throwaway probe in its own folder (not a benchmark session): does a request go through yet?
+    # Throwaway probe in its own folder (not a benchmark session): does $Model accept a request yet?
     $d = Join-Path $logRoot '_probe'; New-Item -ItemType Directory -Force $d | Out-Null
     [IO.File]::WriteAllText((Join-Path $d 'p.txt'), 'Reply with OK only.')
     $o = Join-Path $d 'out.json'; $e = Join-Path $d 'err.log'
     Remove-Item -LiteralPath $o, $e -Force -ErrorAction SilentlyContinue
-    $p = Start-Process -FilePath (Join-Path $env:USERPROFILE '.local\bin\pure-claude.cmd') -ArgumentList '-p', '--no-session-persistence', '--output-format', 'json' `
+    $claudeDir = Join-Path $HOME '.claude'
+    $mcpFile = Join-Path $claudeDir 'gsq-empty-mcp.json'
+    $setFile = Join-Path $claudeDir 'pure-claude-settings.json'
+    if (-not (Test-Path -LiteralPath $mcpFile)) { New-Item -ItemType Directory -Force $claudeDir | Out-Null; [IO.File]::WriteAllText($mcpFile, '{"mcpServers":{}}') }
+    if (-not (Test-Path -LiteralPath $setFile)) { New-Item -ItemType Directory -Force $claudeDir | Out-Null; [IO.File]::WriteAllText($setFile, '{"disableAllHooks":true}') }
+    $probeArgs = @('--model', $Model, '--strict-mcp-config', '--mcp-config', $mcpFile, '--settings', $setFile, '-p', '--no-session-persistence', '--output-format', 'json')
+    $p = Start-Process -FilePath 'claude' -ArgumentList $probeArgs `
         -WorkingDirectory $d -RedirectStandardInput (Join-Path $d 'p.txt') -RedirectStandardOutput $o -RedirectStandardError $e -PassThru -WindowStyle Hidden
     $null = $p.Handle
     if (-not $p.WaitForExit(180000)) { & taskkill /PID $p.Id /T /F | Out-Null; return @{ Ok = $false; Text = 'probe timed out' } }
