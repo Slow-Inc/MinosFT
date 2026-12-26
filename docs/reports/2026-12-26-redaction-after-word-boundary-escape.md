@@ -16,7 +16,7 @@ The same class of bug had been fixed two commits of work earlier, in another fil
 
 ## Why it produced no visible symptom
 
-`03` runs after `02`, and since #81 its private-names pass replaces a listed name after `\b`. The OS user name was added to the local names file in #81, so the one case seen in real data was caught one stage later. A token or an email after `\b` had no such second rule; a scan of `data/processed_r2g_v3` found none.
+`03` runs after `02`, and since #81 its private-names pass replaces a listed name after `\b`. The OS user name was added to the local names file in #81, so the one case seen in real data was caught one stage later. A token or an email after `\b` had no such second rule. A scan of `data/processed_r2g_v3` for the token formats found none; an email right after `\b` was not scanned for by itself.
 
 ## Fix
 
