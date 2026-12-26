@@ -116,7 +116,7 @@ Case-insensitive glob matching (`fnmatch`). Check **global denylist FIRST** — 
 - **`max_thinking_chars: null`** — **never** drop or truncate long progressive planning chains by raw character count.
 - Trigger loop check **only** when `len(thinking) >= 300`:
   - `self_check_patterns`: `\bwait\b`, `\bactually\b`, `\bhold on\b`, `\bdouble[- ]?check\b`, `\bre[- ]?check\b`, `\bcheck again\b`, `\bwait a (?:second|moment)\b` (case-insensitive).
-  - Drop turn (`dropped_redundant_loops += 1`) if `self_check_hits * 1000 / len(thinking) > 2.5` **OR** `unique_4gram_ratio < 0.55` (computed on lowercased `\w+` tokens when `len(words) >= 4`).
+  - Drop turn (`dropped_redundant_loops += 1`) if `self_check_hits > 2.5 * max(len(thinking) / 1000, 1)` (a shorter thought counts as 1,000 characters, #72) **OR** `unique_4gram_ratio < 0.55` (computed on lowercased `\w+` tokens when `len(words) >= 4`).
 - **Redundant consecutive tool calls:** drop a tool call if `(function.name, function.arguments)` is identical to the immediately preceding tool call (`dropped_redundant_tool_calls += 1`).
 
 ### 3.5 Noise Stripping, Truncation & Tool Pairing Integrity
@@ -218,7 +218,7 @@ with jsonl_path.open("r", encoding="utf-8") as fh:
                 r = m.get("reasoning_content") or ""
                 if meta["source"] != "antigravity" and thai_re.search(c):
                     schema_issues["non_gemini_thai_prose"] += 1
-                if cjk_re.search(c + "\n" + r) and not cjk_re.search(last_u):
+                if cjk_re.search(c + "\n" + r) and not cjk_re.search(last_u) and not m.get("context_only"):
                     schema_issues["cjk_leakage"] += 1
 
 print(json.dumps({"records": records, "leaks": leaks, "schema_issues": schema_issues}, indent=2))
@@ -286,6 +286,8 @@ Must match `scripts/02_redact_normalize.py` exactly so records drop directly int
 Field notes:
 - `function.arguments` **must** be a JSON-encoded string (not a nested dict).
 - Omit `tool_calls` on assistant messages that make no tool calls.
+- `context_only: true` on an assistant message with CJK leakage: it is shown, never taught (#74). Omit it otherwise.
+- `model` on an assistant message that another model than `metadata.model` wrote (#74). Omit it otherwise.
 - `metadata.model_weight` = `source_rebalance_weight * model_tier_weight` (e.g., `gemini-4-neon-medium` = `2.0 * 1.5 = 3.0`; `gemini-helium-high` = `2.0 * 1.0 = 2.0`; `gemini-4-hydrogen-*` = `2.0 * 0.6 = 1.2`; `claude-opus-*` = `1.5`; `gpt-5.6-sol` = `1.0`).
 - `metadata.parallel_tool_calls` = integer count of assistant turns in the record with `len(tool_calls) >= 2`.
 - `metadata.thinking_tier` = dominant/max tier across assistant turns in the record: `"trivial"` (`< 50` chars), `"routine"` (`50–600` chars), or `"deep"` (`> 600` chars).
@@ -308,6 +310,7 @@ Emit the exact keys produced by `scripts/02_redact_normalize.py`:
   "dropped_base64_blocks": 0,
   "dropped_thai_prose": {"claude": 0, "codex": 0, "opencode": 0},
   "dropped_cjk_leakage": 0,
+  "untaught_cjk_leakage": 0,
   "dropped_redundant_loops": 0,
   "dropped_redundant_tool_calls": 0,
   "truncated_tool_results": 0,
