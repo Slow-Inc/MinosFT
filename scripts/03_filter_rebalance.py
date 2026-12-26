@@ -13,6 +13,8 @@ the log did not record its thinking, so that a gap in the log is not taught as a
 A tool-use example (slices tool, recovery, planning) is selected only when it has thinking, teaches at least
 `min_taught_chars_per_token`, and is among the `max_examples_per_session` of its session that teach most for their size (#80).
 Thai thinking of Opus 5.5 / Sonnet must already be translated: run `05_translate_claude_thinking.py apply` first (#78).
+Thinking is taught only from the models in `thinking_models` (#86). Any other model is language data: its prose answers
+without tools are taught without thinking, and its tool-use examples are left out.
 
 `--examples FILE` (repeatable) adds examples built elsewhere, such as a thinking backfill. One whose prompt and tool
 results match a pool example replaces it, so the pool holds one version of each; the counts go to the manifest.
@@ -984,7 +986,7 @@ LEFT_OUT = ("thinking_not_taught", "tool_without_thinking", "teaches_too_little"
 
 
 def _worth_their_size(pool: list[dict[str, Any]], cfg: dict[str, Any]) -> tuple[list, dict[str, int]]:
-    """The pool without the tool-use examples that the rules of #80 leave out, and how many each rule left out."""
+    """The pool without the tool-use examples that the rules of #80 and #86 leave out, and how many each rule left out."""
     def per_token(e: dict[str, Any]) -> float:
         return _taught_chars(e) / max(e["metadata"]["tokens"], 1)
 
