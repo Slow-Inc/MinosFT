@@ -54,7 +54,8 @@ NOTICE_RE = re.compile(
 PERSONAL_RES = ((re.compile(r"(?:(?<=\\n)|(?<=\\r)|(?<=\\t)|(?<![\\\w.+-]))(?!(?:git|no-?reply)@)[\w.+-]+@(?!example\.)(?:[\w-]+\.)+"
                             r"(?:com|org|net|edu|gov|io|dev|app|ai|co|me|info|th|jp|uk|de)(?![\w-])"), "<EMAIL>"),
                 (re.compile(r"(?<![\w.-])0[689]\d-?\d{3}-?\d{4}(?![\w-]|\.\d)"), "080-000-0000"),
-                (re.compile(r"(?<![A-Za-z0-9])DESKTOP-[A-Z0-9]{7}(?![A-Za-z0-9])", re.IGNORECASE), "<HOST>"))
+                (re.compile(r"(?<![A-Za-z0-9])(?:(?-i:DESKTOP-[A-Z0-9]{7})|DESKTOP-(?=[A-Z]*[0-9])[A-Z0-9]{7})(?![A-Za-z0-9])",
+                            re.IGNORECASE), "<HOST>"))  # in lower case only with a digit: `desktop-contact` is a file name (#72)
 HEADLINES_RE = re.compile(r"(?:\s*\*\*[^*\n]+\*\*\s*)+")  # Codex logs only the titles of its thinking
 STAMP_RE = re.compile(r"(?:(?:Created|Completed) At: \S+\s*\n)+")  # Antigravity puts it above every tool result
 BLOCK_JOIN_RE = re.compile(r"""['"]\}, \{'type': 'input_text', 'text': ['"]""")
@@ -216,8 +217,9 @@ def _strip_sigs(value: Any) -> Any:
     return value
 
 
-def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable[[str], str], quoted: list[str]) -> dict[str, Any]:
-    """One message in the form the Qwen4 template takes. `quoted`: text that edits replace."""
+def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable[[str], str], quoted: list[str],
+           model: str | None = None) -> dict[str, Any]:
+    """One message in the form the Qwen4 template takes. `quoted`: text that edits replace. `model`: who wrote it."""
     text = json.dumps(m, ensure_ascii=False)
     text, tokens = CONTROL_RE.subn(r"<|\1 |>", text) if "<|" in text else (text, 0)
     text, tags = TEMPLATE_TAG_RE.subn(r"<\1\2 >", text) if "<" in text else (text, 0)
@@ -243,7 +245,7 @@ def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable
         if trimmed.strip():
             m["content"] = trimmed
     thinking = m.get("reasoning_content") or ""
-    if m["role"] == "assistant" and (HEADLINES_RE.fullmatch(thinking) or norm.should_drop_thai_prose(source, thinking, rules)):
+    if m["role"] == "assistant" and (HEADLINES_RE.fullmatch(thinking) or norm.should_drop_thai_prose(source, thinking, rules, model=model)):
         m["reasoning_content"] = ""
     if m["role"] == "tool":
         m["content"] = _tool_text(m["content"])
@@ -383,7 +385,7 @@ def _mark_weak_turns(window: list[dict[str, Any]], *, protected: bool = False) -
         else:
             keys = {json.dumps(c["function"], sort_keys=True) for c in calls}
             paths = [str(v) for c in calls if c["function"]["name"] in READ_TOOLS for v in c["function"]["arguments"].values()
-                     if isinstance(v, str) and re.search(r"[\\/]", v)]
+                     if isinstance(v, str) and re.search(r"[\\/]", v) and not PICTURE_RE.search(v)]  # a script names its own screenshots (#72)
             guessed = any(re.split(r"[\\/]", p)[-1].lower() not in seen for p in paths)
             if gap:  # it may have learned of a file in the steps that are gone
                 named = {n.lower() for c in calls
@@ -617,14 +619,14 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
     clean_cache: dict[tuple[int, bool], dict[str, Any]] = {}
 
     def clean(m: dict[str, Any]) -> dict[str, Any]:
-        return _clean(m, meta["source"], rules, hide, quoted)
+        return _clean(m, meta["source"], rules, hide, quoted, meta.get("model"))
 
     def clean_at(k: int, cleared: bool = False) -> dict[str, Any]:
         key = (k, cleared)
         cached = clean_cache.get(key)
         if cached is None:
             msg = source_msgs[k] | {"content": CLEARED} if cleared else source_msgs[k]
-            cached = _clean(msg, meta["source"], rules, hide, quoted)
+            cached = _clean(msg, meta["source"], rules, hide, quoted, meta.get("model"))
             clean_cache[key] = cached
         return dict(cached)
 

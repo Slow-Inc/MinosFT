@@ -834,6 +834,20 @@ def test_antigravity_session_starting_with_system_message_is_recovered(tmp_path:
     assert all("Background notification noise" not in (m.get("content") or "") for m in out[0]["messages"])
 
 
+def test_one_or_two_self_check_words_are_not_a_loop():
+    """A density alone made one "wait" in a 300-character thought a loop, and the whole turn was lost (#72)."""
+    mod = load_norm_module()
+    rules = load_rules()
+    thought = ("The build ran slower than usual, which I put down to machine load. The verify step started right after it, "
+               "so it may have read a folder that was still being written. {} I will run the build on its own, check the "
+               "time stamp of the bundle, and only then start the browser test against the fresh output folder.")
+    for words in ("I should wait for it.", "Actually, I should wait for it."):
+        text = thought.format(words)
+        assert 300 <= len(text) < 420
+        assert mod.analyze_thinking_quality(text, rules)["is_redundant_loop"] is False
+    assert mod.analyze_thinking_quality(thought.format("Wait. Actually, wait."), rules)["is_redundant_loop"] is True
+
+
 def test_cjk_leakage_filter_also_sees_hangul_and_kana(tmp_path: Path):
     """#21: a Gemini report leaked `เก็บ정보`; Korean and Japanese are CJK leakage too."""
     mod = load_norm_module()

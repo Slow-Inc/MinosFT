@@ -345,6 +345,7 @@ def analyze_thinking_quality(text: str | None, rules: dict[str, Any]) -> dict[st
     rq = rules.get("reasoning_quality", {})
     min_chars = int(rq.get("min_chars_for_loop_check", 300))
     max_markers = float(rq.get("max_self_check_markers_per_1k_chars", 2.5))
+    min_markers = int(rq.get("min_self_check_markers", 3))
     min_ratio = float(rq.get("min_unique_4gram_ratio", 0.55))
     patterns = rq.get("self_check_patterns") or DEFAULT_SELF_CHECK_PATTERNS
 
@@ -360,7 +361,7 @@ def analyze_thinking_quality(text: str | None, rules: dict[str, Any]) -> dict[st
         unique_4gram_ratio = 1.0
 
     is_redundant_loop = (char_count >= min_chars) and (
-        (self_check_per_1k > max_markers) or (unique_4gram_ratio < min_ratio)
+        (self_check_hits >= min_markers and self_check_per_1k > max_markers) or (unique_4gram_ratio < min_ratio)
     )
     return {
         "char_count": char_count,

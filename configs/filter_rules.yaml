@@ -116,6 +116,8 @@ sources:
 reasoning_quality:
   max_thinking_chars: null
   max_self_check_markers_per_1k_chars: 2.5
+  # Fewer self-check words than this are never a loop: one "wait" in 300 characters already passes the density above (#72)
+  min_self_check_markers: 3
   min_unique_4gram_ratio: 0.55
   min_chars_for_loop_check: 300
   self_check_patterns:

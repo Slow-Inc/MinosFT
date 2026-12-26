@@ -229,6 +229,33 @@ def test_thai_thinking_from_other_sources_is_not_trained(rules):
     assert all(m["train"] for m in ex["messages"] if m["role"] == "assistant")
 
 
+@pytest.mark.parametrize("model, kept", [("claude-fable-5-2", True), ("claude-opus-5-6", True), ("claude-opus-5-5", False)])
+def test_thinking_with_thai_text_is_kept_for_the_models_that_may_write_thai(rules, model, kept):
+    """One quoted Thai word used to erase the whole thinking, and the turn was then taught as if nothing had been thought (#72)."""
+    rec = record(user(), call(0, think="The heading says ร้านไม้, so I check a.py"), result(0), say("done", "it passed"))
+    rec["metadata"]["model"] = model
+    rules["examples"]["max_tokens"] = 200
+    [ex] = build(rec, rules)
+    first = ex["messages"][1]
+    assert (first["train"], "ร้านไม้" in first["reasoning_content"]) == (kept, kept)
+
+
+def test_opening_an_unseen_picture_is_not_a_guessed_path(rules):
+    """A script builds the names of its screenshots, so the full name never appears before the picture is opened (#72)."""
+    rules["examples"]["max_tokens"] = 300
+    msgs = [user(), named(1, "Bash", command="node shot.mjs --all"), result(1, "3 shots"), named(2, "Read", file_path="out/hero-390.png"), result(2, ""),
+            say("It looks fine.", "seen"), named(3, "Read", file_path="src/never_named.py"), result(3), say("done", "ok")]
+    paths = [c["function"]["arguments"].get("file_path") for m in taught(build(record(*msgs), rules)) for c in m.get("tool_calls") or []]
+    assert "out/hero-390.png" in paths and "src/never_named.py" not in paths
+
+
+@pytest.mark.parametrize("text, masked", [("desktop-contact", False), ("desktop-gallery.png", False),
+                                          ("DESKTOP-AB12CD3", True), ("remote_desktop-ab12cd3", True), ("DESKTOP-ABCDEFG", True)])
+def test_only_a_host_name_is_masked_as_one(rules, text, masked):
+    [ex] = build(record(user(f"please look at {text} for me"), say("done", "t")), rules)
+    assert ("<HOST>" in ex["messages"][0]["content"]) == masked
+
+
 def test_result_without_its_call_is_removed(rules):
     [ex] = build(record(user(), result(9), call(0), result(0), say("done", "t")), rules)
     assert [m["tool_call_id"] for m in ex["messages"] if m["role"] == "tool"] == ["c0"]
