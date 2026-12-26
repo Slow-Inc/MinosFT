@@ -1057,6 +1057,26 @@ def test_protected_model_progressive_thinking_before_readonly_call_is_kept(rules
     assert "C:/work/workspace/s01/app.py" in json.dumps(ex)
 
 
+def test_gap_window_allows_shell_file_writes_and_normalizes_urlencoded_bench_paths(rules):
+    rules["examples"]["max_tokens"] = 600
+    window = [
+        user("build visual verifier"),
+        {"role": "user", "content": fr.OMITTED},
+        named(1, "Bash", command="cat > ./tmp_work/sheet.mjs <<'EOF'\nimport x from 'file:///D:/projects/Opus%205.6/Awwwards-Benchmark/a06/index.js';\nEOF", think="write verifier script"),
+        result(1, "ok"),
+        named(2, "Bash", command="cat unknown_old_file.py", think="read old file"),
+        result(2, "content"),
+        say("done", "ok"),
+    ]
+    cleaned = [fr._clean(m, "claude", rules, lambda s: s, []) for m in window]
+    fr._mark_weak_turns(cleaned, protected=True)
+    # Turn 1 (shell write with heredoc) must NOT be flagged failed; Turn 2 (shell read of unseen file in gap window) MUST be flagged failed
+    assert not cleaned[2].get("failed")
+    assert cleaned[4].get("failed")
+    assert "Opus%205.6" not in json.dumps(cleaned)
+    assert "file:///D:/projects/workspace/a06/index.js" in json.dumps(cleaned)
+
+
 def test_paraphrased_restatement_loop_in_long_thinking_is_context_only(rules):
     rules["examples"]["max_tokens"] = 4000
     p1 = " ".join(f"word{i}" for i in range(40))
