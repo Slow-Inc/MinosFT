@@ -460,6 +460,10 @@ def _lead(messages: list[dict[str, Any]], anchor: int | None, i: int) -> list[di
     return None if reply.get("tool_calls") or not reply["content"] else [messages[anchor], reply]
 
 
+def _cut_middle(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit * 3 // 4] + CUT + text[-(limit // 4):]
+
+
 def _shortened(m: dict[str, Any], limit: int) -> dict[str, Any]:
     """An old call without the middle of its long arguments, such as the file it wrote."""
     def cut(v: Any) -> Any:
@@ -467,7 +471,7 @@ def _shortened(m: dict[str, Any], limit: int) -> dict[str, Any]:
             return {k: cut(x) for k, x in v.items()}
         if isinstance(v, list):
             return [cut(x) for x in v]
-        return v[:limit * 3 // 4] + CUT + v[-limit // 4:] if isinstance(v, str) and len(v) > limit else v
+        return _cut_middle(v, limit) if isinstance(v, str) else v
 
     out = m
     if m.get("reasoning_content") and len(m["reasoning_content"]) > limit:
@@ -479,11 +483,10 @@ def _shortened(m: dict[str, Any], limit: int) -> dict[str, Any]:
 
 def _short_request(messages: list[dict[str, Any]], limit: int, count: Count) -> list[dict[str, Any]]:
     """The request of a long task with its middle cut out, so that the steps after it still fit (#73)."""
-    size, cut = max((len(m["content"]) for m in messages), default=0), messages
+    size, cut = max(len(m["content"]) for m in messages), messages
     while count(cut) > limit and size > MIN_REQUEST_CHARS:
         size = size * 3 // 4
-        cut = [m | {"content": m["content"][:size * 3 // 4] + CUT + m["content"][-(size // 4):]} if len(m["content"]) > size else m
-               for m in messages]
+        cut = [m | {"content": _cut_middle(m["content"], size)} for m in messages]
     return cut
 
 
@@ -611,9 +614,18 @@ def _mark_policy_breaks(messages: list[dict[str, Any]], source: str, rules: dict
     return marked
 
 
+def _is_protected_model(model: str | None, cfg: dict[str, Any]) -> bool:
+    """A teacher whose sessions are kept whole (examples.protected_models)."""
+    name = (model or "").strip().lower()
+    return any(fnmatch.fnmatch(name, str(p).lower()) for p in cfg.get("protected_models") or [])
+
+
 def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, catalog: Catalog | None = None,
                    outcomes: Counter | None = None) -> list[dict[str, Any]]:
-    """The examples of one session. `outcomes` counts, by model, `taught` or the reason why not for each assistant turn (#75)."""
+    """The examples of one session. `outcomes` counts, by model, `taught` or the reason why not for each assistant turn (#75).
+
+    `taught` is counted before assemble() selects examples.
+    """
     cfg, meta = rules["examples"], record["metadata"]
     source_msgs = _with_known_results(_one_turn_each(_portable(record["messages"], meta["source"], rules)))
     source_msgs = _mark_policy_breaks(source_msgs, meta["source"], rules, meta["model"])
@@ -622,7 +634,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             len(_request(source_msgs[0]["content"])) < cfg["min_anchor_chars"] or any(FLATTERY_RE.search(m["content"]) for m in source_msgs[1:])):
         outcomes.update((m.get("model", meta["model"]), "not_a_task") for m in source_msgs if m["role"] == "assistant")
         return []
-    outcome = {k: "over_token_limit" for k, m in enumerate(source_msgs) if m["role"] == "assistant"}  # until a window shows it
+    outcome = {k: "not_reached" for k, m in enumerate(source_msgs) if m["role"] == "assistant"}  # until a window shows it
     known = (catalog or {}).get(meta["source"]) if meta.get("training_use", "full") == "full" else None
     session = hashlib.sha256(source_msgs[0]["content"].encode()).hexdigest()[:16]
     use = meta.get("training_use", "full")
@@ -646,7 +658,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         cached = clean_cache.get(key)
         if cached is None:
             msg = source_msgs[k] | {"content": CLEARED} if cleared else source_msgs[k]
-            cached = _clean(msg, meta["source"], rules, hide, quoted, meta["model"])
+            cached = clean(msg)
             clean_cache[key] = cached
         return dict(cached)
 
@@ -671,27 +683,28 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         if count(past) <= room:
             return past
         first_step = next((n for n, m in enumerate(past) if m["role"] == "assistant"), len(past))
-        past = _short_request(past[:first_step], room // 2, count) + past[first_step:]
-        if count(past) <= room:
-            return past
+        request = _short_request(past[:first_step], room // 2, count)
+        if request != past[:first_step]:
+            past = request + past[first_step:]
+            if count(past) <= room:
+                return past
 
         def _fit_suffix(seq: list[dict[str, Any]], min_steps: int) -> list[dict[str, Any]] | None:
             t_idx = [n for n, m in enumerate(seq) if m["role"] == "assistant"]
-            if len(t_idx) < min_steps:
+            if len(t_idx) <= min_steps:
                 return None
             hd = [*seq[:t_idx[0]], {"role": "user", "content": OMITTED}]
             avail = room - count(hd)
-            if avail <= 0:
+            if avail <= 0 or count(seq[t_idx[-min_steps]:]) > avail:
                 return None
-            lo, hi = 1, len(t_idx)
+            lo, hi = 1, len(t_idx) - min_steps
             while lo < hi:
                 mid = (lo + hi) // 2
                 if count(seq[t_idx[mid]:]) <= avail:
                     hi = mid
                 else:
                     lo = mid + 1
-            first = t_idx[lo] if lo < len(t_idx) else None
-            return None if first is None or t_idx.index(first) > len(t_idx) - min_steps else hd + seq[first:]
+            return hd + seq[t_idx[lo]:]
 
         fitted = _fit_suffix(past, MIN_LATEST_STEPS)
         if fitted is not None:
@@ -702,9 +715,11 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             return past_short
         return _fit_suffix(past_short, 1)
 
+    def writer(m: dict[str, Any]) -> str:
+        return m.get("model", meta["model"])
+
     def protected(m: dict[str, Any]) -> bool:
-        model = m.get("model", meta["model"]).strip().lower()
-        return any(fnmatch.fnmatch(model, p.lower()) for p in cfg.get("protected_models") or [])
+        return _is_protected_model(writer(m), cfg)
 
     def trainable(m: dict[str, Any], effort: str) -> bool:
         """Not the reply a short request refers to, not a failed action, and not a turn whose thinking the log lost."""
@@ -719,11 +734,9 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             continue
         lead: list[dict[str, Any]] | None = []
         if resumed:
-            lead = history(i)
-            if lead is None:  # nothing was asked yet, or the latest step is too long to show: a later turn may still fit (#73)
-                i = i + 1 if any(k < i for k in full) else next(
-                    (k for k in range(i, len(source_msgs)) if source_msgs[k]["role"] == "user"), len(source_msgs))
-                continue
+            lead = history(i)  # None: nothing was asked yet, or the latest step is too long to show; a later turn may fit (#73)
+            if lead is None and full and full[0] < i:
+                outcome[i] = "over_token_limit"
         elif i == 0 or len(_request(first["content"])) >= cfg["min_anchor_chars"]:
             anchor = i
         else:
@@ -740,6 +753,8 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             m = clean_at(end)
             size += count([m])
             if size > cfg["max_tokens"]:
+                if end in outcome:
+                    outcome[end] = "over_token_limit"
                 break
             for old in [] if resumed else _edited(source_msgs[end]):
                 if old in seen or any(old in _shown(x) for _, pair in back.values() for x in pair):
@@ -771,7 +786,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         _mark_weak_turns(window, protected)
 
         for k, m in enumerate(window[led:], start):
-            if m["role"] == "assistant" and outcome[k] != "taught" and not trainable(m, "high"):
+            if m["role"] == "assistant" and not trainable(m, "high"):
                 outcome[k] = m.get("failed") or ("policy" if m.get("context_only") else "no_thinking")
         while window:
             effort = "high" if any(trainable(m, "high") for m in window) else "off"
@@ -780,6 +795,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             if len(window) <= led or count(window, _tools(window, known), effort) <= cfg["max_tokens"]:
                 break
             window.pop()
+            outcome[start + len(window) - led] = "over_token_limit"
         found = len(window) - led
         i = start + found if found > 0 else max(end, start + 1)
         if found <= 0:
@@ -789,12 +805,11 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
                 m["train"] = trainable(m, effort)
         trained_turns = [m for m in window if m.get("train", False)]
         substantial = sum(len(json.dumps(m, ensure_ascii=False)) for m in trained_turns) >= 2000
-        here = {k: m["train"] for k, m in enumerate(window[led:], start) if m["role"] == "assistant"}
+        taught = [k for k, m in enumerate(window[led:], start) if m.get("train")]
         if resumed and len(trained_turns) < cfg["min_resumed_turns"] and not any(map(protected, trained_turns)) and not substantial:
-            outcome.update((k, "too_few_turns") for k, train in here.items() if train)
+            outcome.update(dict.fromkeys(taught, "too_few_turns"))
             continue  # too little to teach for this resumed window; keep scanning later windows (#37)
-        writers = Counter(m.get("model", meta["model"]) for m in trained_turns)
-        model = writers.most_common(1)[0][0] if writers else meta["model"]
+        model = Counter(map(writer, trained_turns)).most_common(1)[0][0]
         window = _with_known_results(window)
         for m in window:
             for mark in ("context_only", "failed", "model"):
@@ -804,9 +819,9 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         first_user = next((m["content"] for m in window if m["role"] == "user"), "")
         if (kind == "trivial" and tokens > cfg["trivial_max_tokens"] or SKIP_PROMPT_RE.search(first_user)
                 or meta["source"] == "qwen4-self" and TANK_PROMPT_RE.search(first_user)):
-            outcome.update((k, "not_a_task") for k, train in here.items() if train)
+            outcome.update(dict.fromkeys(taught, "not_a_task"))
             continue
-        outcome.update((k, "taught") for k, train in here.items() if train)
+        outcome.update(dict.fromkeys(taught, "taught"))
         examples.append({
             "messages": window, "tools": tools, "reasoning_effort": effort,
             "metadata": {"source": meta["source"], "model": model, "session": session,
@@ -814,7 +829,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
                          "slice": kind,
                          "tokens": tokens},
         })
-    outcomes.update((source_msgs[k].get("model", meta["model"]), reason) for k, reason in outcome.items())
+    outcomes.update((writer(source_msgs[k]), reason) for k, reason in outcome.items())
     return examples
 
 
@@ -947,12 +962,10 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
 
     room = {e["metadata"]["session"]: cfg.get("max_session_share", 1.0) * cfg["target_tokens"] for e in pool}
     max_per_prompt = cfg.get("max_examples_per_prompt")
-    protected_pats = [str(p).lower() for p in (cfg.get("protected_models") or [])]
     prompt_counts: dict[str, int] = {}
 
     def _is_protected(e: dict[str, Any]) -> bool:
-        m = str((e.get("metadata") or {}).get("model") or "").strip().lower()
-        return bool(m and protected_pats and any(fnmatch.fnmatch(m, pat) for pat in protected_pats))
+        return _is_protected_model((e.get("metadata") or {}).get("model"), cfg)
 
     def _opening_prompt_key(e: dict[str, Any]) -> str:
         for m in e.get("messages") or []:
