@@ -1,7 +1,7 @@
 """Labels must cover assistant text only: tool results are their own turns in the Qwen4 template (#12)."""
 import pytest
 
-from train.chat_mask import IGNORE, assistant_labels
+from train.chat_mask import IGNORE, assistant_labels, encode
 
 START, END, NL = 1, 2, 3
 SYSTEM, USER, ASSISTANT, TOOL = 10, 11, 12, 13
@@ -68,3 +68,12 @@ def test_every_call_of_a_long_turn_keeps_its_own_start():
     ids = turn(ASSISTANT, THINK, CLOSE, 50, CALL, *range(100, 120), CALL, *range(200, 220))
     labels = focus(assistant_labels(ids, HEADER, END), CLOSE, head=3, tail=1, call_id=CALL)
     assert [x for x in labels if x != IGNORE] == [THINK, CLOSE, 50, CALL, 100, 101, 119, CALL, 200, 201, END]
+
+
+def test_an_example_with_a_picture_is_refused_until_the_trainer_can_show_it():
+    """#99 writes `images` on a message; rendered as text only, the turn after it would be taught to describe what it cannot see (#100)."""
+    example = {"messages": [{"role": "user", "content": "check the page"},
+                            {"role": "tool", "tool_call_id": "c1", "content": "", "images": [{"path": "a.jpg", "width": 64, "height": 64}]}],
+               "tools": [], "reasoning_effort": "high"}
+    with pytest.raises(ValueError, match="images"):
+        encode(example, tok=None)

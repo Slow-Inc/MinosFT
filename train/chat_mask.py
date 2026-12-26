@@ -64,6 +64,9 @@ def epochs_that_fit(minutes: float, seconds_per_token: float, tokens: int, most:
 
 def encode(example: dict, tok, head: int | None = None, thinking: bool = True) -> dict[str, list[int]]:
     """Token ids and labels of one line written by scripts/03_filter_rebalance.py. `head`, `thinking`: see `focus`."""
+    if any(m.get("images") for m in example["messages"]):
+        # Rendered as text only, the turn after a picture would be taught to describe what it cannot see (#100)
+        raise ValueError("this example holds images, and the trainer cannot show a picture yet (#100)")
     text = tok.apply_chat_template(example["messages"], tools=example["tools"] or None,
                                    reasoning_effort=example["reasoning_effort"], tokenize=False)
     ids = tok(text, add_special_tokens=False)["input_ids"]
