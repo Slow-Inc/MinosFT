@@ -6,6 +6,34 @@
 
 ---
 
+## Round 2g v4 is built: the first set with pictures, 1,915 examples, 16.4M tokens (2026-12-26, #97, #98, #99, #100)
+
+**Why:** `data/processed_r2g_v3_1` left 1,173 turns untaught because they answer a picture that the example could not show (`blind_picture`), 1,045 of them written by Opus 5.6 and Fable 5.2: the turns where the agent looks at its own screenshot and fixes what it sees. The developer asked for one set with pictures and one paid run on it (PRD #97). A stopped Antigravity session had begun the work; this session finished and checked it.
+
+**What changed:**
+
+- `scripts/02_redact_normalize.py` (#98): masks Git-Bash paths (`/d/Github/...`, `/c/Users/...`), every path of a list of paths and paths with sed-escaped separators (post-mortem `docs/reports/2026-12-26-path-list-masking.md`), masks `26.x.x.x` addresses, leaves out the logs of this repository and of the home folder (`safety.excluded_project_patterns`), and with `--images-dir` writes each picture that a tool of `safety.image_tools` (`Read`) returned as `sha256[:24].jpg`, at most 1,024 pixels a side. A picture that the user pasted or that a browser tool took is dropped: the first extraction, which kept them, held third parties' names and e-mail addresses.
+- `scripts/03_filter_rebalance.py` (#99): an example shows the latest `keep_images` (6) pictures and counts them as the model's processor does (`train/chat_mask.py::picture_pads()`); a turn that uses text cut out of a tool result is not taught (`truncated_context`), nor a plan of more than 20,000 characters of thinking with little action (`bloated_plan`); an edit whose old text the example shows is taught; the opening of a session stays in its examples; `reasoning_effort` has four values; a file read again after the same turn wrote it is no `repeated_call`; the manifest records `code_commit` and `code_dirty` (for `scripts/`, `configs/`, `train/`).
+- `train/` (#100): `encode()` renders pictures and expands their pads, `focus(shell_head=...)` cuts only shell calls, `check_dataset --images DIR` checks every picture file. `train/run_lora.py` and `train/setup_vm.sh` load the 4-bit safetensors with the vision tower.
+
+**The set:** `data/processed_r2g_v4`, built from commit `4e52695` (`code_dirty` false), rules `b2309241…`, from `data/interim/full_normalized_v7_translated.jsonl` and the inputs of v3.1.
+
+- 1,915 examples (1,673 train / 242 val), 16,414,162 tokens by `check_dataset` (train 13,525,190, val 2,888,972). `train.jsonl` `06ccde9df40a…`, `val.jsonl` `5958623d7ba7…`.
+- 4,199 taught turns (v3.1: 3,942), 2,989 with thinking, all by Claude: Opus 5.6 2,152, Fable 5.2 528, Opus 5.5 293, Sonnet 16. 1,101 Gemini prose examples without thinking.
+- 1,598 pictures (1,554 files in `data/interim/images_v7`), 975,477 tokens, at most 6 an example; 575 taught turns answer a picture, all with thinking, 25 of them with an `Edit` or `Write` call. `blind_picture` 1,173 → 190, `blind_edit` 655 → 473 (Opus 5.6 and Fable 5.2: 47 → 7).
+- Slices by tokens: planning 50.1% (387 examples), recovery 43.0% (268), tool 3.7% (39), reasoning + trivial + language 3.3% (1,221). Effort: off 1,210, low 42, high 437, xhigh 226.
+- `python -m train.check_dataset data/interim/qwen4_tokenizer 32768 ... --images data/interim/images_v7`: passes. Trained tokens 5,726,577 of train (42.3%), 1,198,069 of val (41.5%). `ids` and `picture ids` of train: `fd44427d…`; of val: `06aeed01…`.
+- Leftovers: 0 repository paths (v3.1: 1,647 of the Git-Bash form), 0 private names, 0 e-mail addresses, 0 token formats, 0 Claude temp paths (v3.1: 247); every folder after `Users/` is a placeholder user.
+- Pictures looked at, all 1,554, as contact sheets (115 + 47 at 256 pixels, the rest at 128): screenshots and renders of pages and 3D scenes that the agent built, and a few grids of reference photographs. No real desktop, chat, account page or document. Text too small for a thumbnail was not read; four pictures with text were opened whole.
+
+**Validation:** `python -m pytest tests/ -q`: 481 passed, 1 skipped (`gguf` not installed). Each new behaviour has a test that was seen to fail first, with three exceptions that were probed afterwards by breaking the code (the effort gears, `picture_pads()`, the shell flags of `encode()`).
+
+**Not run:** `train/run_lora.py` and `train/setup_vm.sh`. No GPU machine was rented. The first `--max-steps 2 --verify-export` run is their test (ledger).
+
+**Known limits:** `03` counts one token too few for each picture whose message has no text (at most 6 an example; `check_dataset` counts exactly). The Deepseek Harness schema conversion of the design was not built. The set and its pictures are on this machine only.
+
+---
+
 ## Round 2g v3.1: the progress lines of thinking summaries are out of the thinking (2026-12-26, #93)
 
 **Why:** Claude Code's thinking summaries put lines such as `Still writing the code...` between the thoughts of a long write. In `data/processed_r2g_v3`, 136 of the 2,726 taught thinking turns held 544 of them, up to 14 in a row, all before large writes (median tool-call arguments 10,916 characters against 1,435). The developer decided on 2026-12-26 to fix this before training, to name the rebuilt set v3.1, and to drop the comparison with v2 (#91, closed as not planned).
