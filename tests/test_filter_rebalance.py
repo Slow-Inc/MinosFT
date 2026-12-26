@@ -19,6 +19,9 @@ RULES = fr.load_rules()
 def rules():
     r = json.loads(json.dumps(RULES))
     r["examples"].update(max_tokens=60, min_anchor_chars=20, max_tool_result_chars=1000, max_session_share=1.0)
+    # The rules of #80 are off here and have their own tests: the pools below hold tool-use examples without thinking,
+    # many of one session, with token counts that are not those of a tokenizer
+    r["examples"].update(tool_slices_need_thinking=False, min_taught_chars_per_token=0, max_examples_per_session=None)
     return r
 
 
@@ -1639,19 +1642,22 @@ def test_build_inputs_are_described_with_kind_size_and_time(tmp_path):
 
 
 def test_assemble_caps_duplicate_opening_prompts_and_keeps_out_of_both_splits(rules):
-    """#40: cap examples sharing the same opening user prompt (non-protected models) and keep them in a single split."""
+    """#40: cap examples sharing the same opening user prompt (non-protected models) and keep them in a single split.
+
+    Since #80 the cap is for examples without tools; a tool-use example is limited per session.
+    """
     rules["examples"].update(
-        target_tokens=5000, max_off_share=0.5, max_session_share=1.0,
+        target_tokens=5000, slice_shares={"language": 1.0}, max_off_share=0.5, max_session_share=1.0,
         max_overlap=1.0, validation_share=0.5, max_examples_per_prompt=4,
     )
     pool = [
         {
             "messages": [
                 user("Build the exact same repeated prompt across many windows"),
-                {**call(i, f"unique step {i} reasoning"), "train": True},
+                {**say(f"answer {i}", f"unique step {i} reasoning"), "train": True},
             ],
             "tools": [], "reasoning_effort": "high",
-            "metadata": {"source": "claude", "model": "claude-sonnet-5-6", "session": f"s{i}", "slice": "tool", "tokens": 50, "weight": 1.0},
+            "metadata": {"source": "claude", "model": "claude-sonnet-5-6", "session": f"s{i}", "slice": "language", "tokens": 50, "weight": 1.0},
         }
         for i in range(10)
     ]
@@ -1663,7 +1669,10 @@ def test_assemble_caps_duplicate_opening_prompts_and_keeps_out_of_both_splits(ru
 
 
 def test_protected_models_keep_all_bypass_session_and_prompt_caps(rules):
-    """Fable 5.2 and Opus 5.6 (protected_models) bypass max_session_share and max_examples_per_prompt caps."""
+    """Fable 5.2 and Opus 5.6 (protected_models) bypass max_session_share and max_examples_per_prompt caps.
+
+    They are under max_examples_per_session (#80): see test_a_session_keeps_only_its_examples_that_teach_most_for_their_size.
+    """
     rules["examples"].update(
         target_tokens=1000, max_off_share=0.5, max_session_share=0.10,
         max_overlap=1.0, validation_share=0.0, max_examples_per_prompt=2,
@@ -1758,3 +1767,89 @@ def test_declared_tools_do_not_make_a_short_answer_too_long_to_be_trivial(rules)
     [ex] = fr.build_examples(record(user(), say("4")), rules, with_tools, catalog)
     assert ex["metadata"]["slice"] == "trivial"
     assert ex["metadata"]["tokens"] == with_tools(ex["messages"], ex["tools"])
+
+
+def _pooled(session, i, *, slice_="tool", effort="high", tokens=50, model="claude-sonnet-5-6"):
+    """A pool example with one taught turn: a call in a tool-use slice, an answer elsewhere."""
+    think = "" if effort == "off" else "check the file before changing it"
+    turn = call(i, think) if slice_ in fr.TOOL_SLICES else say(f"answer {i}", think)
+    return {"messages": [user(f"request {session} {i}"), {**turn, "train": True}], "tools": [], "reasoning_effort": effort,
+            "metadata": {"source": "claude", "model": model, "session": session, "slice": slice_, "tokens": tokens, "weight": 1.0}}
+
+
+def _dense_rules(rules, **settings):
+    rules["examples"].update(target_tokens=100000, slice_shares={"tool": 0.5, "language": 0.5}, max_off_share=0.9, max_overlap=1.0,
+                             validation_share=0.0, max_single_step_share=1.0, max_examples_per_prompt=None)
+    rules["examples"].update(settings)
+    return rules
+
+
+def _sessions(train, val):
+    return sorted(e["metadata"]["session"] for e in train + val)
+
+
+def test_a_tool_use_example_without_thinking_stays_out_and_a_prose_one_stays_in(rules):
+    """#80: thinking before the action is what the set teaches; prose and short answers have none to show."""
+    pool = [_pooled("thinks", 1), _pooled("acts", 2, effort="off"), _pooled("prose", 3, slice_="language", effort="off")]
+    train, val, manifest = fr.assemble(pool, _dense_rules(rules, tool_slices_need_thinking=True))
+    assert _sessions(train, val) == ["prose", "thinks"]
+    assert manifest["left_out"]["tool_without_thinking"] == 1
+    train, val, _ = fr.assemble(pool, _dense_rules(rules, tool_slices_need_thinking=False))
+    assert _sessions(train, val) == ["acts", "prose", "thinks"]
+
+
+def test_a_tool_use_example_that_teaches_little_for_its_size_stays_out(rules):
+    """#80: a long context around one short taught turn costs training time and teaches almost nothing."""
+    dense, thin = _pooled("dense", 1, tokens=100), _pooled("thin", 2, tokens=10000)
+    prose = _pooled("prose", 3, slice_="language", effort="off", tokens=10000)
+    assert fr._taught_chars(dense) == 33 + 99  # the thinking and the call, as written
+    thai = _pooled("thai", 4)
+    thai["messages"][1]["tool_calls"][0]["function"]["arguments"] = '{"path": "ก.py"}'
+    assert fr._taught_chars(thai) == fr._taught_chars(dense)  # one character of Thai counts as one
+    # max_off_share: the long prose example needs room, and it shows that the floor is for tool-use examples
+    train, val, manifest = fr.assemble([dense, thin, prose], _dense_rules(rules, min_taught_chars_per_token=0.3, max_off_share=0.999))
+    assert _sessions(train, val) == ["dense", "prose"]
+    assert manifest["left_out"]["teaches_too_little"] == 1
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-5-6", "claude-opus-5-6"])
+def test_a_session_keeps_only_its_examples_that_teach_most_for_their_size(rules, model):
+    """#80: seven sessions held 45% of the tokens; the limit is for every model, a protected one too."""
+    long_task = [_pooled("long", i, tokens=tokens, model=model) for i, tokens in enumerate([400, 100, 300, 200])]
+    other = _pooled("other", 9, tokens=400, model=model)
+    prose = [_pooled("long", 20 + i, slice_="language", effort="off", model=model) for i in range(3)]
+    train, val, manifest = fr.assemble(long_task + [other] + prose, _dense_rules(rules, max_examples_per_session=2))
+    kept = sorted(e["metadata"]["tokens"] for e in train + val if e["metadata"]["slice"] == "tool" and e["metadata"]["session"] == "long")
+    assert kept == [100, 200]  # the same taught turn in fewer tokens teaches more for its size
+    assert _sessions(train, val).count("other") == 1
+    assert sum(e["metadata"]["slice"] == "language" for e in train + val) == 3  # the limit is for tool-use examples
+    assert manifest["left_out"]["over_session_limit"] == 2
+
+
+def test_the_per_prompt_limit_is_for_examples_without_tools(rules):
+    """#80: 28 antigravity sessions with different requests shared a preamble and counted as one prompt."""
+    def shared_opening(e):
+        e["messages"][0]["content"] = "the same preamble opens every request"
+        return e
+    work = [shared_opening(_pooled(f"work{i}", i)) for i in range(4)]
+    prose = [shared_opening(_pooled(f"prose{i}", 10 + i, slice_="language", effort="off")) for i in range(4)]
+    train, val, _ = fr.assemble(work + prose, _dense_rules(rules, max_examples_per_prompt=2))
+    slices = Counter(e["metadata"]["slice"] for e in train + val)
+    assert slices == {"tool": 4, "language": 2}
+
+
+def test_the_rules_file_sets_the_three_rules_for_tool_use_examples():
+    """#80: the values the 2026-12-26 trial was measured with."""
+    cfg = RULES["examples"]
+    assert (cfg["tool_slices_need_thinking"], cfg["min_taught_chars_per_token"], cfg["max_examples_per_session"]) == (True, 0.3, 10)
+
+
+def test_two_requests_that_share_only_a_preamble_are_not_one_prompt(rules):
+    """#80: 21 sessions opened with the same 186 characters and went to validation together."""
+    preamble = "the harness puts this same paragraph in front of whatever the developer asks for, and it is longer than any short key " * 2
+    pool = [_pooled(f"s{i}", i, slice_="language") for i in range(4)]
+    for i, e in enumerate(pool):
+        e["messages"][0]["content"] = f"{preamble} request number {i}"
+    train, _, manifest = fr.assemble(pool, _dense_rules(rules, max_examples_per_prompt=1))
+    assert len(train) == 4
+    assert manifest["selected"]["largest_same_prompt"] == 1
