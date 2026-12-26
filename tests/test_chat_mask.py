@@ -1,7 +1,7 @@
 """Labels must cover assistant text only: tool results are their own turns in the Qwen4 template (#12)."""
 import pytest
 
-from train.chat_mask import IGNORE, assistant_labels, encode, one_pad_each, picture_faults, picture_pads
+from train.chat_mask import ADAPTER_MODULES, IGNORE, adapters, assistant_labels, encode, one_pad_each, picture_faults, picture_pads
 
 START, END, NL = 1, 2, 3
 SYSTEM, USER, ASSISTANT, TOOL = 10, 11, 12, 13
@@ -164,3 +164,13 @@ def test_the_ids_that_the_processor_takes_hold_one_pad_for_each_picture():
     """The model's processor expands the pads itself and refuses ids that are expanded already (#100)."""
     PAD, OPEN, SHUT = 7, 8, 9
     assert one_pad_each([1, OPEN, PAD, PAD, PAD, SHUT, 2, OPEN, PAD, SHUT, OPEN, PAD, PAD, SHUT, 3], PAD) == [1, OPEN, PAD, SHUT, 2, OPEN, PAD, SHUT, OPEN, PAD, SHUT, 3]
+
+
+def test_an_adapter_outside_the_text_model_is_named_and_not_counted():
+    """The multi-token head has modules named as those of the text model; llama.cpp loads an adapter of the text model only (#100)."""
+    text = "base_model.model.model.language_model.layers.{}.{}.lora_{}.default.weight"
+    names = [text.format(n, kind, side) for n in range(2) for kind in ("linear_attn.in_proj_qkv", "self_attn.q_proj") for side in "AB"]
+    head = ["base_model.model.mtp.layers.0.self_attn.q_proj.lora_A.default.weight", "base_model.model.mtp.layers.0.self_attn.q_proj.lora_B.default.weight"]
+    assert adapters(names + head) == ({"in_proj_qkv": 2, "q_proj": 2}, head)
+    assert sum(ADAPTER_MODULES.values()) == 130  # the weight index of the 4-bit repository, read 2026-12-26
+

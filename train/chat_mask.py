@@ -6,6 +6,7 @@ turns, so that helper would also train the model to write tool output itself.
 from __future__ import annotations
 
 import math
+from collections import Counter
 
 IGNORE = -100
 PATCH = 32  # pixels of one picture token along each side: a vision patch of 16, merged 2 x 2
@@ -91,6 +92,18 @@ def epochs_that_fit(minutes: float, seconds_per_token: float, tokens: int, most:
 
 
 SHELL_TOOLS = ("Bash", "bash", "PowerShell", "pwsh", "exec_command", "shell_command", "run_command")
+
+
+# The modules of the text model that take an adapter, and how many the model has of each: from `model.safetensors.index.json`
+# of unsloth/Qwen4-35B-A3B-unsloth-bnb-4bit, read 2026-12-26
+ADAPTER_MODULES = {"q_proj": 10, "k_proj": 10, "v_proj": 10, "o_proj": 10, "in_proj_qkv": 30, "in_proj_z": 30, "out_proj": 30}
+
+
+def adapters(trained: list[str]) -> tuple[dict[str, int], list[str]]:
+    """From the names of the trained parameters: the modules of the text model that hold an adapter, by kind, and the names outside the text model."""
+    inside = [n for n in trained if ".language_model." in n]
+    kinds = Counter(next((k for k in ADAPTER_MODULES if f".{k}." in n), "other") for n in inside if ".lora_A." in n)
+    return dict(kinds), [n for n in trained if ".language_model." not in n]
 
 
 def one_pad_each(ids: list[int], pad: int) -> list[int]:

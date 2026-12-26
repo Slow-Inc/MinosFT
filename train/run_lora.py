@@ -16,7 +16,6 @@ import hashlib
 import json
 import os
 import random
-import re
 import sys
 import time
 from collections import Counter
@@ -29,9 +28,7 @@ from transformers import Trainer, TrainerCallback, TrainingArguments
 from transformers.trainer_utils import get_last_checkpoint
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from chat_mask import IGNORE, encode, epochs_that_fit, one_pad_each  # noqa: E402
-
-TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj", "in_proj_qkv", "in_proj_z", "out_proj"]
+from chat_mask import ADAPTER_MODULES, IGNORE, adapters, encode, epochs_that_fit, one_pad_each  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--data", type=Path, required=True)
@@ -71,23 +68,23 @@ def save(**new) -> None:
 assert torch.cuda.is_bf16_supported(including_emulation=False), "fp16 skipped every step at 1,024 tokens on the T4"
 model, tok = FastVisionModel.from_pretrained(model_name=args.model, load_in_4bit=True, offload_layers="auto", max_seq_length=args.max_tokens)
 model = FastVisionModel.get_peft_model(
-    model, r=args.rank, lora_alpha=args.rank, lora_dropout=0, bias="none", random_state=3407, target_modules=TARGETS,
+    model, r=args.rank, lora_alpha=args.rank, lora_dropout=0, bias="none", random_state=3407, target_modules=list(ADAPTER_MODULES),
     finetune_vision_layers=False, finetune_language_layers=True, finetune_attention_modules=True, finetune_mlp_modules=True,
     use_gradient_checkpointing="unsloth",
 )
 FastVisionModel.for_training(model)
-# What the adapter is on, read from the model and not taken from the arguments: the vision tower must hold no trained
-# weight (the mmproj file that serves it is not exported), and each of the seven kinds of module must have adapters.
-trained = [n for n, p in model.named_parameters() if p.requires_grad]
-in_vision = [n for n in trained if re.search(r"visual|vision|merger", n)]
-kinds = Counter(next((t for t in TARGETS if f".{t}." in n), "other") for n in trained if "lora_A" in n)
-roots = Counter(n.split(".layers.")[0].split(".blocks.")[0] for n in trained)  # for a reader: where in the model the adapters are
-engram = Counter(str(t.dtype) for n, t in [*model.named_parameters(), *model.named_buffers()] if "engram" in n.lower())
-save(vram_after_load_gb=round(torch.cuda.memory_allocated() / 2**30, 2), vision_frozen=not in_vision, lora_modules=dict(kinds), lora_roots=dict(roots),
-     engram_dtype=dict(engram) or "no tensor is named engram",
+# What the adapter is on, read from the model and not taken from the arguments. Only the text model is trained, as with
+# the GGUF loader: the vision tower is served from its own file, and the multi-token head (`mtp`) has modules named as
+# those of the text model. An adapter that landed outside the text model is frozen at its zero start and reported.
+kinds, outside = adapters([n for n, p in model.named_parameters() if p.requires_grad])
+for n, p in model.named_parameters():
+    if n in outside:
+        p.requires_grad_(False)
+table = Counter(str(t.dtype) for n, t in [*model.named_parameters(), *model.named_buffers()] if "ngram_embedding" in n)
+save(vram_after_load_gb=round(torch.cuda.memory_allocated() / 2**30, 2), lora_modules=kinds, frozen_outside_text=outside[:8], frozen_outside_text_count=len(outside),
+     ngram_table_dtype=dict(table) or "no tensor is named ngram_embedding",
      host_ram_gb=round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30, 1))
-assert not in_vision, f"the vision tower is trained: {in_vision[:3]}"
-assert all(kinds[t] for t in TARGETS) and not kinds["other"], f"adapters by kind of module: {dict(kinds)}"
+assert kinds == ADAPTER_MODULES, f"adapters by kind of module: {kinds}, wanted {ADAPTER_MODULES}"
 text_tok = getattr(tok, "tokenizer", tok)
 PAD = text_tok.convert_tokens_to_ids("<|image_pad|>")
 
