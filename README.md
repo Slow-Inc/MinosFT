@@ -16,17 +16,17 @@ LoRA SFT / Post-Training (และ conditional Stage 2 DPO/ORPO) pipeline ส�
    - เรียก Tool เพื่ออ่านไฟล์/รันคำสั่งและสังเกตผลจริงแบบ `write -> observe -> edit -> verify` และ**นำนิสัยการคิดวน/ทดในหัวของตระกูล Qwen ออก**
    - ถ่ายทอด **Taste การออกแบบ (Architecture, UI, Edge-case & Testing discipline)** จาก **Claude โดยเฉพาะ `Fable 5.2` และ `Opus 5.6`** พร้อมยิง **parallel tool calls** เมื่อคำสั่งอิสระต่อกันเพื่อลดจำนวนรอบและ latency
 2. **Adaptive Reasoning (3 ระดับ — แบ่งบทบาทตามจุดแข็งครูแต่ละรุ่น, ไม่ตัด `<think>` ทิ้งดื้อๆ)**
-   - **Tier 1 — Trivial prompts** (เช่น `"สวัสดี"`, ถามตอบสั้นๆ): `<think>` ว่าง หรือ `< 50` chars ตอบทันทีไม่ overthink — ครูหลัก: `Gemini 4 Neon / Carbon` (trivial)
+   - **Tier 1 — Trivial prompts** (เช่น `"สวัสดี"`, ถามตอบสั้นๆ): `<think>` ว่าง หรือ `< 50` chars ตอบทันทีไม่ overthink — ตัวอย่างมาจากคำตอบสั้นของ `Gemini 4 Neon / Carbon` (สอนโดยไม่มี `<think>`) และ anchor ของ `Opus 5.6`
    - **Tier 2 — Routine tool calls & Error Recovery** (งานประจำวัน): `<think>` กระชับประมาณ `100–600` chars ระบุเหตุผลและเรียก Tool / แก้ Error เลย — ครูหลัก: **`Opus 5.6`** (เร็ว คม `med 137c`, parallel `34.2%`, `0` read-only bloat) + **`Opus 5.5`** (Error Recovery แน่น) + turn ดีบักของ `Fable 5.2`
    - **Tier 3A — Frontend Design, 3D Interactive, Creative Libraries & CoT Self-Briefing (งานสร้างสรรค์/UI):** อนุญาตให้คิดออกแบบละเอียดแบบ progressive และคิดต่อยอดเองจาก prompt สั้น — ครูหลัก: **`Opus 5.6`** (`High` / **`xHigh`**, Co-Tier 1 `2.0`, Keep-All)
-   - **Tier 3B — Backend, Systems, Algorithms & Deep Architecture (งานระบบ/สถาปัตยกรรมยาก):** อนุญาตให้คิดละเอียดแบบ **progressive** ได้เต็มที่ (`max_thinking_chars: null` ไม่มี flat cap) โดยไม่วนลังเล — ครูหลัก: **`Fable 5.2`** (`High`, Co-Tier 1 `2.0`, Keep-All, `self_check 0.11/1k`) + `Gemini 4 Neon / Carbon` (progressive planning)
+   - **Tier 3B — Backend, Systems, Algorithms & Deep Architecture (งานระบบ/สถาปัตยกรรมยาก):** อนุญาตให้คิดละเอียดแบบ **progressive** ได้เต็มที่ (`max_thinking_chars: null` ไม่มี flat cap) โดยไม่วนลังเล — ครูหลัก: **`Fable 5.2`** (`High`, Co-Tier 1 `2.0`, Keep-All, `self_check 0.11/1k`) *(ตั้งแต่ `#86` `<think>` สอนจาก Claude เท่านั้น จึงไม่มี planning ของ Gemini ในชุดแล้ว)*
 3. **Error Recovery**
    - เมื่อเจอ `is_error` หรือ command failure โมเดลต้องอ่าน error จริงจาก Tool output แล้วแก้จุดผิดพลาดจนผ่าน แทนการเดาซ้ำหรือเรียกคำสั่งเดิมวน
 4. **Zero CJK Leakage & Natural Thai Prose**
    - ข้อความตอบกลับและ `<think>` ในงานภาษาไทยและภาษาอังกฤษต้องไม่มีตัวอักษรจีน/เกาหลี/ญี่ปุ่น (CJK + Hangul + Kana) หลุดปนเข้ามา
-   - **นโยบายแหล่งภาษา (Prose Source Policy — ไทย + อังกฤษ):** จัดลำดับคุณภาพภาษาเป็น **Tier 1 (อันดับ 1 — เหนือกว่า Gemini 4):** **`Fable 5.2`** (ตอบเคลียร์ ตรงประเด็น ไม่ติดอวยและไม่แข็ง) → **Tier 2 (เทียบเท่ากัน):** **`Opus 5.6`** ≈ **`Gemini 4 Neon` / `Gemini 4 Carbon`** *(Carbon เฉพาะ prose/trivial; Carbon thinking สงวนไว้สำหรับ complex planning เท่านั้น)* → **Tier 3:** `Gemini 4 Helium` > `Hydrogen` และยังคงคัด Thai prose จาก `Opus 5.5`, `Sonnet 5.6`, Claude รุ่นเก่าออก (`<think>` ที่มีภาษาไทยของ `Fable 5.2` / `Opus 5.6` ถูกสอนตามที่เขียน ส่วนของ `Opus 5.5` / Sonnet ถูกแทนด้วยคำแปลอังกฤษกระชับจาก `scripts/05_translate_claude_thinking.py` `apply` ก่อนเข้า `03`, `#78`)
+   - **นโยบายแหล่งภาษา (Prose Source Policy — ไทย + อังกฤษ):** จัดลำดับคุณภาพภาษาเป็น **Tier 1 (อันดับ 1 — เหนือกว่า Gemini 4):** **`Fable 5.2`** (ตอบเคลียร์ ตรงประเด็น ไม่ติดอวยและไม่แข็ง) → **Tier 2 (เทียบเท่ากัน):** **`Opus 5.6`** ≈ **`Gemini 4 Neon` / `Gemini 4 Carbon`** *(ตั้งแต่ `#86` Gemini 4 ทุกรุ่นเป็นข้อมูลภาษาเท่านั้น: สอนเฉพาะคำตอบร้อยแก้วที่ไม่มี tool และไม่สอน `<think>` ของมัน)* → **Tier 3:** `Gemini 4 Helium` > `Hydrogen` และยังคงคัด Thai prose จาก `Opus 5.5`, `Sonnet 5.6`, Claude รุ่นเก่าออก (`<think>` ที่มีภาษาไทยของ `Fable 5.2` / `Opus 5.6` ถูกสอนตามที่เขียน ส่วนของ `Opus 5.5` / Sonnet ถูกแทนด้วยคำแปลอังกฤษกระชับจาก `scripts/05_translate_claude_thinking.py` `apply` ก่อนเข้า `03`, `#78`)
 5. **No Regression on Base Reasoning**
-   - คงความสามารถ reasoning พื้นฐานของ `Qwen4-35B-A3B` ด้วย **conservative LoRA** + **Pure Reasoning Anchor (`144` ข้อที่ `Opus 5.6` เขียนใหม่แทน `qwen4-self`; ถูกเลือกเข้า `processed_r2g_v2` `109` ข้อ โดยนับอยู่ใน slice `trivial` เพราะเป็นคำตอบที่ไม่มี tool และไม่มี `<think>`)** + **Stochastic Q8_0 GGUF merge**
+   - คงความสามารถ reasoning พื้นฐานของ `Qwen4-35B-A3B` ด้วย **conservative LoRA** + **Pure Reasoning Anchor (`144` ข้อที่ `Opus 5.6` เขียนใหม่แทน `qwen4-self`; ถูกเลือกเข้า `processed_r2g_v3` `108` ข้อ โดยนับอยู่ใน slice `trivial` เพราะเป็นคำตอบที่ไม่มี tool และไม่มี `<think>`)** + **Stochastic Q8_0 GGUF merge**
 
 ---
 
@@ -35,16 +35,16 @@ LoRA SFT / Post-Training (และ conditional Stage 2 DPO/ORPO) pipeline ส�
 | รายการ | รายละเอียด |
 | :--- | :--- |
 | **Base model** | `Qwen4-35B-A3B` (`56.8B` gross = `35B` MoE + `20B` Engram + `2B` MTP, `3B` active, native 1M context, VL · DeepSWE v1.1 `61.8`, GPQA `~86.9%`, WebDev Arena `~1565 Elo`) |
-| **Teacher sources** | 3 แหล่งหลัก (**Claude + Gemini 4 ล้วน 100%**): `claude` (**`Opus 5.6` = `Fable 5.2` Co-Tier 1 `2.0` Keep-All**, `Opus 5.5` Keep-All, `Sonnet 5.6`), `antigravity` (Gemini 4), `gemini_enterprise` (Gemini 4 Neon/Carbon) *(ตัด `codex`/`opencode` GPT ออกแล้วใน PR `#58`)* — **Keep-All** ในเอกสารนี้หมายถึงโมเดลที่ได้รับการคุ้มครอง (`protected_models`): ไม่ติดเพดานต่อ prompt, สัดส่วนต่อ session และ single-step cap แต่ตั้งแต่ `#80` ทุกโมเดลรวมกลุ่มนี้เก็บตัวอย่างที่ใช้ tool ได้ไม่เกิน `10` ตัวต่อ session |
+| **Teacher sources** | 3 แหล่งหลัก (**Claude + Gemini 4 ล้วน 100%**): `claude` (**`Opus 5.6` = `Fable 5.2` Co-Tier 1 `2.0` Keep-All**, `Opus 5.5` Keep-All, `Sonnet 5.6`), `antigravity` (Gemini 4), `gemini_enterprise` (Gemini 4 Neon/Carbon) — ตั้งแต่ `#86` สองแหล่งนี้เป็นข้อมูลภาษาเท่านั้น เพราะ `<think>` สอนจากโมเดล `claude-*` เท่านั้น *(ตัด `codex`/`opencode` GPT ออกแล้วใน PR `#58`)* — **Keep-All** ในเอกสารนี้หมายถึงโมเดลที่ได้รับการคุ้มครอง (`protected_models`): ไม่ติดเพดานต่อ prompt, สัดส่วนต่อ session และ single-step cap แต่ตั้งแต่ `#80` ทุกโมเดลรวมกลุ่มนี้เก็บตัวอย่างที่ใช้ tool ได้ไม่เกิน `10` ตัวต่อ session |
 | **Training method** | Stage 1: Conservative LoRA/QLoRA SFT (`Round 2g`) -> Conditional Stage 2: DPO/ORPO เฉพาะกรณี eval พบ loop คงเหลือ |
 | **Target harnesses** | Deepseek Harness, OpenCode Browser, `Strata-xeno`, `xeno-skills` |
-| **Local hardware** | Intel Core i5-13500, RTX 4070 Super 12GB + RTX 5060 Ti 16GB (VRAM รวม 28GB), DDR5 48GB (ใช้รันโมเดล; การเทรนรันบน Colab A100 80 GB หรือ G4 96 GB: QLoRA rank 16 บน GGUF `UD-Q4_K_XL`, `--max-tokens 32768`) |
+| **Local hardware** | Intel Core i5-13500, RTX 4070 Super 12GB + RTX 5060 Ti 16GB (VRAM รวม 28GB), DDR5 48GB (ใช้รันโมเดล; การเทรนรันบนเครื่องเช่า — RunPod ตั้งแต่ 2026-12-26, การ์ด 48 GB ขึ้นไป รอผล probe: QLoRA rank 16 บน GGUF `UD-Q4_K_XL`, `--max-tokens 32768`) |
 
 ---
 
 ## 3. ชุดข้อมูลเทรนและสถานะการเก็บข้อมูล (อัปเดต 2026-12-26)
 
-**ชุดปัจจุบัน: `data/processed_r2g_v2` (สร้าง 2026-12-26, #78–#81)** — `1,939` examples (`1,698` train / `241` val), `18.6M` tokens, `5,070` เทิร์นที่สอน (`3,974` มี `<think>`), `off_share: 0.024` ตัวอย่างที่ใช้ tool (`tool` / `recovery` / `planning`) ต้องมี `<think>`, สอนอย่างน้อย `0.3` ตัวอักษรต่อ token และไม่เกิน `10` ตัวอย่างต่อ session (ทุกโมเดล) session ใหญ่สุดกิน `1.6%` ของ tokens สัดส่วน tokens ตามที่มา: งานจริงบน Antigravity `22.1%`, Underspecified `19.1%`, งานจริงของ Claude `16.0%`, Frontend `13.2%`, Awwwards `11.6%`, Fable benchmark `9.9%`, SWE-Bench-Real `3.6%`, Creativity `1.1%`, คำตอบสั้น/ภาษา `3.2%` สัดส่วนตาม slice: `recovery 49%`, `planning 43%`, `tool 6%`, อีกสาม slice รวม `2.8%` ก่อนเทรนต้องวัดหน่วยความจำและความเร็วที่ `--max-tokens 32768` บน A100 ก่อน (ดู `docs/OPEN-WORK-LEDGER.md`) รายละเอียดการ build อยู่ใน `DONE.md` ส่วนหัวข้อ `Snapshot เดิม` ด้านล่างเป็นชุดของ 2026-12-24 เก็บไว้อ้างอิงเท่านั้น
+**ชุดปัจจุบัน: `data/processed_r2g_v3` (สร้าง 2026-12-26, #86)** — `1,812` examples (`1,581` train / `231` val), `14.5M` tokens, `3,942` เทิร์นที่สอน (`2,726` มี `<think>` ทั้งหมดเขียนโดย Claude: `Opus 5.6` `1,814`, `Fable 5.2` `497`, `Opus 5.5` `308`, Sonnet `107`), `off_share: 0.034` Gemini 4 เหลือ `1,108` examples ที่เป็นคำตอบร้อยแก้วไม่มี tool และไม่มี `<think>` (`2.1%` ของ tokens) ส่วน tool-use example ของ Gemini `477` ตัวออกจากชุด (`left_out.thinking_not_taught`) ชุด `data/processed_r2g_v2` (`1,939` examples, `18.6M` tokens) ถูกแทนที่แล้ว ตัวอย่างที่ใช้ tool (`tool` / `recovery` / `planning`) ต้องมี `<think>`, สอนอย่างน้อย `0.3` ตัวอักษรต่อ token และไม่เกิน `10` ตัวอย่างต่อ session (ทุกโมเดล) session ใหญ่สุดกิน `2.1%` ของ tokens สัดส่วน tokens ตามที่มา: Underspecified `24.5%`, งานจริงของ Claude `20.5%`, Frontend `17.0%`, Awwwards `14.9%`, Fable benchmark `12.7%`, SWE-Bench-Real `4.7%`, Creativity `1.5%`, คำตอบสั้น/ภาษา `4.2%` (งานจริงบน Antigravity ซึ่งเคยเป็น `22.1%` ของ v2 ไม่อยู่ในชุดแล้ว) สัดส่วนตาม slice: `recovery 49%`, `planning 42%`, `tool 6%`, อีกสาม slice รวม `3.7%` แต่นับเป็นจำนวน example แล้วคำตอบสั้นและภาษาคือ `1,228` จาก `1,812` ก่อนเทรนต้องวัดหน่วยความจำและความเร็วที่ `--max-tokens 32768` บนการ์ด 48 GB ขึ้นไปก่อน (ดู `docs/OPEN-WORK-LEDGER.md`) รายละเอียดการ build อยู่ใน `DONE.md` ส่วนหัวข้อ `Snapshot เดิม` ด้านล่างเป็นชุดของ 2026-12-24 เก็บไว้อ้างอิงเท่านั้น
 
 แหล่งข้อมูลที่เข้าชุด `Round 2g (v2)` เก็บครบทุกแหล่งแล้ว (ชุดรุ่นก่อน `data/processed_r2g` ของ 2026-12-24: `1,536` examples, `8.68M` tokens, `off_share: 0.30` ถูกแทนที่แล้ว):
 
@@ -53,13 +53,13 @@ LoRA SFT / Post-Training (และ conditional Stage 2 DPO/ORPO) pipeline ส�
 | **Claude Thai `<think>` Translation (`05_translate_claude_thinking.py`)** | ✅ เสร็จ (`2,211/2,211`, 0 skipped) | ใช้กับ `<think>` ภาษาไทยของ `Opus 5.5` / Sonnet เท่านั้น (`apply` ก่อน `03`, `#78`); ของ `Fable 5.2` / `Opus 5.6` สอนตามที่เขียน |
 | **`Gemini 4 Neon` English Prose v2 (`ge_batch_runner.py`)** | ✅ เสร็จ (`265` ข้อ, คละ `xs/s/m/l`, 0 fixed labels) | ร้อยแก้วอังกฤษธรรมชาติ (แทน v1) |
 | **`Fable 5.2` High Benchmark (`f01`–`f52` + `Voxel Pangoda 1`)** | ✅ เสร็จ (`42+` งาน, `704+` `<think>` turns) | Backend, Systems, Algorithms, Physics/Voxel 3D + ภาษา #1 |
-| **`Opus 5.6` Pure Reasoning Anchor (`r01`–`r12`)** | ✅ เสร็จ (`144/144` ผ่านตัวตรวจคำตอบซึ่งอยู่ในโฟลเดอร์ benchmark นอก repo, 0 rejected; เลือกเข้าชุด `109` ข้อ นับอยู่ใน slice `trivial`) | แทนที่ `qwen4-self` ทั้งก้อน กัน regression โดยไม่ติดสไตล์ตำรา |
-| **`Opus 5.6` `xHigh` One-Liner CoT (`u01`–`u20`)** | ✅ เสร็จ (`20` sessions ในชุด, `19.1%` ของ tokens) | สอนคิดต่อยอดเอง (Self-Briefing CoT) จาก prompt สั้น 1 ประโยค |
-| **`Opus 5.6` `xHigh` Awwwards & Library Mastery (`a01`–`a14`)** | ✅ เสร็จ (`14` sessions ในชุด, `11.6%`) | `GSAP`, `Matter.js`, `Framer Motion`, `Radix`, `TanStack`, `React Flow`, `R3F Postprocessing`, `Zod`, `PixiJS` |
-| **`Opus 5.6` `xHigh` Frontend + 3D Modeling (`o01`–`o35`)** | ✅ เสร็จ (`34` sessions ในชุด, `13.2%`) | 7 แนวดีไซน์ Modern UI + Procedural 3D (ห้ามปั้นลอย, ตรวจ 4 มุม) |
-| **`Opus 5.6` / `Fable 5.2` Non-Coding Creativity (`c01`–`c30`)** | ✅ เสร็จ (`19` sessions ในชุด, `1.1%`) | Brainstorming, Product Ideation, Copywriting, Storytelling ไร้ cliché |
-| **`Opus 5.6` SWE-Bench-Real** | ✅ เสร็จ (`20` sessions ในชุด, `3.6%`) | หา hidden task และ hidden bug จริงใน repo จริง |
-| **งานจริง (`claude` + `antigravity`)** | ✅ อยู่ในชุด (Claude `33` sessions `16.0%`, Antigravity `51` sessions `22.1%`; Antigravity ไม่มี benchmark) | งานประจำวันจริง: อ่าน แก้ ตรวจ และแก้ error |
+| **`Opus 5.6` Pure Reasoning Anchor (`r01`–`r12`)** | ✅ เสร็จ (`144/144` ผ่านตัวตรวจคำตอบซึ่งอยู่ในโฟลเดอร์ benchmark นอก repo, 0 rejected; เลือกเข้าชุด `108` ข้อ นับอยู่ใน slice `trivial`) | แทนที่ `qwen4-self` ทั้งก้อน กัน regression โดยไม่ติดสไตล์ตำรา |
+| **`Opus 5.6` `xHigh` One-Liner CoT (`u01`–`u20`)** | ✅ เสร็จ (`20` sessions ในชุด, `24.5%` ของ tokens) | สอนคิดต่อยอดเอง (Self-Briefing CoT) จาก prompt สั้น 1 ประโยค |
+| **`Opus 5.6` `xHigh` Awwwards & Library Mastery (`a01`–`a14`)** | ✅ เสร็จ (`14` sessions ในชุด, `14.9%`) | `GSAP`, `Matter.js`, `Framer Motion`, `Radix`, `TanStack`, `React Flow`, `R3F Postprocessing`, `Zod`, `PixiJS` |
+| **`Opus 5.6` `xHigh` Frontend + 3D Modeling (`o01`–`o35`)** | ✅ เสร็จ (`34` sessions ในชุด, `17.0%`) | 7 แนวดีไซน์ Modern UI + Procedural 3D (ห้ามปั้นลอย, ตรวจ 4 มุม) |
+| **`Opus 5.6` / `Fable 5.2` Non-Coding Creativity (`c01`–`c30`)** | ✅ เสร็จ (`19` sessions ในชุด, `1.5%`) | Brainstorming, Product Ideation, Copywriting, Storytelling ไร้ cliché |
+| **`Opus 5.6` SWE-Bench-Real** | ✅ เสร็จ (`20` sessions ในชุด, `4.7%`) | หา hidden task และ hidden bug จริงใน repo จริง |
+| **งานจริง (`claude` + `antigravity`)** | ✅ อยู่ในชุด (Claude `33` sessions `20.5%`; งานจริงบน Antigravity ออกจากชุดตั้งแต่ `#86` เพราะ tool use ของ Gemini ไม่ถูกสอน เหลือเฉพาะคำตอบร้อยแก้ว) | งานประจำวันจริง: อ่าน แก้ ตรวจ และแก้ error |
 | **Holdout Eval (ห้ามใส่เข้า Train)** | 🔒 กันแยกไว้ | `ohmiler/01-VOID` & `07-NOCTURNE`, `Bug Hunt Benchmark`, `eval/harness_eval.py` (8 เกณฑ์) |
 
 ### Snapshot เดิมก่อน Rebuild (`data/processed_r2g` — 2026-12-24, อ้างอิงเท่านั้น)
@@ -81,9 +81,9 @@ LoRA SFT / Post-Training (และ conditional Stage 2 DPO/ORPO) pipeline ส�
 | Source | Tokens | สัดส่วน | บทบาทในชุดเทรน |
 | :--- | ---: | ---: | :--- |
 | `claude` | 5,226,247 | 60.2% | Tool execution, Error Recovery, Multi-step `edit->verify` + `1,302` English `<think>` turns (`759` แปลจากไทยด้วย `05_translate_claude_thinking.py`, `543` เป็นภาษาอังกฤษเดิมของ Claude) |
-| `antigravity` | 2,582,290 | 29.7% | Gemini 4 (`Neon = Argon > Helium > Hydrogen`) parallel tool batching, progressive thinking และภาษาไทยธรรมชาติ |
+| `antigravity` | 2,582,290 | 29.7% | Gemini 4 (`Neon = Argon > Helium > Hydrogen`) parallel tool batching, progressive thinking และภาษาไทยธรรมชาติ (ในชุดเก่านี้; ตั้งแต่ `#86` เหลือเฉพาะภาษา) |
 | `codex` | 573,421 | 6.6% | GPT-5.6/6 CLI & exec trajectories |
-| `gemini_enterprise` | 172,327 | 2.0% | `Gemini Neon` / `Carbon` curated Thai prose, trivial calibration, progressive planning และ thinking backfill |
+| `gemini_enterprise` | 172,327 | 2.0% | `Gemini Neon` / `Carbon` curated Thai prose, trivial calibration, progressive planning และ thinking backfill (ในชุดเก่านี้; ตั้งแต่ `#86` เหลือเฉพาะภาษา) |
 | `qwen4-self` | 64,981 | 0.7% | Pure Reasoning Anchor กัน regression |
 | `opencode` | 62,387 | 0.7% | GPT-5.6-sol / luna tool trajectories |
 
@@ -95,7 +95,7 @@ LoRA SFT / Post-Training (และ conditional Stage 2 DPO/ORPO) pipeline ส�
 
 - **Global model denylist (ห้ามใช้เป็น teacher เด็ดขาด):** `DeepSeek` (`deepseek*`), `GLM` (`glm*`, `*glm*`), `Qwen3.8` (`qwen3.8*`, `qwen38*`), **`GPT` (`gpt-*` — ตัด `codex` และ `opencode` ออกทั้งหมด ณ 2026-12-25 เพื่อให้นิสัยการคิดและการเรียก Tool เป็นเนื้อเดียวกัน 100% เฉพาะ Claude + Gemini 4 ล้วน)**, โมเดลฟรี/ทดลอง (`space-bunny*`, `muse-spark*`, `kimi*`), โมเดล Gemini ต่ำกว่า 4 (`gemini-1*`, `gemini-2*`, `gemini-3*`), `<synthetic>` และ `<unknown>` — ยกเว้น Gemini ต่ำกว่า 4 ที่ใช้ได้**เฉพาะการเทรนภาษา** (ดู [ADR 0002](docs/adr/0002-pre4-gemini-language-only.md))
 - **`gemini_cli` ถูกปิดใช้งาน (`enabled: false`):** ไฟล์ทั้งหมด `5,102` ไฟล์ในแหล่งดังกล่าวเป็น metadata ของ `a2a-serv` โดยมี `0` chat sessions
-- **นโยบายภาษา (Prose Source Policy ใน `configs/filter_rules.yaml`):** ลำดับความสำคัญภาษาคือ **Tier 1: `Fable 5.2`** > **Tier 2: `Opus 5.6` ≈ `Gemini 4 Neon/Carbon`** > **Tier 3: `Helium > Hydrogen`**; ยังคงตัด Thai prose จาก `Opus 5.5`, `Sonnet 5.6`, Claude รุ่นเก่า, `codex`, `opencode` ออก `<think>` ภาษาไทยของ `Fable 5.2` / `Opus 5.6` สอนตามที่เขียน ส่วนของ `Opus 5.5` / Sonnet แทนด้วยคำแปลอังกฤษกระชับจาก `scripts/05_translate_claude_thinking.py` `apply`
+- **นโยบายภาษา (Prose Source Policy ใน `configs/filter_rules.yaml`):** ลำดับความสำคัญภาษาคือ **Tier 1: `Fable 5.2`** > **Tier 2: `Opus 5.6` ≈ `Gemini 4 Neon/Carbon`** > **Tier 3: `Helium > Hydrogen`**; ยังคงตัด Thai prose จาก `Opus 5.5`, `Sonnet 5.6`, Claude รุ่นเก่า, `codex`, `opencode` ออก `<think>` ภาษาไทยของ `Fable 5.2` / `Opus 5.6` สอนตามที่เขียน ส่วนของ `Opus 5.5` / Sonnet แทนด้วยคำแปลอังกฤษกระชับจาก `scripts/05_translate_claude_thinking.py` `apply` (คำแปลเขียนโดย Gemini Neon แต่เนื้อความเป็นของ Claude: developer ยืนยันให้เก็บไว้เมื่อ 2026-12-26, `365` เทิร์นในชุด) ตั้งแต่ `#86` `<think>` สอนจากโมเดล `claude-*` เท่านั้น (`examples.thinking_models`)
 - **Domain Rebalance (ฝั่ง `claude`):** ลดน้ำหนักโปรเจกต์สาย C++/CUDA research (`mip-research`, `Dynamic-KVCache` ที่กินพื้นที่ 81.0% ของ bytes ดิบ) เหลือ `0.45` และเพิ่มน้ำหนักให้ `OrionFX`, `Lynos`, `Agentic-Management` และ `xeno-skills` (ตั้งแต่ `#80` น้ำหนักเหล่านี้กำหนดลำดับการเลือก ไม่ได้กำหนดสัดส่วน: ตัวอย่างที่ใช้ tool `774` จาก `817` ตัวที่ผ่านกฎสามข้อถูกเลือก ขนาดของชุดมาจาก `min_taught_chars_per_token` และเพดานต่อ session)
 
 ---
@@ -187,8 +187,9 @@ MinosFT/
 - [x] แปล Claude Thai `<think>` ครบ `2,211/2,211`, เก็บ `Gemini 4 Neon` EN prose v2 (`265` ข้อ), เก็บ `Fable 5.2` High (`42+` งาน), และเขียน `Opus 5.6` Pure Reasoning Anchor ครบ `144/144` ข้อ (0 rejected)
 - [x] สร้าง Q4 GGUF Colab probe + stochastic Q8_0 merge (`#12` / PR `#17`) และ 8-criteria eval + `build` tasks (`#16`, `#51`)
 - [x] ปิดคิวเก็บ `Opus 5.6` `xHigh` (`u01`–`u20`, `a01`–`a14`, `o06`–`o35`, `c01`–`c30`) และ build `data/processed_r2g_v2` (2026-12-26, `#78`–`#81`: `1,939` examples, `18.6M` tokens)
-- [ ] วัดหน่วยความจำและความเร็วที่ `--max-tokens 32768` บน Colab A100 80 GB (`--max-steps`)
-- [ ] เทรน Round 2g LoRA บน Colab A100 80 GB (`data/processed_r2g_v2`, `--max-tokens 32768`) และประเมิน A/B เทียบ Base `Qwen4-35B-A3B` บน `eval/harness_eval.py` (8 เกณฑ์) + Holdout Eval (`01-VOID`, `07-NOCTURNE`, `Bug Hunt Benchmark`)
+- [x] สอน `<think>` จาก Claude เท่านั้นและ build `data/processed_r2g_v3` (2026-12-26, `#86`: `1,812` examples, `14.5M` tokens)
+- [ ] วัดหน่วยความจำและความเร็วที่ `--max-tokens 32768` (`--max-steps`) บนเครื่องเช่าของ RunPod (developer ย้ายจาก Colab เมื่อ 2026-12-26; ค่าที่วัดได้มีค่าเดียวคือ `29.3 GB` ที่ 16K จึงต้องใช้การ์ด 48 GB ขึ้นไป)
+- [ ] เทรน Round 2g LoRA บนเครื่องเช่า (`data/processed_r2g_v3`, `--max-tokens 32768`) และประเมิน A/B เทียบ Base `Qwen4-35B-A3B` บน `eval/harness_eval.py` (8 เกณฑ์) + Holdout Eval (`01-VOID`, `07-NOCTURNE`, `Bug Hunt Benchmark`)
 - [ ] พิจารณา Stage 2 DPO/ORPO เฉพาะกรณีผลประเมินหลัง Round 2g ยังพบ overthinking loop หรือ failure mode เฉพาะจุด
 
 ดูรายละเอียดการตัดสินใจด้านสถาปัตยกรรมที่ [docs/adr/](docs/adr/) และแผนดำเนินงานเต็มที่ [docs/superpowers/plans/](docs/superpowers/plans/)

@@ -6,6 +6,32 @@
 
 ---
 
+## Round 2g v3 is built: thinking is taught from Claude only, 1,812 examples, 14.5M tokens (2026-12-26, #86, #87, #88)
+
+**Why:** the developer wants no reasoning from any teacher but Claude; Gemini 4 may teach language (2026-12-26). In v2, 1,248 of the 3,974 taught turns with thinking were Gemini's.
+
+**Shipped (branch `feat/86-claude-only-thinking`):**
+- #86 `6495c19`, `a994352`, `ac869e3` — `examples.thinking_models` (`claude-*`) names the models whose thinking is taught. The thinking of any other model is blanked wherever it is shown; its prose answer without tools is still taught, with reasoning effort `off`; its tool-use examples are left out (`left_out.thinking_not_taught`), whatever `tool_slices_need_thinking` says; a given example (`--examples`) with such thinking in a taught turn is refused. Untaught thinking is not judged for CJK leaks. A turn left untaught for this reason is `thinking_not_taught` in `turn_outcomes`.
+- #87 `8278a01` — `.gitignore` covers `*.zst`, `*.db`, `*.sqlite`, `*.sqlite3` anywhere in the tree.
+- #88 `6d38db1` — `02` replaces the OS user name, a token or an email right after the literal `\b` of a quoted regular expression.
+- The stored English translations of the Thai thinking of Opus 5.5 / Sonnet stay (developer, 2026-12-26): Gemini Neon wrote the wording, the reasoning is Claude's. 365 taught turns in 48 examples.
+
+**Build:** the command of v2 with `--pool data/interim/pool_r2g_v3.jsonl --out data/processed_r2g_v3`, the same 12 session files and `--examples` file. `rules_sha256` `ef0534a0…a8c1` is the committed `configs/filter_rules.yaml`.
+
+**Validated:** `python -m pytest tests/ -q` → `426 passed, 1 skipped`. `python -m train.check_dataset data/interim/qwen4_tokenizer 32768 …` passes: train 1,581 examples / 11,863,659 tokens / 5,334,551 trained tokens (45.0%), ids `b10a300d…5e795a`; validation 231 / 2,625,749. Taught turns 3,942, with thinking 2,726: Opus 5.6 1,814, Fable 5.2 497, Opus 5.5 308, Sonnet 107, **any other model 0**. Gemini: 1,108 examples, all prose without tools, no thinking in any assistant turn of them, 2.1% of the tokens. Manifest: `left_out` 477 thinking not taught, 2,803 without thinking, 822 teach too little, 117 over the session limit; `examples_input.thinking_not_taught` 55; `off_share` 0.034. Last check: no session or request on both sides of the split, no identical examples, none over 32,768 tokens (largest 32,759), at most 10 tool-use examples per session, largest session 2.1% of the tokens and the seven largest 13.9%. Names and secrets: the user name and home path 0, the 15 private names 0; a scan for token formats without a word boundary before them gave 33 hits, all inside the words `grotesk`, `mask` and `desk`; the `email` pattern hits are decorators and `example` domains.
+
+**By collection (tokens):** Underspecified 24.5%, Claude real work 20.5%, Frontend 17.0%, Awwwards 14.9%, Fable benchmark 12.7%, SWE-Bench-Real 4.7%, Creativity 1.5%, short answers, anchors and language 4.2% (1,228 of the 1,812 examples). Antigravity real work (22.1% of v2) is no longer in the set: its tool use is not taught.
+
+**Mutants:** `_teaches_thinking()` always true fails the tests of #86; each of four changed sites (selection tied to the #80 toggle, untaught thinking judged for leaks, a given example accepted, the outcome always `no_thinking`) fails exactly its own test.
+
+**Reviews:** `/simplify` (4 agents), `/code-review` (standards, spec) and `/scrutinize` ran on #86; their findings are applied or are a row in the ledger ("Known limits of the Claude-only rule").
+
+**Decisions the developer delegated (2026-12-26):** #31 closed with its measurement (English answers accepted as built); #39 closed as not planned; #46 closed as covered by #80; Colab rule 2 reworded; the anchors stay in `trivial`; Carbon's prose stays as language data; `scripts/notify.ps1` is not written now.
+
+**Open before training:** #89 (the Thai `language` answers are close to one length and one layout: the developer's choice); the probe of memory and speed at 32,768 tokens, now on a rented card (the developer moved from Colab to RunPod on 2026-12-26 and rents nothing before the set is final).
+
+---
+
 ## Round 2g v2 is built: 1,939 examples, 18.6M tokens, tool-use examples chosen by what they teach for their size (2026-12-26, #78–#81)
 
 **Why:** the first build of the day had 44.3M tokens with 45% of them in seven sessions; a Claude real-work example with thinking taught a median of 0.13 characters per token, a benchmark example 1.0 to 2.0. The developer asked for a small set of the highest quality with reasonable proportions.

@@ -151,7 +151,7 @@ Apply in this exact order (matches `scripts/02_redact_normalize.py`):
    - `<drive>:\Github\...` or `<drive>:/Github/...` → `<REPO>/...`
    - `<drive>--Users-<slug>` → `<WORKSPACE_SLUG>`
 3. **Bare OS username:**
-   - Case-insensitive `<os_username>` with no letter or digit on either side (for `Path.home().name` when length `>= 3`) → `<USER>`. Also replace it right after an escape in quoted text such as `\n`, `\t` or the `\b` of a regular expression, where a plain `\b` check does not match (#81). Here this guide asks for more than `02` does: `02` covers `\n`, `\r`, `\t` and `\uXXXX`, and the `\b` case is covered later, by the private names of `03`.
+   - Case-insensitive `<os_username>` with no letter or digit on either side (for `Path.home().name` when length `>= 3`) → `<USER>`. Also replace it right after an escape in quoted text such as `\n`, `\t` or the `\b` of a regular expression, where a plain `\b` check does not match (#81). `02` does the same since #88.
    - Also check hostname, email addresses (if private), and any extra drive/workspace usernames unique to the remote machine.
 
 ### 4.2 Required Verification Script (Must Report ALL Zeros Before Packaging)

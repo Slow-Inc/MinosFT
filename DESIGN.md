@@ -15,7 +15,7 @@
 - Never print raw redacted secrets or unredacted session content to stdout/logs.
 
 ### 2. YAML configurations (`configs/`)
-- `configs/filter_rules.yaml` — declarative rules for noise dropping, `tool_result` truncation (head/tail + error-line retention), MCP tool policy, domain rebalance weights, and the selection rules of an example (`max_tokens`, thinking required for tool-use examples, taught characters per token, examples per session).
+- `configs/filter_rules.yaml` — declarative rules for noise dropping, `tool_result` truncation (head/tail + error-line retention), MCP tool policy, domain rebalance weights, and the selection rules of an example (`max_tokens`, the models whose thinking is taught, thinking required for tool-use examples, taught characters per token, examples per session).
 - Training has no YAML file: hyperparameters and sequence length are arguments of `train/run_lora.py`, and each run records its arguments in its `report.json`. The LoRA target modules are fixed in that script and are not in the report.
 - Record a version/timestamp or rule digest in each processed dataset manifest so every training run maps back to the exact config that built it.
 
@@ -40,7 +40,7 @@
 - ห้ามพิมพ์ secret หรือเนื้อหา session ที่ยังไม่ผ่าน redact ออกทาง stdout/logs
 
 ### 2. ไฟล์คอนฟิก YAML (`configs/`)
-- `configs/filter_rules.yaml` — กฎแบบ declarative สำหรับการตัด noise, truncate `tool_result` (เก็บหัว–ท้ายและบรรทัด error), นโยบาย MCP tool, น้ำหนัก domain rebalance และกฎคัดเลือกตัวอย่าง (`max_tokens`, ตัวอย่างที่ใช้ tool ต้องมี thinking, ตัวอักษรที่สอนต่อ token, จำนวนตัวอย่างต่อ session)
+- `configs/filter_rules.yaml` — กฎแบบ declarative สำหรับการตัด noise, truncate `tool_result` (เก็บหัว–ท้ายและบรรทัด error), นโยบาย MCP tool, น้ำหนัก domain rebalance และกฎคัดเลือกตัวอย่าง (`max_tokens`, โมเดลที่ thinking ถูกสอน, ตัวอย่างที่ใช้ tool ต้องมี thinking, ตัวอักษรที่สอนต่อ token, จำนวนตัวอย่างต่อ session)
 - การเทรนไม่มีไฟล์ YAML: hyperparameter และ sequence length เป็น argument ของ `train/run_lora.py` และทุกรอบบันทึก argument ของมันลง `report.json` ส่วน LoRA target modules ถูกกำหนดตายตัวในสคริปต์นั้นและไม่อยู่ใน report
 - บันทึกเวอร์ชัน/เวลาหรือ rule digest ลงใน manifest ของ dataset ทุกเวอร์ชัน เพื่อให้ย้อนกลับไปตรวจ config ที่ใช้สร้างได้เสมอ
 
