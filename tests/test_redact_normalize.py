@@ -901,3 +901,16 @@ def test_claude_fable_sessions_are_teacher_logs_at_the_top_weight():
     assert mod.should_drop_thai_prose("claude", "สรุปงานเรียบร้อยแล้วครับ", rules, model="claude-opus-5-5") is True
     assert mod.should_drop_thai_prose("claude", "สรุปงานเรียบร้อยแล้วครับ", rules, model="claude-sonnet-5-6") is True
     assert mod.is_model_allowed("claude", "claude-haiku-5-5", rules) is False
+
+
+def test_a_name_or_a_token_right_after_a_literal_backslash_b_is_redacted():
+    """#88: in the source of a regular expression the character before it is the `b` of the escape, a word character."""
+    mod = load_norm_module()
+    local_user = Path.home().name
+    if len(local_user) >= 3:
+        clean, hits = mod.redact_text("re.compile(r'\\b" + local_user + "\\b')")
+        assert (clean, hits) == ("re.compile(r'\\b<USER>\\b')", 1)
+        inside = "ab" + local_user + "cd"
+        assert mod.redact_text(inside) == (inside, 0)
+    clean, hits = mod.redact_text("re.search(r'\\b" + FAKE_CREDENTIALS["github_server"] + "', text)")
+    assert (clean, hits) == ("re.search(r'\\b[REDACTED]', text)", 1)
