@@ -6,6 +6,26 @@
 
 ---
 
+## Round 2g v3.1: the progress lines of thinking summaries are out of the thinking (2026-12-26, #93)
+
+**Why:** Claude Code's thinking summaries put lines such as `Still writing the code...` between the thoughts of a long write. In `data/processed_r2g_v3`, 136 of the 2,726 taught thinking turns held 544 of them, up to 14 in a row, all before large writes (median tool-call arguments 10,916 characters against 1,435). The developer decided on 2026-12-26 to fix this before training, to name the rebuilt set v3.1, and to drop the comparison with v2 (#91, closed as not planned).
+
+**What changed:** `_clean()` in `scripts/03_filter_rebalance.py` removes from the thinking of an assistant turn every line that is one sentence, starts with `Still <word>ing` or `Writing`, and ends in an ellipsis, with the blank lines after it (`PROGRESS_LINE_RE`, commit `901928a`). The form was measured on the pool first: 849 such lines in 7,422 distinct thinking blocks, all of this form.
+
+**The set:** `data/processed_r2g_v3_1`, built from commit `901928a` with the inputs and the rules file of v3 (`rules_sha256` `ef0534a0…`, the same as v3: the rule is in code).
+
+- 1,812 examples (1,581 train / 231 val), 14,482,740 tokens (train 11,858,697, val 2,624,043); v3 had 14,489,408.
+- Against v3: 1,650 examples identical, 160 differ in thinking only, 2 replaced by 2 of the same session, slice and split side. The same 151 validation sessions. 3,942 taught turns, 2,726 with thinking, as before.
+- `python -m train.check_dataset` at 32,768 tokens: trained tokens 5,330,021 of train (44.9%), 1,174,169 of val (44.7%). The `ids` it prints are those of v3 (`b10a300d…`, `5b8bfde1…`): they do not tell the two sets apart; the file hashes do.
+- Progress lines left: 0 in taught turns and 0 in context turns, by the rule's pattern and by a wider one (any line of at most 12 words that ends in an ellipsis: 0 taught, 1 context line of another wording).
+- Last check: user name 0, home path 0, the 15 listed private names 0 as plain substrings; 336 hits of a token format when no word boundary is asked, every one inside a word (`task-`, `grotesk-`, `desk-`, `mask-`); one `@gmail`, the literal text of a grep pattern.
+
+**Validation:** two tests failed first with the lines still in the thinking; a third case (a headline over such lines) failed first after `/code-review` named it; the guard test fails when the pattern is loosened. `python -m pytest tests/ -q`: 431 passed, 1 skipped. `/simplify` and `/code-review` ran on the first version and changed the pattern (see the commit); `/scrutinize` traced `_clean()` to its readers in `03`.
+
+**Known limits:** a real thought of the same form (`Still failing on the assertion...`) would be removed; the pool holds none. An example given with `--examples` skips `_clean()`. The manifest does not record the code version (ledger row).
+
+---
+
 ## Round 2g v3 is built: thinking is taught from Claude only, 1,812 examples, 14.5M tokens (2026-12-26, #86, #87, #88)
 
 **Why:** the developer wants no reasoning from any teacher but Claude; Gemini 4 may teach language (2026-12-26). In v2, 1,248 of the 3,974 taught turns with thinking were Gemini's.
