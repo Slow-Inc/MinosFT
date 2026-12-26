@@ -914,3 +914,169 @@ def test_a_name_or_a_token_right_after_a_literal_backslash_b_is_redacted():
         assert mod.redact_text(inside) == (inside, 0)
     clean, hits = mod.redact_text("re.search(r'\\b" + FAKE_CREDENTIALS["github_server"] + "', text)")
     assert (clean, hits) == ("re.search(r'\\b[REDACTED]', text)", 1)
+
+
+def test_redacts_msys_git_bash_paths_and_virtual_lan_ips():
+    """#98: Git-Bash /c/Users/... and /d/Github/... paths and 26.x.x.x virtual-LAN IPs must be masked."""
+    mod = load_norm_module()
+    raw = (
+        'cd /d/Github/acme-shop/apps/dashboard; export PATH="$PATH:/c/Users/alice/.local/bin"\n'
+        "curl http://26.142.88.19:8080/api && ping 26.5.10.2"
+    )
+    cleaned, hits = mod.redact_text(raw)
+    assert hits >= 4
+    assert "/d/Github" not in cleaned
+    assert "/c/Users" not in cleaned
+    assert "alice" not in cleaned
+    assert "26.142.88.19" not in cleaned
+    assert "26.5.10.2" not in cleaned
+    assert "<REPO>/acme-shop/apps/dashboard" in cleaned
+    assert "<WORKSPACE>/.local/bin" in cleaned
+    assert "http://10.0.0.1:8080/api" in cleaned
+    # Version numbers starting with v26.1.2.3 or localhost must stay untouched
+    keep = "node v26.1.2.3 listening on 127.0.0.1:3000"
+    assert mod.redact_text(keep) == (keep, 0)
+
+
+@pytest.mark.parametrize("raw, want", [
+    ('PYTHONPATH="D:/Github/acme-shop;D:/Github/acme-shop/tests/cpu" uv run pytest', 'PYTHONPATH="<REPO>/acme-shop;<REPO>/acme-shop/tests/cpu" uv run pytest'),
+    ("sed 's#D:/Github/acme-shop/a#D:/Github/acme-wt/a#' run.sh", "sed 's#<REPO>/acme-shop/a#<REPO>/acme-wt/a#' run.sh"),
+    ("PATH=/c/Users/alice/bin:/c/Users/alice/.local/bin:/usr/bin", "PATH=<WORKSPACE>/bin:<WORKSPACE>/.local/bin:/usr/bin"),
+    (r"$env:PATH = 'C:\Users\alice\bin;C:\Users\alice\go\bin'", "$env:PATH = '<WORKSPACE>/bin;<WORKSPACE>/go/bin'"),
+    ("Select-String -Path D:/Github/acme-shop/a.py,d:/Github/acme-shop/b.py -Pattern x", "Select-String -Path <REPO>/acme-shop/a.py,<REPO>/acme-shop/b.py -Pattern x"),
+    ("ls /home/alice/home/index.html /Users/alice/Users/list.txt", "ls <WORKSPACE>/home/index.html <WORKSPACE>/Users/list.txt"),  # one path, not two
+    ("echo ok >/home/alice/out.txt", "echo ok ><WORKSPACE>/out.txt"),
+])
+def test_every_path_of_a_list_of_paths_is_masked(raw, want):
+    """A path joined to the one before it by `;`, `:`, `#` or `,` was written out again as the tail of the first (#98)."""
+    assert load_norm_module().redact_text(raw)[0] == want
+
+
+def test_vietnamese_diacritics_in_thai_prose_counts_as_cross_language_leakage():
+    """#98: Qwen4 leaked `khối` inside Thai prose (`198,000 เป็น khốisolid`); catch it unless asked for."""
+    mod = load_norm_module()
+    rules = load_rules()
+    assert mod.has_cjk_leakage("สรุป (~222,000 ว็อกเซล, 198,000 เป็น khốisolid):", "สร้างเจดีย์ voxel", rules) is True
+    assert mod.has_cjk_leakage("คำว่า khối แปลว่าบล็อก", "แปลคำว่า khối เป็นภาษาไทย", rules) is False
+    assert mod.has_cjk_leakage("Clean café layout with résumé section.", "Build a cafe page", rules) is False
+
+
+def test_excluded_project_patterns_skip_minosft_and_home_root_logs(tmp_path: Path):
+    """#98: Meta sessions inside MinosFT itself and home-root C--Users-* folders are excluded."""
+    mod = load_norm_module()
+    rules = load_rules()
+    for folder in ("D--Github-MinosFT", "D--Github-MinosFT-19", "C--Users-alice"):
+        d = tmp_path / folder
+        d.mkdir()
+        fp = _claude_session(d / "s.jsonl", ("claude-opus-5-6", "Check rules.", "pytest"))
+        assert mod.is_excluded_project_file(fp, rules) is True
+    ok_dir = tmp_path / "D--Github-Opus-5-6-Frontend-Benchmark-o12"
+    ok_dir.mkdir()
+    ok_fp = _claude_session(ok_dir / "s.jsonl", ("claude-opus-5-6", "Build UI.", "npm test"))
+    assert mod.is_excluded_project_file(ok_fp, rules) is False
+
+
+def test_extracts_and_downscales_deduplicated_images_from_claude_logs(tmp_path: Path):
+    """#98: Base64 PNG/JPEG tool_result images are saved once, downscaled to <=1024px, and linked on the message."""
+    import base64
+    import io
+    from PIL import Image
+
+    mod = load_norm_module()
+    rules = load_rules()
+    img = Image.new("RGB", (1600, 900), color=(40, 120, 200))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    lines = [
+        {"type": "user", "message": {"content": "Build the 3D scene and inspect a screenshot."}},
+        {
+            "type": "assistant",
+            "message": {
+                "id": "m1",
+                "model": "claude-opus-5-6",
+                "content": [
+                    {"type": "thinking", "thinking": "Read the captured screenshot."},
+                    {"type": "tool_use", "id": "tc_img", "name": "Read", "input": {"file_path": "shot.png"}},
+                ],
+            },
+        },
+        {
+            "type": "user",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "tc_img",
+                        "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}}],
+                    }
+                ]
+            },
+        },
+        {
+            "type": "assistant",
+            "message": {
+                "id": "m2",
+                "model": "claude-opus-5-6",
+                "content": [
+                    {"type": "thinking", "thinking": "The framing looks balanced."},
+                    {"type": "text", "text": "Verified the screenshot."},
+                ],
+            },
+        },
+    ]
+    fp = tmp_path / "D--Github-Frontend" / "img_session.jsonl"
+    fp.parent.mkdir()
+    fp.write_text("\n".join(json.dumps(r) for r in lines), encoding="utf-8")
+
+    imgs_dir = tmp_path / "images"
+    stats = mod.new_manifest_stats()
+    [rec] = mod.normalize_claude_file(fp, rules, stats, images_dir=imgs_dir, max_image_edge=1024)
+    tool_msg = next(m for m in rec["messages"] if m["role"] == "tool")
+    assert len(tool_msg["images"]) == 1
+    meta = tool_msg["images"][0]
+    assert meta["width"] == 1024 and meta["height"] == 576
+    saved = imgs_dir / meta["path"]
+    assert saved.is_file()
+    with Image.open(saved) as reloaded:
+        assert reloaded.size == (1024, 576)
+
+    # Re-running on the same image deduplicates cleanly
+    [rec2] = mod.normalize_claude_file(fp, rules, stats, images_dir=imgs_dir, max_image_edge=1024)
+    assert rec2["messages"][2]["images"][0]["path"] == meta["path"]
+    assert len(list(imgs_dir.iterdir())) == 1
+
+    # A later run with another size limit finds the file of the first: the size it reports is that of the file
+    [rec3] = mod.normalize_claude_file(fp, rules, stats, images_dir=imgs_dir, max_image_edge=512)
+    assert rec3["messages"][2]["images"][0] == meta
+
+
+def test_only_a_picture_that_a_file_tool_returned_is_extracted(tmp_path: Path):
+    """#98: redaction reads text. A screenshot that the user pasted showed real names, e-mail addresses and a home folder,
+    and the real browser was on signed-in dashboards; a picture file that the session read is what the agent rendered."""
+    import base64
+    import io
+    from PIL import Image
+
+    mod = load_norm_module()
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 48), color=(40, 120, 200)).save(buf, format="PNG")
+    picture = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(buf.getvalue()).decode("ascii")}}
+
+    def turn(n, tool, args):
+        return [{"type": "assistant", "message": {"id": f"m{n}", "model": "claude-opus-5-6", "content": [
+                    {"type": "thinking", "thinking": "Look at it."}, {"type": "tool_use", "id": f"tc{n}", "name": tool, "input": args}]}},
+                {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"tc{n}", "content": [picture]}]}}]
+
+    lines = [{"type": "user", "message": {"content": [{"type": "text", "text": "Why do I see this on every pull request?"}, picture]}},
+             *turn(1, "mcp__claude-in-chrome__computer", {"action": "screenshot", "tabId": 7}), *turn(2, "Read", {"file_path": "shot.png"}),
+             {"type": "assistant", "message": {"id": "m3", "model": "claude-opus-5-6", "content": [{"type": "text", "text": "It is the default reviewer rule."}]}}]
+    fp = tmp_path / "D--Github-Frontend" / "s.jsonl"
+    fp.parent.mkdir()
+    fp.write_text("\n".join(json.dumps(r) for r in lines), encoding="utf-8")
+    stats = mod.new_manifest_stats()
+    [rec] = mod.normalize_claude_file(fp, load_rules(), stats, images_dir=tmp_path / "images")
+    assert [(m["role"], len(m.get("images") or ())) for m in rec["messages"] if m["role"] != "assistant"] == [("user", 0), ("tool", 0), ("tool", 1)]
+    assert stats["extracted_images"] == 1 and stats["dropped_base64_blocks"] == 2
+    assert len(list((tmp_path / "images").iterdir())) == 1

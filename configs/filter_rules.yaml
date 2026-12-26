@@ -136,6 +136,7 @@ truncation:
   tail_chars: 8000
   preserve_error_lines: true
   drop_base64_images: true
+  max_image_edge: 1024
   drop_record_types:
     - "progress"
     - "file-history-snapshot"
@@ -181,6 +182,14 @@ safety:
     - "*.jsonl"
     - "*.jsonl.zst"
     - "*.db"
+  excluded_project_patterns:
+    - "*MinosFT*"
+    - "C--Users-*"
+  # Tools whose pictures `02 --images-dir` extracts. Redaction reads text and cannot see what a picture shows, so only
+  # a picture file that the session itself read is taken: what the agent rendered. Never a picture that the user pasted
+  # (in v6 they showed real names, e-mail addresses and a home folder) and never a screenshot of the real browser
+  # (it was on signed-in dashboards). Look at the pictures before a set that holds them leaves this machine (#98)
+  image_tools: ["Read"]
   redact_local_user_paths: true
   redact_secrets: true
   audit_report_no_raw_logs: true
@@ -200,7 +209,27 @@ examples:
   declared_tools: 12
   # A long task goes on in a further example, which shows every earlier call but only this many of the latest results
   keep_results: 3
+  # An example shows its latest pictures, at most this many; an older one is replaced by "[Earlier image cleared]", and
+  # the turn that answers a cleared picture is not taught. Without this key, or with 0, an example is text only.
+  # A turn often reads several screenshots at once: of the 1,381 turns that answer pictures, 78% answer at most 3 and
+  # 95% at most 6. With 6 instead of 3, the sessions with pictures teach 200 more of those turns in 3% fewer tokens,
+  # because fewer examples have to start again from the middle of a task (#99)
+  keep_images: 6
   max_old_argument_chars: 400
+  # When a session has more examples than max_examples_per_session, a call of a shell tool counts for at most this many
+  # characters in the order they are kept in, so that a script written into a shell call does not put its example first.
+  # It is not used for min_taught_chars_per_token: there it left out 103 of 585 examples of v3.1 and added no Edit (#99)
+  max_density_call_chars: 1500
+  # Turns with more than bloated_plan_think_chars of thinking and less than bloated_plan_max_action_chars of action stay context_only (#99)
+  bloated_plan_think_chars: 20000
+  bloated_plan_max_action_chars: 2000
+  # The effort that an example with thinking is taught at, by its longest taught thought (#99): "xhigh" over xhigh_above
+  # characters from a model of xhigh_models, "low" under low_below, "high" otherwise. Without this key all are "high".
+  # In Round 2g v3.1 that is 205 xhigh, 342 high and 49 low of 596 examples; Qwen4 in Deepseek Harness runs at high.
+  effort_gears:
+    low_below: 250
+    xhigh_above: 4000
+    xhigh_models: ["claude-opus-5-6", "claude-fable-5-2"]
   min_resumed_turns: 3
   # Tools that only drive the display of one harness (or Claude.ai artifacts MCP). Their calls are removed, because no target harness has them
   bookkeeping_tools: ["update_focus", "update_steps", "todowrite", "TodoWrite", "mcp__claude-artifacts__*"]
