@@ -75,13 +75,15 @@ model = FastVisionModel.get_peft_model(
     finetune_vision_layers=False, finetune_language_layers=True, finetune_attention_modules=True, finetune_mlp_modules=True,
     use_gradient_checkpointing="unsloth",
 )
+FastVisionModel.for_training(model)
 # What the adapter is on, read from the model and not taken from the arguments: the vision tower must hold no trained
 # weight (the mmproj file that serves it is not exported), and each of the seven kinds of module must have adapters.
 trained = [n for n, p in model.named_parameters() if p.requires_grad]
 in_vision = [n for n in trained if re.search(r"visual|vision|merger", n)]
 kinds = Counter(next((t for t in TARGETS if f".{t}." in n), "other") for n in trained if "lora_A" in n)
+roots = Counter(n.split(".layers.")[0].split(".blocks.")[0] for n in trained)  # for a reader: where in the model the adapters are
 engram = Counter(str(t.dtype) for n, t in [*model.named_parameters(), *model.named_buffers()] if "engram" in n.lower())
-save(vram_after_load_gb=round(torch.cuda.memory_allocated() / 2**30, 2), vision_frozen=not in_vision, lora_modules=dict(kinds),
+save(vram_after_load_gb=round(torch.cuda.memory_allocated() / 2**30, 2), vision_frozen=not in_vision, lora_modules=dict(kinds), lora_roots=dict(roots),
      engram_dtype=dict(engram) or "no tensor is named engram",
      host_ram_gb=round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30, 1))
 assert not in_vision, f"the vision tower is trained: {in_vision[:3]}"
@@ -112,7 +114,7 @@ def collate(batch: list[dict]) -> dict:
     return dict(features) | {"labels": torch.tensor([r["labels"]])}
 
 
-# The tokenizer here is built from the GGUF. It must split text exactly as the one the dataset was checked with.
+# The tokenizer here comes with the weights. It must split text exactly as the one the dataset was checked with.
 def first_ids(with_picture: bool) -> str:
     lines = map(json.loads, args.data.open(encoding="utf-8"))
     e = next(e for e in lines if not with_picture or any(m.get("images") for m in e["messages"]))
