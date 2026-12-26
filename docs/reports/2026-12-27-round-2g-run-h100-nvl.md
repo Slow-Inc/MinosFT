@@ -67,4 +67,5 @@ The rules drawn from these are in `Obsidian-MinosFT/feedback/paid-gpu-run-rules.
 
 - Load the merged model in Strata and run the evaluation against the base (ledger, row of the Round 2g run).
 - #106: `seconds_per_token` and `--fit` must not read a compile step.
-- The stopped pods `minosft-r2g` and `minosft-probe` each cost about 0.02 USD an hour for their volumes. Deleting them is the developer's decision.
+- Done 2026-12-27: the pods `minosft-r2g` and `minosft-probe` and their volumes were deleted at the developer's request; the account showed 12.19 USD. #100 was closed with the developer's agreement.
+- Done 2026-12-27: the merged model loaded in Strata on the PC and answered two short questions. That is a load check and no evaluation.
