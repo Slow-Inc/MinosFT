@@ -5,7 +5,7 @@ Read this before any Colab call. The rules come from `xenodeve/dynamic-kvcache` 
 
 ## Before a VM opens
 1. **Do on the PC what the PC can do.** Tests and script checks run locally first.
-2. **Try the run on a cheap card first.** The same script and model must pass on a T4 or L4 before an A100 opens.
+2. **Try the run on a cheap card first.** The same script and model must pass on a T4 or L4 before an A100 opens. When the model cannot fit those cards (the `Qwen4-35B-A3B` GGUF peaked at 29.3 GB at 16,384 tokens, #12), the first run on the large card is a `--max-steps` probe with a limit in minutes and units, and nothing longer starts before it passes (developer's delegation, 2026-12-26).
 3. **Choose the card by calculation:** units = rate × (setup time + work time). Use measured numbers.
 4. **Read `colab usage` on every account and tell the developer** the balance and the expected cost.
 5. **Set a limit in minutes and in units** for every session.
@@ -52,7 +52,7 @@ MIP sends A100 work to the LANTA supercomputer first. That allocation belongs to
 
 ## ก่อนเปิด VM
 1. **อะไรที่ PC ทำได้ให้ทำบน PC** รันเทสต์และตรวจสคริปต์ในเครื่องก่อน
-2. **ลองบนการ์ดราคาถูกก่อน** สคริปต์และโมเดลเดียวกันต้องผ่านบน T4 หรือ L4 ก่อนเปิด A100
+2. **ลองบนการ์ดราคาถูกก่อน** สคริปต์และโมเดลเดียวกันต้องผ่านบน T4 หรือ L4 ก่อนเปิด A100 เมื่อโมเดลใส่การ์ดเหล่านั้นไม่ลง (GGUF ของ `Qwen4-35B-A3B` ใช้สูงสุด 29.3 GB ที่ 16,384 tokens, #12) การรันครั้งแรกบนการ์ดใหญ่ต้องเป็น probe แบบ `--max-steps` ที่มีเพดานเป็นนาทีและหน่วย และห้ามเริ่มงานที่ยาวกว่านั้นก่อนที่ probe จะผ่าน (developer มอบการตัดสินใจ, 2026-12-26)
 3. **เลือกการ์ดด้วยการคำนวณ:** หน่วย = อัตรา × (เวลาเตรียม + เวลาทำงาน) โดยใช้ตัวเลขที่วัดจริง
 4. **อ่าน `colab usage` ทุกบัญชีแล้วแจ้งนักพัฒนา** ทั้งยอดคงเหลือและค่าใช้จ่ายที่คาด
 5. **ตั้งเพดานเป็นนาทีและเป็นหน่วย** ทุก session
