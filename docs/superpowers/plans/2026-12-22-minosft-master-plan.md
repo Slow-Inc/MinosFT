@@ -1,7 +1,7 @@
 # MinosFT Master Execution Plan
 
 - **Date:** 2026-12-22
-- **Status:** LIVING
+- **Status:** ARCHIVED (2026-12-26). Kept as the plan of 2026-12-22. Its teachers (Codex, OpenCode), data mix, token cap, local dual-GPU training budget, LoRA settings, 5-axis evaluation and issue numbers were all replaced since; the current state is in `docs/OPEN-WORK-LEDGER.md`, README §6 and the amendments of ADR 0001.
 - **Architecture Decision:** [ADR 0001](../../adr/0001-teacher-selection-and-adaptive-reasoning.md)
 - **Audit Baseline:** [`docs/audit_report.md`](../../audit_report.md) (`1,409` files, `4,493.84 MB`, `100,676` raw allowed lines, `76,584` tool calls, `314` recovery sessions)
 - **Policy Config:** [`configs/filter_rules.yaml`](../../../configs/filter_rules.yaml)

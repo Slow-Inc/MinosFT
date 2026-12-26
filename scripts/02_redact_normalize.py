@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Read-only multi-source log redactor & Qwen4-compatible normalizer for MinosFT.
 
-Reads the 4 verified local teacher sources (antigravity, claude, codex, opencode):
+Reads the local teacher sources that configs/filter_rules.yaml enables (antigravity and claude; codex and opencode are
+`enabled: false` since 2026-12-25):
   - Strictly read-only on source logs (SQLite opened with ?mode=ro; .zst via zstandard)
   - Redacts secrets (API keys, tokens, Bearer) and personal local paths
   - Deduplicates Claude Code streaming assistant chunks by message.id
   - Enforces configs/filter_rules.yaml: model allowlist/denylist, Gemini 4 tier weights,
-    Thai Prose Source Policy (antigravity only), CJK leakage filter, progressive
+    Thai Prose Source Policy (antigravity, and Fable 5.2 / Opus 5.6 by model), CJK leakage filter, progressive
     reasoning loop filter, redundant tool call filtering, base64/noise stripping, and
     20,000-char head_tail_errors tool_result truncation
   - Emits unified Qwen4-compatible JSONL + summary manifest JSON

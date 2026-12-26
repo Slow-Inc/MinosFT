@@ -2,7 +2,8 @@
 """Export Claude Thai thinking turns for Gemini Enterprise translation and bring the validated results back (#27, #78).
 
 Validator rule: translate only, never expand — preserves Claude's terse, grounded thinking while removing
-Thai script so 03_filter_rebalance._clean() no longer blanks ~72% of Claude's recorded thinking turns.
+Thai script so 03_filter_rebalance._clean() no longer blanks ~72% of Claude's recorded thinking turns (measured before
+#72). Since #72 only the Thai thinking of Opus 5.5 / Sonnet is replaced; that of Fable 5.2 / Opus 5.6 is taught as written.
 Results reach 03_filter_rebalance.py keyed by tool_call_id: `apply` writes them into the normalized sessions before 03
 judges them (#78); `ingest` rewrites pool examples for --examples (#19) and skips the rules 03 has gained since.
 """

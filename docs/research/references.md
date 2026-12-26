@@ -23,7 +23,7 @@ Every paper or article that a MinosFT decision relies on is listed here, in the 
 - **AWS, "Exploring self-distilled reasoning for supervised fine-tuning with Amazon Nova".** [Article](https://aws.amazon.com/blogs/machine-learning/exploring-self-distilled-reasoning-for-supervised-fine-tuning-with-amazon-nova/)
   - Found: a search summary says that adding the model's own reasoning traces keeps reasoning ability better.
   - Read: **not read.** The page returned only navigation text, so no number from it is used.
-- **What we did:** the reasoning slice comes from Qwen4 itself. It solves problems with computed answers, and only right answers are kept.
+- **What we did (round 1; since 2026-12-25 the anchors are answers by Opus 5.6):** the reasoning slice comes from Qwen4 itself. It solves problems with computed answers, and only right answers are kept.
 
 ### LoRA settings
 - **John Schulman and Thinking Machines Lab, "LoRA Without Regret", 2025.** [Article](https://thinkingmachines.ai/blog/lora/)
@@ -76,7 +76,7 @@ Every paper or article that a MinosFT decision relies on is listed here, in the 
 - **Yunze Han, "A Systematic Evaluation of Trajectory Data Curation for LoRA Fine-Tuning of Code Agents", 2026.** [arXiv:2607.17205](https://arxiv.org/abs/2607.17205)
   - Found: going from 500 to 1,000 examples cut the cross-entropy loss by about 12.7%, while quality filtering changed it by less than 1% at that size and by 3.6% at 2,000.
   - Read: abstract only.
-- **What we did:** round 1 uses a few hundred examples. More examples are the next step if behaviour moves in the right direction but not far enough.
+- **What we did (round 1; for Round 2g v2 see the section below):** round 1 uses a few hundred examples. More examples are the next step if behaviour moves in the right direction but not far enough.
 
 ## Read for the Round 2g v2 proportions (2026-12-26)
 

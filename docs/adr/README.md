@@ -7,7 +7,7 @@ codebase** (unless marked *pending*), so a new maintainer — human or agent —
 
 | # | Title | Area | Status |
 |---|-------|------|--------|
-| [0001](0001-teacher-selection-and-adaptive-reasoning.md) | Teacher Selection, Progressive Reasoning Filter, and Two-Stage Training Strategy | Data Curation, Training & Eval | Accepted |
+| [0001](0001-teacher-selection-and-adaptive-reasoning.md) | Teacher Selection, Progressive Reasoning Filter, and Two-Stage Training Strategy | Data Curation, Training & Eval | Accepted, amended ten times (see its Amendments; the latest is #80 on 2026-12-26) |
 | [0002](0002-pre4-gemini-language-only.md) | Pre-4 Gemini as Language-Only Data, Argon at Neon Tier | Data Curation | Accepted |
 
 ## Conventions

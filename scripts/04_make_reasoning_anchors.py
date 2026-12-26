@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Let the served base model solve problems with computed answers, and keep what it got right (#13).
 
+Not used since 2026-12-25: the anchors of the built set are answers by Opus 5.6, written outside this repository, and no
+answer by the base model is trained on. Kept for the record of round 1.
+
 These examples hold the model's own way of reasoning, so that training on teacher sessions does not wear it away
 (docs/research/references.md, "Keep the model's own way of reasoning"). The problem families differ from the evaluation's.
 

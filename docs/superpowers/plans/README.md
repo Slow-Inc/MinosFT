@@ -6,4 +6,4 @@ Implementation plans produced before executing multi-step changes. Status: `LIVI
 
 | File | Status | What it planned |
 |------|--------|-----------------|
-| [2026-12-22-minosft-master-plan.md](2026-12-22-minosft-master-plan.md) | `LIVING` | End-to-end MinosFT execution plan: Phase A (5-part data curation & CJK filter), Phase B (dual-GPU QLoRA/optional DPO-ORPO), Phase C (5-axis eval suite), Phase D (issues `#2`–`#6`) |
+| [2026-12-22-minosft-master-plan.md](2026-12-22-minosft-master-plan.md) | `ARCHIVED` (2026-12-26: superseded by `../../OPEN-WORK-LEDGER.md`, README §6 and the amendments of ADR 0001) | End-to-end MinosFT execution plan: Phase A (5-part data curation & CJK filter), Phase B (dual-GPU QLoRA/optional DPO-ORPO), Phase C (5-axis eval suite), Phase D (issues `#2`–`#6`) |

@@ -12,7 +12,7 @@
 ## Product Purpose
 MinosFT is a LoRA SFT / Distillation pipeline that adapts `Qwen4-35B-A3B` to act **Tool-first** — calling real tools and verifying real environment output instead of looping or simulating execution inside `<think>`. It draws its name from Minos (judge and master of the labyrinth): judging from real tool evidence and leading the model out of reasoning loops. Sibling projects: [Kyron](https://github.com/Slow-Inc/Kyron), [OrionFX](https://github.com/Slow-Inc/OrionFX), [Lynos](https://github.com/Slow-Inc/Lynos), and `Hyperion`.
 
-MinosFT **succeeds when** the LoRA-adapted model improves **Tool-first rate** and **Recovery rate**, lowers **Hallucinated runtime / loop rate**, maintains high **Tool schema validity**, and passes **Reasoning regression checks** across the target harnesses compared to the unmodified base model.
+MinosFT **succeeds when** the LoRA-adapted model improves **Tool-first rate** and **Recovery rate**, lowers **Hallucinated runtime / loop rate**, maintains high **Tool schema validity**, passes **Reasoning regression checks** and leaks no CJK characters, across the target harnesses compared to the unmodified base model.
 
 ## Brand Personality
 - **Evidence-driven:** Decisions come from real tool output and measured audit/eval numbers, not guesswork.
@@ -29,9 +29,9 @@ MinosFT **succeeds when** the LoRA-adapted model improves **Tool-first rate** an
 ## Core Principles
 1. **Keep `<think>` intact — no flat cap** — shift behavior via SFT / Distillation on real `call -> observe -> fix -> verify` trajectories, never naive block deletion or flat character caps. Complex planning must **progress forward** (architecture planning, multi-file debugging, synthesis), never spin in circular self-check loops that bloat tokens.
 2. **Never simulate or predict what a tool can answer** — do not compute, guess file contents, or predict tool outputs inside `<think>` when a tool can read or run it immediately. Stay **direct and low-overhead on simple tool calls even when `reasoning_effort` is HIGH**, and act on real tool feedback.
-3. **Teacher-grade tool use & readable style (Gemini 4 / Claude)** — use tools directly and efficiently like the teacher models, with clear, well-structured, easy-to-read responses.
-4. **Prioritize Recovery trajectories** — upweight examples where `is_error` is read, diagnosed, fixed, and verified.
-5. **Start with a LoRA adapter** — iterate fast, stay within local 28GB VRAM / 48GB DDR5 budget, and preserve general reasoning ability.
+3. **Think briefly and act like Claude, write clearly like Gemini 4** — the first aim is Claude's way of working: a short thought, then the tool call (Fable 5.2, Opus 5.6). The second is clear, well-structured English and Thai as Gemini 4 and Fable 5.2 write it (developer, 2026-12-25).
+4. **Keep Recovery trajectories** — an example where `is_error` is read, diagnosed and fixed is never dropped for holding a failure. It is no longer upweighted, and it passes the same selection as every tool-use example (341 of the 2,408 `recovery` examples of the pool are in `processed_r2g_v2`): the base model already recovers, and what it lacks is the short thought before acting (developer, 2026-12-25). Since #80 a tool-use example is chosen by how much it teaches for its size.
+5. **Start with a LoRA adapter** — iterate fast and preserve general reasoning ability. Training runs on a Colab A100 80 GB (QLoRA on the served `UD-Q4_K_XL` GGUF); the local 28GB VRAM / 48GB DDR5 machine serves the model.
 
 ## Evaluation Metrics
 Evaluated before and after LoRA training on the same real-world task suite across Deepseek Harness, OpenCode Browser, and `Strata-xeno`:
@@ -41,6 +41,8 @@ Evaluated before and after LoRA training on the same real-world task suite acros
 - **Recovery rate:** fraction of `is_error` / error events where the model reads actual output and fixes the issue to pass.
 - **Tool schema validity:** rate of tool calls and arguments matching the harness schema.
 - **Reasoning regression check:** non-tool reasoning benchmark ensuring no unnecessary tool calls and no degradation of baseline answer quality.
+
+`eval/judge.py` turns these into eight pass/fail criteria: lookup and recovery tasks, the same tool as the teacher, thinking length, reasoning, direct questions, schema validity, cut-off replies and CJK characters, and hard tasks. The `build` tasks are not judged by a criterion of their own; they count in schema validity, cut-off replies and CJK characters.
 
 ## Data Safety & Inclusion
 - Raw `data/` and `*.jsonl` session logs must never be committed to Git (credentials, private code, local paths).
@@ -58,7 +60,7 @@ Evaluated before and after LoRA training on the same real-world task suite acros
 ## เป้าหมายของผลิตภัณฑ์
 MinosFT คือ LoRA SFT / Distillation pipeline สำหรับปรับพฤติกรรม `Qwen4-35B-A3B` ให้ทำงานแบบ **Tool-first** — เรียกเครื่องมือและตรวจผลจากสภาพแวดล้อมจริงแทนการคิดวนหรือจำลองผลรันเองใน `<think>` ชื่อโปรเจกต์อ้างอิงจาก Minos (ผู้พิพากษาชี้ขาดและเจ้าแห่งเขาวงกต) เพื่อสะท้อนการตัดสินผลจากหลักฐานจริงที่ Tool คืนกลับมาและพาโมเดลออกจากเขาวงกตของการคิดวน โปรเจกต์ในซีรีส์เดียวกัน: [Kyron](https://github.com/Slow-Inc/Kyron), [OrionFX](https://github.com/Slow-Inc/OrionFX), [Lynos](https://github.com/Slow-Inc/Lynos) และ `Hyperion`
 
-MinosFT **ประสบความสำเร็จเมื่อ** โมเดลที่ติด LoRA มี **Tool-first rate** และ **Recovery rate** สูงขึ้น ลด **Hallucinated runtime / loop rate** รักษา **Tool schema validity** ได้สูง และผ่าน **Reasoning regression check** เทียบกับ base model บน target harnesses
+MinosFT **ประสบความสำเร็จเมื่อ** โมเดลที่ติด LoRA มี **Tool-first rate** และ **Recovery rate** สูงขึ้น ลด **Hallucinated runtime / loop rate** รักษา **Tool schema validity** ได้สูง ผ่าน **Reasoning regression check** และไม่มีตัวอักษร CJK หลุด เทียบกับ base model บน target harnesses
 
 ## บุคลิกและแนวคิด
 - **ยึดหลักฐานจริง (Evidence-driven):** ตัดสินใจจากผล Tool และตัวเลข audit/eval ที่วัดได้จริง ไม่เดา
@@ -75,9 +77,9 @@ MinosFT **ประสบความสำเร็จเมื่อ** โม�
 ## หลักการออกแบบ 5 ข้อ
 1. **ไม่ตัด `<think>` ทิ้งดื้อๆ และไม่ตั้ง flat length cap** — เปลี่ยนพฤติกรรมผ่าน SFT / Distillation จาก trajectory จริงที่มีจังหวะ `call -> observe -> fix -> verify` การคิดวางแผนซับซ้อนต้อง **คืบหน้าไปข้างหน้าจริง** ไม่ใช่การวนตรวจสอบตัวเองซ้ำๆ จน token บาน
 2. **ไม่คิด/ทดในหัวหรือคาดการณ์ผลของเครื่องมือเอง** — ถ้าเครื่องมืออ่านหรือรันให้คำตอบได้ทันที ต้องเรียกใช้ตรงๆ แล้วรับ feedback จริงแทนการเดา และต้อง **ตรงไปตรงมา ไม่คิดเยอะในงานง่ายๆ (เช่นเรียก Tool) แม้จะตั้ง `reasoning_effort` ไว้สูงก็ตาม**
-3. **ใช้ Tool อย่างมีประสิทธิภาพและตอบอ่านง่ายสไตล์ Gemini 4 / Claude** — ใช้เครื่องมือตรงไปตรงมาเหมือน Teacher Model พร้อมการจัดโครงสร้างคำตอบที่ชัดเจน อ่านง่าย
-4. **เก็บ Recovery trajectories เป็นหลัก** — ถ่วงน้ำหนักตัวอย่างที่เจอ `is_error` แล้วอ่าน error จริงก่อนแก้จนผ่าน
-5. **เริ่มจาก LoRA adapter** — วนรอบทดลองเร็ว คุม VRAM บนเครื่อง 28GB VRAM / 48GB DDR5 และคุมไม่ให้ความสามารถใช้เหตุผลเดิมเสื่อม
+3. **คิดสั้นแล้วลงมือแบบ Claude เขียนชัดแบบ Gemini 4** — เป้าหมายแรกคือวิธีทำงานของ Claude: คิดสั้น ๆ แล้วเรียก tool (Fable 5.2, Opus 5.6) เป้าหมายที่สองคือภาษาอังกฤษและไทยที่ชัดเจน มีโครงสร้าง แบบที่ Gemini 4 และ Fable 5.2 เขียน (developer, 2026-12-25)
+4. **เก็บ Recovery trajectories ไว้** — ตัวอย่างที่เจอ `is_error` แล้วอ่าน error จริง วินิจฉัย และแก้ จะไม่ถูกทิ้งเพราะมีความล้มเหลวอยู่ในนั้น แต่ไม่ถ่วงน้ำหนักเพิ่มแล้ว และต้องผ่านการคัดเลือกแบบเดียวกับตัวอย่างที่ใช้ tool ทุกตัว (ตัวอย่าง `recovery` 341 จาก 2,408 ใน pool อยู่ใน `processed_r2g_v2`): base model กู้คืนได้อยู่แล้ว สิ่งที่ขาดคือการคิดสั้น ๆ ก่อนลงมือ (developer, 2026-12-25) ตั้งแต่ #80 ตัวอย่างที่ใช้ tool ถูกเลือกจากปริมาณที่มันสอนเมื่อเทียบกับขนาด
+5. **เริ่มจาก LoRA adapter** — วนรอบทดลองเร็ว และคุมไม่ให้ความสามารถใช้เหตุผลเดิมเสื่อม การเทรนรันบน Colab A100 80 GB (QLoRA บน GGUF `UD-Q4_K_XL` ตัวที่ใช้รันจริง) ส่วนเครื่อง 28GB VRAM / 48GB DDR5 ใช้รันโมเดล
 
 ## ตัวชี้วัดการประเมินผล (Evaluation Metrics)
 เทียบผลก่อนและหลังเทรน LoRA บนชุดโจทย์จริงชุดเดียวกันภายใต้ Deepseek Harness, OpenCode Browser และ `Strata-xeno`:
@@ -87,6 +89,8 @@ MinosFT **ประสบความสำเร็จเมื่อ** โม�
 - **Recovery rate:** สัดส่วนครั้งที่เจอ error / `is_error` แล้วอ่านผลลัพธ์จริงกลับมาแก้จนผ่าน
 - **Tool schema validity:** อัตราการส่ง tool call และ argument ถูกต้องตาม schema ของ harness
 - **Reasoning regression check:** เทียบงานใช้เหตุผลทั่วไปที่ไม่ต้องเรียก Tool เพื่อให้แน่ใจว่าไม่เรียก Tool พร่ำเพรื่อและคุณภาพคำตอบเดิมไม่ตก
+
+`eval/judge.py` แปลงตัวชี้วัดเหล่านี้เป็นแปดเกณฑ์ผ่าน/ไม่ผ่าน: งาน lookup และ recovery, เลือก tool ตรงกับครู, ความยาวของ thinking, reasoning, คำถามตรง, ความถูกต้องของ schema, คำตอบที่ถูกตัดและตัวอักษร CJK, และงานยาก (hard) ส่วนงาน `build` ไม่มีเกณฑ์ของตัวเอง แต่ถูกนับในความถูกต้องของ schema, คำตอบที่ถูกตัด และตัวอักษร CJK
 
 ## ความปลอดภัยของข้อมูลและข้อควรระวัง
 - ห้าม commit โฟลเดอร์ `data/` หรือไฟล์ `.jsonl` ดิบขึ้น Git (อาจมี credentials, โค้ด private และ local paths)

@@ -17,7 +17,7 @@
 - #81 `c9e7570` — a short private name after `\b` is replaced. Found by the last check before training: the user name stood 10 times in 5 examples, in the source of a leak scanner an earlier session wrote.
 - Thinking with Thai text of Fable 5.2 and Opus 5.6 is taught as written (developer, 2026-12-26); only Opus 5.5 / Sonnet thinking is swapped for its translation.
 
-**Build:** `python scripts/03_filter_rebalance.py <13 inputs> --examples data/interim/gemini_enterprise/prose_with_think.jsonl --tokenizer data/interim/qwen4_tokenizer --workers 14 --pool data/interim/pool_r2g_v2.jsonl --out data/processed_r2g_v2`. The 13 inputs are in `manifest.json` → `inputs` with their hashes: the translated local sessions, the remote sessions of the enabled sources only (#77 is worked around by that file, not fixed), the Opus 5.6 anchors, the collector and Gemini Enterprise files, and the two Helium files.
+**Build:** `python scripts/03_filter_rebalance.py <12 session files> --examples data/interim/gemini_enterprise/prose_with_think.jsonl --tokenizer data/interim/qwen4_tokenizer --workers 14 --pool data/interim/pool_r2g_v2.jsonl --out data/processed_r2g_v2`. The 12 session files and the `--examples` file are the 13 entries of `manifest.json` → `inputs` with their size and modification time (no hash of an input is recorded): the translated local sessions, the remote sessions of the enabled sources only (#77 is worked around by that file, not fixed), the Opus 5.6 anchors, the collector and Gemini Enterprise files, and the two Helium files.
 
 **Validated:** `python -m pytest tests/ -q` → `417 passed, 1 skipped`. `python -m train.check_dataset data/interim/qwen4_tokenizer 32768 …` passes: train 1,698 examples / 15,598,791 tokens / 6,454,771 trained tokens (41.4%), validation 241 / 2,999,519. Manifest: `left_out` 2,893 without thinking, 952 teach too little, 233 over the session limit; 5,070 taught turns, 3,974 with thinking; `off_share` 0.024; `rules_sha256` equals the rules file. Checked on the built files: no session with more than 10 tool-use examples, lowest taught text per token 0.301, no session and no request on both sides of the split, no identical examples, longest example 32,759 tokens, no `gpt-*`, no key or token pattern, the user name 0 times. Largest session 1.6% of the tokens, seven largest 11%.
 
@@ -39,11 +39,25 @@
 - #74 — each turn is judged by the model that wrote it; a turn with CJK leakage is untaught context.
 - #75 — `manifest.json` holds `turn_outcomes`: `taught`, or one reason, for every assistant turn that enters `03`, per model. `taught` is counted before `assemble()` selects.
 
-**Validated:** `python -m pytest tests/ -q` → `402 passed, 1 skipped`. Measured on 191 new logs (SWE-Bench-Real was still running and is not in it), selected set: taught turns 1,580 → 2,025, with thinking 1,445 → 1,960, large writes 451 → 544. On a quarter of the older Claude logs (244 files), before selection: 6,341 → 6,875. The outcomes add up to the turns that went in (4,010 and 8,853). `data/processed_r2g` has **not** been rebuilt.
+**Validated:** `python -m pytest tests/ -q` → `402 passed, 1 skipped`. Measured on 191 new logs (SWE-Bench-Real was still running and is not in it), selected set: taught turns 1,580 → 2,025, with thinking 1,445 → 1,960, large writes 451 → 544. On a quarter of the older Claude logs (244 files), before selection: 6,341 → 6,875. The outcomes add up to the turns that went in (4,010 and 8,853). `data/processed_r2g` has **not** been rebuilt. *(Later the same day `data/processed_r2g_v2` replaced it: the first entry of this file.)*
 
 **Reviews before the PR:** `/simplify`, `/code-review` (standards and spec), `/security-review` and `/scrutinize` ran. The spec review found three defects of the first version, all fixed before the PR: turns of two models were joined, a fitting request was cut, and a turn behind a too large one was skipped in one case.
 
 **Still not taught:** 6 turns of the new logs are larger than `max_tokens` (32,768) by themselves. Most Opus 5.5 turns without thinking are not selected either, because examples with thinking already fill the slices (see the ledger).
+
+---
+
+## Claude and Gemini 4 only, 32K examples, and the filter fixes found while collecting (2026-12-25 to 2026-12-26, PRs #58–#71)
+
+Written on 2026-12-26 from the merged pull requests, because no entry was made when they merged; the validation lines are in the pull requests themselves.
+
+- PR #58 `b75560e` (#57, #40) — GPT is dropped (`codex`, `opencode` disabled, `gpt-*` denied); Opus 5.6 stands beside Fable 5.2 at weight 2.0; Thai prose is allowed by model for those two; the per-prompt cap and the split by opening prompt.
+- PR #60 `e50e4f4` (#59), PR #62 `9531e5c` (#61) — the interactive benchmark runner (`scripts/bench_runner/`), its guards, and the README of 2026-12-25.
+- PR #63 `9313fc2` (#37) — `blind` covers only the turn after an image; a resumed window no longer jumps.
+- PR #65 `f404da6` (#64) — `examples.max_tokens` is 32,768.
+- PR #67 `4eea55f` (#66) — protected models are exempt from the length cap before a read-only call.
+- PR #69 `432a8a5` (#68) — every `mcp__*` call of Claude is context only.
+- PR #71 `01d6011` (#70) — a shell command that writes a file is not a guessed path.
 
 ---
 
@@ -62,7 +76,7 @@
 - #51 / #52 `d70df6c` — eval: 12 `build` tasks with room for 48,000 output tokens, and `first_action_thinking` / `first_write_thinking` on every tool task. `eval/judge.py` refuses a base run that has no `build` tasks.
 - #53 / #54 `5bad54b` — `claude-fable-*` is a teacher, at tier weight `1.5`.
 
-**Validated:** `python -m pytest tests/ -q` → `359 passed, 1 skipped` on `5bad54b`. The selection numbers come from a scratch build on the post-#36 pool (5,136 examples); `data/processed_r2g` has **not** been rebuilt.
+**Validated:** `python -m pytest tests/ -q` → `359 passed, 1 skipped` on `5bad54b`. The selection numbers come from a scratch build on the post-#36 pool (5,136 examples); `data/processed_r2g` has **not** been rebuilt. *(Replaced on 2026-12-26 by `data/processed_r2g_v2`; the session cap of `0.06` in this entry no longer shapes the set, see #80.)*
 
 **Not done / gates:** `/simplify` and `/scrutinize` ran on none of #45, #48, #50, #52, #54. `/code-review` ran on #45 (after the commit that declared it) and #52; both found defects that were fixed before merge. The base model has not been measured on the `build` tasks.
 

@@ -9,6 +9,7 @@
 |---|---|---|
 | 1 | [Claude dedup dropped thinking and parallel calls (#6)](#1-claude-dedup-dropped-thinking-and-parallel-calls-6) | A fixture that models an assumed log format cannot catch a bug in that assumption |
 | 2 | [Nearest-step Q8_0 merge dropped the first trained adapter (#12)](#2-nearest-step-q8_0-merge-dropped-the-first-trained-adapter-12) | A test whose input is larger than the quantization step cannot see a step-sized update disappear |
+| 3 | [A private name survived inside a leak scanner's own pattern (#81)](#3-a-private-name-survived-inside-a-leak-scanners-own-pattern-81) | A word-boundary rule on escaped text reads the escape letter as part of the word |
 
 ## 1. Claude dedup dropped thinking and parallel calls (#6)
 
@@ -25,3 +26,11 @@
 - **Fix:** `8ee54f5` — `round_q8()` (`train/merge_lora_gguf.py:21`) applies stochastic rounding: up or down at random with probability given by distance to the step, reusing the block's old fp16 step while the new maximum fits; non-Q8_0 tensors are refused. The report adds `change_kept`, `rounding_vs_change`, `noise_on_adapter_inputs`.
 - **Validation:** new test `test_a_change_smaller_than_the_rounding_step_survives` (`tests/test_merge_lora_gguf.py:65`); `tests/test_merge_lora_gguf.py` + `tests/test_chat_mask.py` → 15 passed. On the fixture, nearest kept 34.6% and stochastic 101.0% of the change. On the real adapter: 8–36% before, 99–100% after (noise ~0.5% of weights, ~0.23 of the change along adapter inputs). Round 1 replay at temperature 0: 0 loop cut-offs for the original, 2 from rounding noise alone, 7/16 for the adapter at half/full strength; at temperature 1.0 the full adapter had 0.
 - **Lesson:** when folding a small update into already-quantized weights, measure what fraction of the update survived in the file; a round-trip quantize is not an identity on a step-sized change. Full record: `docs/reports/2026-12-24-merge-rounding.md`.
+
+## 3. A private name survived inside a leak scanner's own pattern (#81)
+
+- **Symptom:** the last check before training found the user's Windows user name 10 times in 5 examples of `data/processed_r2g_v2`, 2 of them in taught turns. Every hit was in the source of a leak scanner that an earlier session had written, in the form `\bNAME\b`.
+- **Root cause:** two things together. The name by itself was missing from the local, git-ignored `data/private_names.txt`. And the rule for a short name in `_pseudonyms()` (`scripts/03_filter_rebalance.py`) asks for no letter or digit before the name, with an exception for the escapes `\n`, `\r`, `\t`; in `\bNAME` the character before the name is the `b` of the escape, so the rule read it as part of a word.
+- **Fix:** `c9e7570` adds `b` to the escapes the rule accepts before a short name, and the name was added to the local names file.
+- **Validation:** `test_a_short_private_name_inside_a_pattern_is_replaced` failed before the fix (the name was still in the output) and passes after it; with the character class changed back the test fails again. After a rebuild, a scan of the set for every listed name without word boundaries gives 0 hits.
+- **Lesson:** scan the built set for each private name as a plain substring, not with the rule that did the replacing: a check that shares the rule's blind spot cannot see what the rule missed. The residual gaps (a name glued to a letter or digit, other escapes) are a row in `docs/OPEN-WORK-LEDGER.md`.
