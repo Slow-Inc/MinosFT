@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -227,6 +228,33 @@ def test_thai_thinking_from_other_sources_is_not_trained(rules):
     assert [(m["train"], m.get("reasoning_content")) for m in ex["messages"] if m["role"] == "assistant"] == [(False, ""), (True, "it passed")]
     [ex] = build(record(*msgs, source="antigravity"), rules)
     assert all(m["train"] for m in ex["messages"] if m["role"] == "assistant")
+
+
+@pytest.mark.parametrize("model, kept", [("claude-fable-5-2", True), ("claude-opus-5-6", True), ("claude-opus-5-5", False)])
+def test_thinking_with_thai_text_is_kept_for_the_models_that_may_write_thai(rules, model, kept):
+    """One quoted Thai word used to erase the whole thinking, and the turn was then taught as if nothing had been thought (#72)."""
+    rec = record(user(), call(0, think="The heading says ร้านไม้, so I check a.py"), result(0), say("done", "it passed"))
+    rec["metadata"]["model"] = model
+    rules["examples"]["max_tokens"] = 200
+    [ex] = build(rec, rules)
+    first = ex["messages"][1]
+    assert (first["train"], "ร้านไม้" in first["reasoning_content"]) == (kept, kept)
+
+
+def test_opening_an_unseen_picture_is_not_a_guessed_path(rules):
+    """A script builds the names of its screenshots, so the full name never appears before the picture is opened (#72)."""
+    rules["examples"]["max_tokens"] = 300
+    msgs = [user(), named(1, "Bash", command="node shot.mjs --all"), result(1, "3 shots"), named(2, "Read", file_path="out/hero-390.png"), result(2, ""),
+            say("It looks fine.", "seen"), named(3, "Read", file_path="src/never_named.py"), result(3), say("done", "ok")]
+    paths = [c["function"]["arguments"].get("file_path") for m in taught(build(record(*msgs), rules)) for c in m.get("tool_calls") or []]
+    assert "out/hero-390.png" in paths and "src/never_named.py" not in paths
+
+
+@pytest.mark.parametrize("text, masked", [("desktop-contact", False), ("desktop-gallery.png", False),
+                                          ("DESKTOP-AB12CD3", True), ("remote_desktop-ab12cd3", True), ("DESKTOP-ABCDEFG", True)])
+def test_only_a_host_name_is_masked_as_one(rules, text, masked):
+    [ex] = build(record(user(f"please look at {text} for me"), say("done", "t")), rules)
+    assert ("<HOST>" in ex["messages"][0]["content"]) == masked
 
 
 def test_result_without_its_call_is_removed(rules):
@@ -773,6 +801,170 @@ def test_thai_prose_inside_handback_from_a_dropped_source_is_rejected(rules):
     assert build(record(*msgs, source="claude"), rules) == []
 
 
+def test_one_message_against_the_policy_does_not_discard_the_other_turns(rules):
+    """137 windows were lost because of one Thai report each, most of them only shown as context (#73)."""
+    rules["examples"]["max_tokens"] = 400
+    msgs = [user("Finish the check and call SubagentHandback with the report."), call(1), result(1),
+            named(2, "SubagentHandback", message="รีวิวเสร็จแล้ว ผ่านทุกข้อ"), result(2, "sent"),
+            user("now run the full build and report"), named(3, "Bash", command="make all"), result(3), say("The build passed.", "ok")]
+    got = [m for m in taught(build(record(*msgs), rules))]
+    assert "รีวิว" not in json.dumps(got, ensure_ascii=False)
+    assert [c["function"]["name"] for m in got for c in m.get("tool_calls") or []] == ["read", "Bash"]
+    assert got[-1]["content"] == "The build passed."
+
+
+@pytest.mark.parametrize("words", [400, 900])  # over half of the limit, and over the whole limit
+def test_a_task_with_a_long_request_goes_on_to_its_last_turn(rules, words):
+    """The request alone filled the room for the history, and the rest of the task was skipped (#73)."""
+    rules["examples"].update(max_tokens=700, keep_results=2)
+    rec = record(user("start " + "word " * words + "finish"), *steps(30, text="word " * 60))
+    rec["metadata"]["model"] = "claude-opus-5-5"
+    examples = build(rec, rules)
+    commands = [c["function"]["arguments"]["command"] for m in taught(examples) for c in m["tool_calls"]]
+    assert commands == [f"step{i}" for i in range(30)]
+    assert all(count(e["messages"]) <= 700 for e in examples)
+    asked = examples[-1]["messages"][0]["content"]
+    assert asked.startswith("start word") and asked.endswith("finish") and fr.CUT in asked
+
+
+def test_a_large_turn_gets_the_room_its_history_would_take(rules):
+    """Two complete turns were lost for a few tokens, because the history may fill half of the limit (#73)."""
+    rules["examples"].update(max_tokens=700, keep_results=2)
+    big = named(90, "Write", file_path="page.html", content="w " * 480)
+    rec = record(user(), *steps(12, text="word " * 50), big, result(90), *steps(2, start=20))
+    rec["metadata"]["model"] = "claude-opus-5-5"
+
+    def shown(messages, tools=None, effort="high"):  # the template does not show the marks of the builder
+        return count([{k: v for k, v in m.items() if k not in ("context_only", "failed", "train")} for m in messages])
+
+    examples = fr.build_examples(rec, rules, shown)
+    assert any(c["function"]["name"] == "Write" for m in taught(examples) for c in m.get("tool_calls") or [])
+    assert all(shown(e["messages"]) <= 700 for e in examples)
+
+
+def test_each_turn_is_judged_by_the_model_that_wrote_it(rules):
+    """Two sessions went from Opus 5.5 to Fable 5.2, whose 383 turns then lost their thinking and their weight (#74)."""
+    rules["examples"]["max_tokens"] = 400
+    rec = record(user(), call(0, think="ดูไฟล์ก่อน"), result(0), *[
+        m for i in (1, 2, 3) for m in (named(i, "Bash", think=f"รันขั้นที่ {i}", command=f"step{i}") | {"model": "claude-fable-5-2"}, result(i))])
+    rec["metadata"].update(model="claude-opus-5-5", model_weight=1.0)
+    [ex] = build(rec, rules)
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [False, True, True, True]
+    assert ex["metadata"]["model"] == "claude-fable-5-2"
+    assert ex["metadata"]["weight"] == fr.norm.get_model_weight("claude", "claude-fable-5-2", rules) > 1.0
+    assert not {"model", "context_only", "failed"} & {k for m in ex["messages"] for k in m}
+
+
+def test_a_context_only_turn_of_the_log_is_shown_and_not_taught(rules):
+    rules["examples"]["max_tokens"] = 400
+    msgs = [user(), named(1, "Bash", think="the sign reads ホテル", command="make sign") | {"context_only": True}, result(1, "made it"),
+            named(2, "Bash", command="make check"), result(2), say("done", "ok")]
+    [ex] = build(record(*msgs), rules)
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [False, True, True]
+    assert ex["messages"][2]["content"] == "made it" and not any("context_only" in m for m in ex["messages"])
+
+
+def outcomes_of(rec, rules):
+    outcomes = Counter()
+    fr.build_examples(rec, rules, count, outcomes=outcomes)
+    return outcomes
+
+
+def test_every_turn_of_a_record_has_one_outcome(rules):
+    """Each leak of #72-#74 stayed unseen because no count said which turns are left out, or why (#75)."""
+    rules["examples"]["max_tokens"] = 600
+    rec = record(user(), call(0), result(0), named(1, "Read", file_path="src/never_named.py"), result(1), named(2, "Bash", think="", command="make"), result(2),
+                 say("สวัสดีครับ", "greet"), user("now please list all the files here"), named(3, "Bash", command="ls") | {"model": "claude-fable-5-2"}, result(3),
+                 say("w " * 700, "long"))
+    assert outcomes_of(rec, rules) == {("m", "taught"): 1, ("m", "guessed_path"): 1, ("m", "no_thinking"): 1, ("m", "policy"): 1,
+                                       ("claude-fable-5-2", "taught"): 1, ("m", "over_token_limit"): 1}
+
+
+def test_a_turn_shown_in_two_examples_is_counted_once(rules):
+    rules["examples"].update(max_tokens=700, keep_results=2)
+    rec = record(user(), *steps(40, text="word " * 90))
+    examples = build(rec, rules)
+    assert len(examples) > 1 and sum(m["role"] == "assistant" for e in examples for m in e["messages"]) > 40  # some are shown again
+    assert outcomes_of(rec, rules) == {("m", "taught"): 39, ("m", "too_few_turns"): 1} and len(taught(examples)) == 39
+
+
+def test_a_record_that_gives_no_example_still_has_its_outcomes(rules):
+    rec = record(user("why so?"), say("because of the plan"), use="language_only", source="antigravity")
+    assert outcomes_of(rec, rules) == {("m", "not_a_task"): 1}
+
+
+def test_a_turn_cut_from_a_full_window_starts_the_next_one(rules):
+    """A teachable turn behind a large untaught one was skipped with it when the tool list did not fit any more (#73)."""
+    rules["examples"]["max_tokens"] = 700
+    masked = named(1, "Write", file_path="page.html", content="[REDACTED_KEY] " + "w " * 600)
+    rec = record(user(), masked, result(1), named(2, "Bash", command="make"), result(2))
+    rec["metadata"]["model"] = "claude-opus-5-6"
+    examples = fr.build_examples(rec, rules, lambda messages, tools=None, effort="high": count(messages) + (80 if tools else 0))
+    assert [c["function"]["name"] for m in taught(examples) for c in m["tool_calls"]] == ["Bash"]
+
+
+def test_a_too_large_first_turn_does_not_take_the_next_one_with_it(rules):
+    """The parts of the window fit without the tool list, so the loop had already passed the small turn (#73)."""
+    rules["examples"].update(max_tokens=700, keep_results=2)
+    rec = record(user(), *steps(1), named(90, "Write", file_path="page.html", content="w " * 610), result(90), *steps(1, start=5))
+    rec["metadata"]["model"] = "claude-opus-5-6"
+    examples = fr.build_examples(rec, rules, lambda messages, tools=None, effort="high": count(messages) + (90 if tools else 0))
+    assert "step5" in [c["function"]["arguments"].get("command") for m in taught(examples) for c in m["tool_calls"]]
+
+
+def test_a_request_that_fits_beside_the_latest_steps_is_not_cut(rules):
+    rules["examples"].update(max_tokens=700, keep_results=2)
+    examples = build(record(user("start " + "word " * 200 + "finish"), *steps(20, text="word " * 25)), rules)
+    assert len(examples) > 2 and not any(fr.CUT in e["messages"][0]["content"] for e in examples)
+
+
+@pytest.mark.parametrize("first, second", [("claude-opus-5-5", "claude-fable-5-2"), ("claude-fable-5-2", "claude-opus-5-5")])
+def test_turns_of_two_models_are_not_joined(rules, first, second):
+    """Joined, the Thai thinking of Opus 5.5 was taught as if Fable 5.2 had written it (#74)."""
+    rules["examples"]["max_tokens"] = 300
+    rec = record(user(), say("I will look first.", "ดูไฟล์ก่อน") | {"model": first}, named(1, "Bash", think="List it.", command="ls") | {"model": second}, result(1))
+    [ex] = build(rec, rules)
+    turns = [m for m in ex["messages"] if m["role"] == "assistant"]
+    assert [m["train"] for m in turns] == [False, True] and turns[1]["reasoning_content"] == "List it."
+
+
+def test_a_context_only_announcement_keeps_the_joined_turn_untaught(rules):
+    rec = record(user(), say("The sign is done.", "t") | {"context_only": True}, named(1, "Bash", command="make"), result(1), say("done", "ok"))
+    assert [m["content"] for m in taught(build(rec, rules))] == ["done"]
+
+
+def test_the_manifest_holds_the_outcomes_per_model(rules, tmp_path, monkeypatch):
+    class InProcess:
+        def __init__(self, _workers, initializer, initargs):
+            initializer(*initargs)
+        __enter__, __exit__ = (lambda self: self), (lambda self, *_: None)
+        map = staticmethod(lambda fn, rows, chunksize: map(fn, rows))
+
+    log = tmp_path / "in.jsonl"
+    log.write_text(json.dumps(record(user(), call(0), result(0), say("done", "ok") | {"model": "claude-fable-5-2"})) + "\n", encoding="utf-8")
+    for name, value in (("ProcessPoolExecutor", InProcess), ("_rules", lambda _: rules), ("load_rules", lambda _: rules), ("qwen4_counter", lambda _: count)):
+        monkeypatch.setattr(fr, name, value)
+    monkeypatch.setattr("sys.argv", ["03", str(log), "--tokenizer", str(tmp_path), "--out", str(tmp_path / "out")])
+    assert fr.main() == 0
+    manifest = json.loads((tmp_path / "out" / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["turn_outcomes"] == {"m": {"taught": 1}, "claude-fable-5-2": {"taught": 1}}
+
+
+def test_a_turn_before_any_request_was_not_reached(rules):
+    assert outcomes_of(record(call(0), result(0), user(), say("done", "ok")), rules) == {("m", "not_reached"): 1, ("m", "taught"): 1}
+
+
+def test_opus_5_5_is_a_protected_teacher_without_the_right_to_write_thai(rules):
+    """Developer, 2026-12-26: all of a long task of Fable 5.2, Opus 5.6 and Opus 5.5 is used, however long it is (#73)."""
+    rules["examples"].update(max_tokens=700, max_session_share=0.0001, target_tokens=100000, max_examples_per_prompt=1, max_overlap=1.0)
+    rec = record(user(), *steps(40, text="word " * 90))
+    rec["metadata"]["model"] = "claude-opus-5-5"
+    pool = build(rec, rules)
+    train, val, _ = fr.assemble(pool, rules)
+    assert len(pool) > 2 and len(train + val) == len(pool)
+    assert fr.norm.should_drop_thai_prose("claude", "เสร็จแล้ว", rules, model="claude-opus-5-5")
+
+
 def test_teacher_model_signatures_are_stripped(rules):
     rules["examples"]["max_tokens"] = 300
     cmd = (
@@ -1069,7 +1261,7 @@ def test_gap_window_allows_shell_file_writes_and_normalizes_urlencoded_bench_pat
         say("done", "ok"),
     ]
     cleaned = [fr._clean(m, "claude", rules, lambda s: s, []) for m in window]
-    fr._mark_weak_turns(cleaned, protected=True)
+    fr._mark_weak_turns(cleaned, lambda m: True)
     # Turn 1 (shell write with heredoc) must NOT be flagged failed; Turn 2 (shell read of unseen file in gap window) MUST be flagged failed
     assert not cleaned[2].get("failed")
     assert cleaned[4].get("failed")
@@ -1459,7 +1651,7 @@ def test_assemble_caps_duplicate_opening_prompts_and_keeps_out_of_both_splits(ru
                 {**call(i, f"unique step {i} reasoning"), "train": True},
             ],
             "tools": [], "reasoning_effort": "high",
-            "metadata": {"source": "claude", "model": "claude-opus-5-5", "session": f"s{i}", "slice": "tool", "tokens": 50, "weight": 1.0},
+            "metadata": {"source": "claude", "model": "claude-sonnet-5-6", "session": f"s{i}", "slice": "tool", "tokens": 50, "weight": 1.0},
         }
         for i in range(10)
     ]

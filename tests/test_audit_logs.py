@@ -99,6 +99,13 @@ def test_thinking_quality_keeps_long_progressive_plan_and_flags_loop():
     plan_res = mod.analyze_thinking_quality(long_plan, rules)
     assert plan_res["is_redundant_loop"] is False
 
+    # One or two self-check words in a short thought are not a loop (#72); three are
+    thought = "The build ran slower than usual, so the verify step may have read a folder that was still being written. " * 2 + (
+        "I will run it on its own, check the time stamp of the bundle, and only then start the browser test on the fresh output. ")
+    assert 300 <= len(thought) < 400
+    assert mod.analyze_thinking_quality(thought + "Actually, wait.", rules)["is_redundant_loop"] is False
+    assert mod.analyze_thinking_quality(thought + "Actually, wait. Wait.", rules)["is_redundant_loop"] is True
+
     # Repetitive self-check loop text SHOULD be flagged
     loop_text = (
         "Wait, let me double-check this line. Actually, hold on, let me check again. "

@@ -191,6 +191,7 @@ def new_manifest_stats() -> dict[str, Any]:
         "dropped_base64_blocks": 0,
         "dropped_thai_prose": Counter(),
         "dropped_cjk_leakage": 0,
+        "untaught_cjk_leakage": 0,
         "dropped_redundant_loops": 0,
         "dropped_redundant_tool_calls": 0,
         "truncated_tool_results": 0,
@@ -360,7 +361,7 @@ def analyze_thinking_quality(text: str | None, rules: dict[str, Any]) -> dict[st
         unique_4gram_ratio = 1.0
 
     is_redundant_loop = (char_count >= min_chars) and (
-        (self_check_per_1k > max_markers) or (unique_4gram_ratio < min_ratio)
+        (self_check_hits > max_markers * max(char_count / 1000, 1)) or (unique_4gram_ratio < min_ratio)
     )
     return {
         "char_count": char_count,
@@ -549,6 +550,8 @@ def _finalize_conversation(
                 m.pop("tool_calls", None)
                 if not (m.get("content") or "").strip() and not (m.get("reasoning_content") or "").strip():
                     continue
+        if m.get("model") == model:  # said once, in the metadata
+            m = {k: v for k, v in m.items() if k != "model"}
         cleaned_messages.append(m)
     messages = cleaned_messages
 
@@ -654,11 +657,8 @@ def _emit_assistant_turn(
     rules: dict[str, Any],
     stats: dict[str, Any],
 ) -> tuple[dict[str, Any] | None, tuple[str, str] | None]:
-    # 1. CJK leakage filter
-    combined_check = f"{thinking}\n{prose}".strip()
-    if has_cjk_leakage(combined_check, last_user_prompt, rules):
-        stats["dropped_cjk_leakage"] += 1
-        return None, prev_call_sig
+    # 1. CJK leakage: never taught, but later turns build on its calls and results, so it stays as context (#74)
+    leaks_cjk = has_cjk_leakage(f"{thinking}\n{prose}".strip(), last_user_prompt, rules)
 
     # 2. Thai Prose Source Policy (with model-level allowlist for Fable 5.2 & Opus 5.6)
     if should_drop_thai_prose(source, prose, rules, model=model):
@@ -687,7 +687,11 @@ def _emit_assistant_turn(
         "role": "assistant",
         "content": clean_prose,
         "reasoning_content": clean_thinking,
+        "model": model,
     }
+    if leaks_cjk:
+        stats["untaught_cjk_leakage"] += 1
+        msg["context_only"] = True
     if filtered_calls:
         msg["tool_calls"] = filtered_calls
 
@@ -1415,6 +1419,7 @@ def run_pipeline(
         "dropped_base64_blocks": stats["dropped_base64_blocks"],
         "dropped_thai_prose": dict(stats["dropped_thai_prose"]),
         "dropped_cjk_leakage": stats["dropped_cjk_leakage"],
+        "untaught_cjk_leakage": stats["untaught_cjk_leakage"],
         "dropped_redundant_loops": stats["dropped_redundant_loops"],
         "dropped_redundant_tool_calls": stats["dropped_redundant_tool_calls"],
         "truncated_tool_results": stats["truncated_tool_results"],

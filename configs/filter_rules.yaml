@@ -115,6 +115,7 @@ sources:
 # Flag only repetitive self-check loops via marker density and n-gram collapse.
 reasoning_quality:
   max_thinking_chars: null
+  # A shorter thought counts as 1,000 characters, or one "wait" in 300 would already be a loop (#72)
   max_self_check_markers_per_1k_chars: 2.5
   min_unique_4gram_ratio: 0.55
   min_chars_for_loop_check: 300
@@ -242,9 +243,12 @@ examples:
   # Cap examples sharing the same opening user prompt (#40) so long multi-window tasks don't dominate style
   max_examples_per_prompt: 5
   # Keep-All protected frontier teachers: bypass per-session and per-prompt caps (still subject to max_overlap dedup)
+  # Opus 5.5 joined on 2026-12-26 (#73): the three are the main teachers of behaviour, so all of a long task is used.
+  # Its Thai prose stays out (language_policy.thai_prose_allowed_models).
   protected_models:
     - "claude-fable-*"
     - "claude-opus-5-6*"
+    - "claude-opus-5-5*"
   # Two examples that share more than this of their first taught turn count as copies, and one is left out
   max_overlap: 0.6
   validation_share: 0.10

@@ -6,6 +6,24 @@
 
 ---
 
+## The filters no longer lose good teacher turns, and the manifest says why a turn is not taught (2026-12-26, #72–#75)
+
+**How it was found:** every assistant turn of the new `Opus 5.6` / `Fable 5.2` / creativity logs was followed from the raw log to the built example. All 372 tests passed while the losses existed, because nothing counted the turns that were left out.
+
+**Shipped:**
+- #72 — Thai text in the thinking of Fable 5.2 / Opus 5.6 no longer erases it; opening an unseen picture is not a guessed path; one "wait" in a short thought is not a loop; `desktop-contact` is not a host name.
+- #73 — a message against the language policy is untaught instead of discarding its window; a long request is cut so that the task goes on to its end; the history leaves room for the next turn; a turn cut from a full window starts the next one; Opus 5.5 is a protected teacher (developer, 2026-12-26).
+- #74 — each turn is judged by the model that wrote it; a turn with CJK leakage is untaught context.
+- #75 — `manifest.json` holds `turn_outcomes`: `taught`, or one reason, for every assistant turn that enters `03`, per model. `taught` is counted before `assemble()` selects.
+
+**Validated:** `python -m pytest tests/ -q` → `402 passed, 1 skipped`. Measured on 191 new logs (SWE-Bench-Real was still running and is not in it), selected set: taught turns 1,580 → 2,025, with thinking 1,445 → 1,960, large writes 451 → 544. On a quarter of the older Claude logs (244 files), before selection: 6,341 → 6,875. The outcomes add up to the turns that went in (4,010 and 8,853). `data/processed_r2g` has **not** been rebuilt.
+
+**Reviews before the PR:** `/simplify`, `/code-review` (standards and spec), `/security-review` and `/scrutinize` ran. The spec review found three defects of the first version, all fixed before the PR: turns of two models were joined, a fitting request was cut, and a turn behind a too large one was skipped in one case.
+
+**Still not taught:** 6 turns of the new logs are larger than `max_tokens` (32,768) by themselves. Most Opus 5.5 turns without thinking are not selected either, because examples with thinking already fill the slices (see the ledger).
+
+---
+
 ## Dataset selection, eval and teachers re-aimed at the developer's stated goal (2026-12-25, #32–#54)
 
 **Goal as the developer stated it on 2026-12-25:** Claude's direct way of thinking and acting first (a short thought, then a tool call that returns real feedback); readable language like Gemini's in English and Thai, without slips into Chinese, a close second; coding is the main use. Base `Qwen4-35B-A3B` already recovers from failed tool calls: in the three sessions behind `docs/reports/2026-12-24-base-qwen4-dsh-diagnosis.md`, 22 of 26 failures were fixed within four steps. Its thinking sits before large writes and plans.

@@ -101,7 +101,7 @@ def analyze_thinking_quality(text: str | None, rules: dict[str, Any]) -> dict[st
         unique_4gram_ratio = 1.0
 
     is_redundant_loop = (char_count >= min_chars) and (
-        (self_check_per_1k > max_markers) or (unique_4gram_ratio < min_ratio)
+        (self_check_hits > max_markers * max(char_count / 1000, 1)) or (unique_4gram_ratio < min_ratio)
     )
 
     return {

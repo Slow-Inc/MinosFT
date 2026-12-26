@@ -35,7 +35,7 @@ LoRA SFT / Post-Training (และ conditional Stage 2 DPO/ORPO) pipeline ส�
 | รายการ | รายละเอียด |
 | :--- | :--- |
 | **Base model** | `Qwen4-35B-A3B` (`56.8B` gross = `35B` MoE + `20B` Engram + `2B` MTP, `3B` active, native 1M context, VL · DeepSWE v1.1 `61.8`, GPQA `~86.9%`, WebDev Arena `~1565 Elo`) |
-| **Teacher sources** | 3 แหล่งหลัก (**Claude + Gemini 4 ล้วน 100%**): `claude` (**`Opus 5.6` = `Fable 5.2` Co-Tier 1 `2.0` Keep-All**, `Opus 5.5`, `Sonnet 5.6`), `antigravity` (Gemini 4), `gemini_enterprise` (Gemini 4 Neon/Carbon) *(ตัด `codex`/`opencode` GPT ออกแล้วใน PR `#58`)* |
+| **Teacher sources** | 3 แหล่งหลัก (**Claude + Gemini 4 ล้วน 100%**): `claude` (**`Opus 5.6` = `Fable 5.2` Co-Tier 1 `2.0` Keep-All**, `Opus 5.5` Keep-All, `Sonnet 5.6`), `antigravity` (Gemini 4), `gemini_enterprise` (Gemini 4 Neon/Carbon) *(ตัด `codex`/`opencode` GPT ออกแล้วใน PR `#58`)* |
 | **Training method** | Stage 1: Conservative LoRA/QLoRA SFT (`Round 2g`) -> Conditional Stage 2: DPO/ORPO เฉพาะกรณี eval พบ loop คงเหลือ |
 | **Target harnesses** | Deepseek Harness, OpenCode Browser, `Strata-xeno`, `xeno-skills` |
 | **Local hardware** | Intel Core i5-13500, RTX 4070 Super 12GB + RTX 5060 Ti 16GB (VRAM รวม 28GB), DDR5 48GB (และ Colab A100 สำหรับรันเทรน) |
@@ -103,7 +103,7 @@ LoRA SFT / Post-Training (และ conditional Stage 2 DPO/ORPO) pipeline ส�
 2. **Sanitize, CJK-Leakage Filter & Normalize (`scripts/02_redact_normalize.py`)**
    - ตัด `progress` / `file-history-snapshot` / `api-request-blob` / base64 image ทิ้ง
    - ล้าง secret, API key, token และ normalize local path เฉพาะเครื่องให้เป็น path กลาง
-   - **CJK-leakage filter:** ตรวจจับและคัดออก/ทำความสะอาดข้อความที่มีตัวอักษรจีน/เกาหลี/ญี่ปุ่นหลุดปนในคำตอบภาษาไทย/อังกฤษ พร้อมเปิดรับ Thai prose ระดับโมเดลเฉพาะ `claude-fable-*` และ `claude-opus-5-6*`
+   - **CJK-leakage filter:** ตรวจจับเทิร์นที่มีตัวอักษรจีน/เกาหลี/ญี่ปุ่นหลุดปนในคำตอบภาษาไทย/อังกฤษ แล้วเก็บไว้เป็นบริบทโดยไม่สอน (#74) พร้อมเปิดรับ Thai prose ระดับโมเดลเฉพาะ `claude-fable-*` และ `claude-opus-5-6*`
    - แปลงเข้า chat template และ tool-call format ของ `Qwen4-35B-A3B`
 3. **Segment, Truncate, Filter & 6-Slice Rebalance (`scripts/03_filter_rebalance.py`)**
    - หั่น long session ตาม compact/task boundary, จำกัด `max_tokens: 16,384`, `max_session_share: 0.06`, `max_examples_per_prompt: 5` (พร้อมแยก split ด้วย union-find ไม่ให้ prompt ซ้ำหลุดทั้ง train/val, `#40`), และ truncate `tool_result` ที่เกิน `20,000` chars โดยเก็บหัว (`8k`), ท้าย (`8k`) และบรรทัด error สำคัญ

@@ -54,7 +54,8 @@ NOTICE_RE = re.compile(
 PERSONAL_RES = ((re.compile(r"(?:(?<=\\n)|(?<=\\r)|(?<=\\t)|(?<![\\\w.+-]))(?!(?:git|no-?reply)@)[\w.+-]+@(?!example\.)(?:[\w-]+\.)+"
                             r"(?:com|org|net|edu|gov|io|dev|app|ai|co|me|info|th|jp|uk|de)(?![\w-])"), "<EMAIL>"),
                 (re.compile(r"(?<![\w.-])0[689]\d-?\d{3}-?\d{4}(?![\w-]|\.\d)"), "080-000-0000"),
-                (re.compile(r"(?<![A-Za-z0-9])DESKTOP-[A-Z0-9]{7}(?![A-Za-z0-9])", re.IGNORECASE), "<HOST>"))
+                (re.compile(r"(?<![A-Za-z0-9])(?:(?-i:DESKTOP-[A-Z0-9]{7})|DESKTOP-(?=[A-Z]*[0-9])[A-Z0-9]{7})(?![A-Za-z0-9])",
+                            re.IGNORECASE), "<HOST>"))  # in lower case only with a digit: `desktop-contact` is a file name (#72)
 HEADLINES_RE = re.compile(r"(?:\s*\*\*[^*\n]+\*\*\s*)+")  # Codex logs only the titles of its thinking
 STAMP_RE = re.compile(r"(?:(?:Created|Completed) At: \S+\s*\n)+")  # Antigravity puts it above every tool result
 BLOCK_JOIN_RE = re.compile(r"""['"]\}, \{'type': 'input_text', 'text': ['"]""")
@@ -148,6 +149,7 @@ OMITTED = "[Earlier steps of this task were removed to save space.]"
 MIN_LATEST_STEPS = 5  # fewer than these do not show what the work is about
 FILE_NAME_RE = re.compile(r"[\w-]+\.(?:py|pyi|ipynb|tsx?|jsx?|mjs|cjs|json|jsonl|md|ya?ml|toml|cpp|cc|c|h|hpp|cu|css|html|sh|ps1|bat|sql|txt|log)\b", re.IGNORECASE)
 CUT = "\n...[TRUNCATED]...\n"
+MIN_REQUEST_CHARS = 400  # a request is not cut below this
 OLD_TEXT_KEYS = ("old_string", "old_str", "Target", "TargetContent")
 
 
@@ -216,8 +218,9 @@ def _strip_sigs(value: Any) -> Any:
     return value
 
 
-def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable[[str], str], quoted: list[str]) -> dict[str, Any]:
-    """One message in the form the Qwen4 template takes. `quoted`: text that edits replace."""
+def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable[[str], str], quoted: list[str],
+           model: str | None = None) -> dict[str, Any]:
+    """One message in the form the Qwen4 template takes. `quoted`: text that edits replace. `model`: of the turns that name none."""
     text = json.dumps(m, ensure_ascii=False)
     text, tokens = CONTROL_RE.subn(r"<|\1 |>", text) if "<|" in text else (text, 0)
     text, tags = TEMPLATE_TAG_RE.subn(r"<\1\2 >", text) if "<" in text else (text, 0)
@@ -235,7 +238,7 @@ def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable
         text = SWARM_UI_LINK_RE.sub("", text)
     m = json.loads(text)
     if tokens + tags and m["role"] == "assistant":
-        m["failed"] = True  # its text is no longer what the teacher wrote
+        m.setdefault("failed", "template_tag")  # its text is no longer what the teacher wrote
     if m["role"] == "user":
         m["content"] = _request(m["content"])
     if m["role"] == "assistant" and isinstance(m.get("content"), str) and m["content"].lstrip().startswith("กำลัง"):
@@ -243,7 +246,7 @@ def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable
         if trimmed.strip():
             m["content"] = trimmed
     thinking = m.get("reasoning_content") or ""
-    if m["role"] == "assistant" and (HEADLINES_RE.fullmatch(thinking) or norm.should_drop_thai_prose(source, thinking, rules)):
+    if m["role"] == "assistant" and (HEADLINES_RE.fullmatch(thinking) or norm.should_drop_thai_prose(source, thinking, rules, model=m.get("model", model))):
         m["reasoning_content"] = ""
     if m["role"] == "tool":
         m["content"] = _tool_text(m["content"])
@@ -313,7 +316,7 @@ def _portable(messages: list[dict[str, Any]], source: str, rules: dict[str, Any]
                 calls.append(c)
             if not calls and not m["content"]:
                 continue
-            m = {k: v for k, v in m.items() if k != "tool_calls"} | ({"tool_calls": calls} if calls else {}) | ({"failed": True} if program else {})
+            m = {k: v for k, v in m.items() if k != "tool_calls"} | ({"tool_calls": calls} if calls else {}) | ({"failed": "harness_tool"} if program else {})
         kept.append(m)
     return kept
 
@@ -370,7 +373,7 @@ def _has_restated_paragraph(thinking: str) -> bool:
     return False
 
 
-def _mark_weak_turns(window: list[dict[str, Any]], *, protected: bool = False) -> None:
+def _mark_weak_turns(window: list[dict[str, Any]], protected: Callable[[dict[str, Any]], bool] = lambda m: False) -> None:
     """Turns that stay as context but would teach a bad habit: to wait, to repeat, to guess a path, to describe a picture it cannot see."""
     seen, last, pictures, blind = "", set(), set(), False
     gap = any(m["content"] == OMITTED for m in window)
@@ -383,7 +386,7 @@ def _mark_weak_turns(window: list[dict[str, Any]], *, protected: bool = False) -
         else:
             keys = {json.dumps(c["function"], sort_keys=True) for c in calls}
             paths = [str(v) for c in calls if c["function"]["name"] in READ_TOOLS for v in c["function"]["arguments"].values()
-                     if isinstance(v, str) and re.search(r"[\\/]", v)]
+                     if isinstance(v, str) and re.search(r"[\\/]", v) and not PICTURE_RE.search(v)]  # a script names its own screenshots (#72)
             guessed = any(re.split(r"[\\/]", p)[-1].lower() not in seen for p in paths)
             if gap:  # it may have learned of a file in the steps that are gone
                 named = {n.lower() for c in calls
@@ -401,15 +404,17 @@ def _mark_weak_turns(window: list[dict[str, Any]], *, protected: bool = False) -
             visual_claim = bool(VISUAL_CLAIM_RE.search(m["content"] + "\n" + (m.get("reasoning_content") or "")))
             thinking = (m.get("reasoning_content") or "").strip()
             bloated_readonly = (
-                not protected and not m["content"].strip() and bool(calls) and len(thinking) > BLOAT_THINK_CHARS
+                not protected(m) and not m["content"].strip() and bool(calls) and len(thinking) > BLOAT_THINK_CHARS
                 and all(_is_readonly_call(c) for c in calls)
             )
             restated_loop = _has_restated_paragraph(thinking)
             dumped = json.dumps(m, ensure_ascii=False)
-            if (blind or guessed or waits or handback or polling or internal_path or visual_claim
-                    or bloated_readonly or restated_loop
-                    or keys & last or MASK_RE.search(dumped) or FERNET_RE.search(dumped)):
-                m["failed"] = True
+            weak = {"blind_picture": blind, "guessed_path": guessed, "waiting": waits, "handback": handback, "polling": polling,
+                    "internal_path": internal_path, "visual_claim": visual_claim, "bloated_readonly": bloated_readonly,
+                    "restated_loop": restated_loop, "repeated_call": keys & last,
+                    "masked": MASK_RE.search(dumped) or FERNET_RE.search(dumped)}
+            if any(weak.values()):
+                m.setdefault("failed", next(reason for reason, found in weak.items() if found))
             # Blind applies only to the turn immediately reacting to a cleared image, not permanently to all later code turns.
             blind = False
             last = set() if m.get("failed") and not keys & last else keys  # to try a failed call again is not to repeat it
@@ -441,7 +446,7 @@ def _with_known_results(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         called.update(c["id"] for c in m.get("tool_calls") or [])
         if m["role"] != "tool" or m["tool_call_id"] in called:
             failed = any(c["id"] in broken for c in m.get("tool_calls") or [])
-            kept.append(m | {"failed": True} if failed else m)
+            kept.append({"failed": "bad_call"} | m if failed else m)
     return kept
 
 
@@ -455,6 +460,10 @@ def _lead(messages: list[dict[str, Any]], anchor: int | None, i: int) -> list[di
     return None if reply.get("tool_calls") or not reply["content"] else [messages[anchor], reply]
 
 
+def _cut_middle(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit * 3 // 4] + CUT + text[-(limit // 4):]
+
+
 def _shortened(m: dict[str, Any], limit: int) -> dict[str, Any]:
     """An old call without the middle of its long arguments, such as the file it wrote."""
     def cut(v: Any) -> Any:
@@ -462,7 +471,7 @@ def _shortened(m: dict[str, Any], limit: int) -> dict[str, Any]:
             return {k: cut(x) for k, x in v.items()}
         if isinstance(v, list):
             return [cut(x) for x in v]
-        return v[:limit * 3 // 4] + CUT + v[-limit // 4:] if isinstance(v, str) and len(v) > limit else v
+        return _cut_middle(v, limit) if isinstance(v, str) else v
 
     out = m
     if m.get("reasoning_content") and len(m["reasoning_content"]) > limit:
@@ -470,6 +479,15 @@ def _shortened(m: dict[str, Any], limit: int) -> dict[str, Any]:
     if not out.get("tool_calls"):
         return out
     return out | {"tool_calls": [c | {"function": c["function"] | {"arguments": cut(c["function"]["arguments"])}} for c in out["tool_calls"]]}
+
+
+def _short_request(messages: list[dict[str, Any]], limit: int, count: Count) -> list[dict[str, Any]]:
+    """The request of a long task with its middle cut out, so that the steps after it still fit (#73)."""
+    size, cut = max(len(m["content"]) for m in messages), messages
+    while count(cut) > limit and size > MIN_REQUEST_CHARS:
+        size = size * 3 // 4
+        cut = [m | {"content": _cut_middle(m["content"], size)} for m in messages]
+    return cut
 
 
 def _one_turn_each(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -480,9 +498,12 @@ def _one_turn_each(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if last and last["role"] == m["role"] == "assistant" and not last.get("tool_calls"):
             if _is_waiting(last["content"]):
                 joined[-1] = m
+            elif last.get("model") != m.get("model"):  # each is judged by its own model (#74), and the first only announces
+                joined[-1] = {"failed": "model_switch"} | last
+                joined.append(m)
             else:
                 both = {key: "\n\n".join(x[key] for x in (last, m) if x.get(key)) for key in ("content", "reasoning_content")}
-                joined[-1] = m | both
+                joined[-1] = m | both | ({"context_only": True} if last.get("context_only") else {})
         else:
             joined.append(m)
     return joined
@@ -524,7 +545,7 @@ def _mark_blind_edits(window: list[dict[str, Any]]) -> None:
     shown = ""
     for m in window:
         if any(old not in shown for old in _edited(m)):
-            m["failed"] = True
+            m.setdefault("failed", "blind_edit")
         shown += _shown(m)
 
 
@@ -579,8 +600,9 @@ def _slice(messages: list[dict[str, Any]], use: str, rules: dict[str, Any], sour
     return "planning" if max(map(len, thinking)) > rules["examples"]["planning_min_chars"] else "tool"
 
 
-def _breaks_policy(messages: list[dict[str, Any]], source: str, rules: dict[str, Any], model: str | None = None) -> bool:
-    prompt = ""
+def _mark_policy_breaks(messages: list[dict[str, Any]], source: str, rules: dict[str, Any], model: str) -> list[dict[str, Any]]:
+    """A turn in a language its source must not teach stays as context; the turns around it are still taught (#73)."""
+    prompt, marked = "", []
     for m in messages:
         if m["role"] == "user":
             prompt = m["content"]
@@ -588,19 +610,34 @@ def _breaks_policy(messages: list[dict[str, Any]], source: str, rules: dict[str,
             reports = [c["function"]["arguments"].get("message", "") for c in m.get("tool_calls") or []
                        if c["function"]["name"] == "SubagentHandback" and isinstance(c["function"]["arguments"], dict)]
             text = "\n".join(t for t in (m["content"], *reports) if isinstance(t, str) and t)
-            if norm.should_drop_thai_prose(source, text, rules, model=model):
-                return True
-            if norm.has_cjk_leakage(f"{m.get('reasoning_content') or ''}\n{text}", prompt, rules):
-                return True
-    return False
+            if (norm.should_drop_thai_prose(source, text, rules, model=m.get("model", model))
+                    or norm.has_cjk_leakage(f"{m.get('reasoning_content') or ''}\n{text}", prompt, rules)):
+                m = {"failed": "policy"} | m
+        marked.append(m)
+    return marked
 
 
-def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, catalog: Catalog | None = None) -> list[dict[str, Any]]:
+def _is_protected_model(model: str | None, cfg: dict[str, Any]) -> bool:
+    """A teacher whose sessions are kept whole (examples.protected_models)."""
+    name = (model or "").strip().lower()
+    return any(fnmatch.fnmatch(name, str(p).lower()) for p in cfg.get("protected_models") or [])
+
+
+def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, catalog: Catalog | None = None,
+                   outcomes: Counter | None = None) -> list[dict[str, Any]]:
+    """The examples of one session. `outcomes` counts, by model, `taught` or the reason why not for each assistant turn (#75).
+
+    `taught` is counted before assemble() selects examples.
+    """
     cfg, meta = rules["examples"], record["metadata"]
     source_msgs = _with_known_results(_one_turn_each(_portable(record["messages"], meta["source"], rules)))
+    source_msgs = _mark_policy_breaks(source_msgs, meta["source"], rules, meta["model"])
+    outcomes = Counter() if outcomes is None else outcomes
     if not source_msgs or meta.get("training_use") == "language_only" and (
             len(_request(source_msgs[0]["content"])) < cfg["min_anchor_chars"] or any(FLATTERY_RE.search(m["content"]) for m in source_msgs[1:])):
+        outcomes.update((m.get("model", meta["model"]), "not_a_task") for m in source_msgs if m["role"] == "assistant")
         return []
+    outcome = {k: "not_reached" for k, m in enumerate(source_msgs) if m["role"] == "assistant"}  # until a window shows it
     known = (catalog or {}).get(meta["source"]) if meta.get("training_use", "full") == "full" else None
     session = hashlib.sha256(source_msgs[0]["content"].encode()).hexdigest()[:16]
     use = meta.get("training_use", "full")
@@ -617,14 +654,14 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
     clean_cache: dict[tuple[int, bool], dict[str, Any]] = {}
 
     def clean(m: dict[str, Any]) -> dict[str, Any]:
-        return _clean(m, meta["source"], rules, hide, quoted)
+        return _clean(m, meta["source"], rules, hide, quoted, meta["model"])
 
     def clean_at(k: int, cleared: bool = False) -> dict[str, Any]:
         key = (k, cleared)
         cached = clean_cache.get(key)
         if cached is None:
             msg = source_msgs[k] | {"content": CLEARED} if cleared else source_msgs[k]
-            cached = _clean(msg, meta["source"], rules, hide, quoted)
+            cached = clean(msg)
             clean_cache[key] = cached
         return dict(cached)
 
@@ -643,35 +680,49 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         recent = results[-cfg["keep_results"]] if len(results) > cfg["keep_results"] else start
         past = [clean_at(k, k in old) for k in range(start, end)]
         past = [_shortened(m, cfg["max_old_argument_chars"]) if start + n < recent - 1 else m for n, m in enumerate(past)]
-        room = cfg["max_tokens"] // 2
-        if count(past) <= room:
-            return past
+        # What comes next may need more than half of the limit; one that needs all of it cannot be taught anyway
+        left = cfg["max_tokens"] - count([clean_at(end)], _tools([clean_at(k) for k in range(start, end + 1)], known))
+        room = min(cfg["max_tokens"] // 2, left) if left > 0 else cfg["max_tokens"] // 2
+
         def _fit_suffix(seq: list[dict[str, Any]], min_steps: int) -> list[dict[str, Any]] | None:
             t_idx = [n for n, m in enumerate(seq) if m["role"] == "assistant"]
-            if len(t_idx) < min_steps:
+            if len(t_idx) <= min_steps:
                 return None
             hd = [*seq[:t_idx[0]], {"role": "user", "content": OMITTED}]
             avail = room - count(hd)
-            if avail <= 0:
+            if avail <= 0 or count(seq[t_idx[-min_steps]:]) > avail:
                 return None
-            lo, hi = 1, len(t_idx)
+            lo, hi = 1, len(t_idx) - min_steps
             while lo < hi:
                 mid = (lo + hi) // 2
                 if count(seq[t_idx[mid]:]) <= avail:
                     hi = mid
                 else:
                     lo = mid + 1
-            first = t_idx[lo] if lo < len(t_idx) else None
-            return None if first is None or t_idx.index(first) > len(t_idx) - min_steps else hd + seq[first:]
+            return hd + seq[t_idx[lo]:]
 
-        fitted = _fit_suffix(past, MIN_LATEST_STEPS)
+        def _fitted(seq: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+            if count(seq) <= room:
+                return seq
+            fitted = _fit_suffix(seq, MIN_LATEST_STEPS)
+            if fitted is not None:
+                return fitted
+            # Fallback: shorten ALL past tool arguments (including recent big Writes in context_only history) so long builds keep going.
+            short = [_shortened(m, cfg["max_old_argument_chars"]) for m in seq]
+            return short if count(short) <= room else _fit_suffix(short, 1)
+
+        fitted = _fitted(past)
         if fitted is not None:
             return fitted
-        # Fallback: shorten ALL past tool arguments (including recent big Writes in context_only history) so long builds keep going.
-        past_short = [_shortened(m, cfg["max_old_argument_chars"]) for m in past]
-        if count(past_short) <= room:
-            return past_short
-        return _fit_suffix(past_short, 1)
+        first_step = next((n for n, m in enumerate(past) if m["role"] == "assistant"), len(past))
+        request = _short_request(past[:first_step], room // 2, count)
+        return None if request == past[:first_step] else _fitted(request + past[first_step:])
+
+    def writer(m: dict[str, Any]) -> str:
+        return m.get("model", meta["model"])
+
+    def protected(m: dict[str, Any]) -> bool:
+        return _is_protected_model(writer(m), cfg)
 
     def trainable(m: dict[str, Any], effort: str) -> bool:
         """Not the reply a short request refers to, not a failed action, and not a turn whose thinking the log lost."""
@@ -686,10 +737,9 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             continue
         lead: list[dict[str, Any]] | None = []
         if resumed:
-            lead = history(i)
-            if lead is None:  # the task only grows from here, so look for the next one
-                i = next((k for k in range(i, len(source_msgs)) if source_msgs[k]["role"] == "user"), len(source_msgs))
-                continue
+            lead = history(i)  # None: nothing was asked yet, or the latest step is too long to show; a later turn may fit (#73)
+            if lead is None and full and full[0] < i:
+                outcome[i] = "over_token_limit"
         elif i == 0 or len(_request(first["content"])) >= cfg["min_anchor_chars"]:
             anchor = i
         else:
@@ -706,6 +756,8 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             m = clean_at(end)
             size += count([m])
             if size > cfg["max_tokens"]:
+                if end in outcome:
+                    outcome[end] = "over_token_limit"
                 break
             for old in [] if resumed else _edited(source_msgs[end]):
                 if old in seen or any(old in _shown(x) for _, pair in back.values() for x in pair):
@@ -734,10 +786,12 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         window = lead + window
         start, led = i, len(lead)
         _mark_blind_edits(window)
-        protected = any(fnmatch.fnmatch(str(meta.get("model") or "").strip().lower(), str(p).lower())
-                        for p in (cfg.get("protected_models") or []))
-        _mark_weak_turns(window, protected=protected)
+        _mark_weak_turns(window, protected)
 
+        for k, m in enumerate(window[led:], start):
+            if m["role"] == "assistant" and not trainable(m, "high"):
+                outcome[k] = m.get("failed") or ("policy" if m.get("context_only") else "no_thinking")
+        cut = 0
         while window:
             effort = "high" if any(trainable(m, "high") for m in window) else "off"
             while len(window) > led and not trainable(window[-1], effort):  # an untrained tail is dead weight
@@ -745,34 +799,43 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             if len(window) <= led or count(window, _tools(window, known), effort) <= cfg["max_tokens"]:
                 break
             window.pop()
+            cut = start + len(window) - led
+            outcome[cut] = "over_token_limit"
         found = len(window) - led
-        i = start + found if found > 0 else max(end, start + 1)
-        if found <= 0 or _breaks_policy(window, meta["source"], rules, model=meta.get("model")):
+        # With nothing to teach before it, a turn that was cut off may still fit with less in front of it (#73)
+        i = start + found if found > 0 else max(cut or end, start + 1)
+        if found <= 0:
             continue
         for m in window:
             if m["role"] == "assistant":
                 m["train"] = trainable(m, effort)
         trained_turns = [m for m in window if m.get("train", False)]
         substantial = sum(len(json.dumps(m, ensure_ascii=False)) for m in trained_turns) >= 2000
-        if resumed and len(trained_turns) < cfg["min_resumed_turns"] and not (protected and trained_turns) and not substantial:
+        taught = [k for k, m in enumerate(window[led:], start) if m.get("train")]
+        if resumed and len(trained_turns) < cfg["min_resumed_turns"] and not any(map(protected, trained_turns)) and not substantial:
+            outcome.update(dict.fromkeys(taught, "too_few_turns"))
             continue  # too little to teach for this resumed window; keep scanning later windows (#37)
+        model = Counter(map(writer, trained_turns)).most_common(1)[0][0]
         window = _with_known_results(window)
         for m in window:
-            m.pop("context_only", None)
-            m.pop("failed", None)
+            for mark in ("context_only", "failed", "model"):
+                m.pop(mark, None)
         tools = _tools(window, known)
         kind, tokens = _slice(window, use, rules, meta["source"]), count(window, tools, effort)
-        if kind == "trivial" and tokens > cfg["trivial_max_tokens"]:
-            continue
         first_user = next((m["content"] for m in window if m["role"] == "user"), "")
-        if SKIP_PROMPT_RE.search(first_user) or (meta["source"] == "qwen4-self" and TANK_PROMPT_RE.search(first_user)):
+        if (kind == "trivial" and tokens > cfg["trivial_max_tokens"] or SKIP_PROMPT_RE.search(first_user)
+                or meta["source"] == "qwen4-self" and TANK_PROMPT_RE.search(first_user)):
+            outcome.update(dict.fromkeys(taught, "not_a_task"))
             continue
+        outcome.update(dict.fromkeys(taught, "taught"))
         examples.append({
             "messages": window, "tools": tools, "reasoning_effort": effort,
-            "metadata": {"source": meta["source"], "model": meta["model"], "session": session,
-                         "weight": meta["model_weight"], "slice": kind,
+            "metadata": {"source": meta["source"], "model": model, "session": session,
+                         "weight": meta["model_weight"] if model == meta["model"] else norm.get_model_weight(meta["source"], model, rules),
+                         "slice": kind,
                          "tokens": tokens},
         })
+    outcomes.update((writer(source_msgs[k]), reason) for k, reason in outcome.items())
     return examples
 
 
@@ -905,12 +968,10 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
 
     room = {e["metadata"]["session"]: cfg.get("max_session_share", 1.0) * cfg["target_tokens"] for e in pool}
     max_per_prompt = cfg.get("max_examples_per_prompt")
-    protected_pats = [str(p).lower() for p in (cfg.get("protected_models") or [])]
     prompt_counts: dict[str, int] = {}
 
     def _is_protected(e: dict[str, Any]) -> bool:
-        m = str((e.get("metadata") or {}).get("model") or "").strip().lower()
-        return bool(m and protected_pats and any(fnmatch.fnmatch(m, pat) for pat in protected_pats))
+        return _is_protected_model((e.get("metadata") or {}).get("model"), cfg)
 
     def _opening_prompt_key(e: dict[str, Any]) -> str:
         for m in e.get("messages") or []:
@@ -1184,8 +1245,9 @@ def _start_worker(config: Path, tokenizer: Path, catalog: Catalog) -> None:
     _worker.update(rules=_rules(config), count=qwen4_counter(tokenizer), catalog=catalog)
 
 
-def _build_line(line: str) -> list[dict[str, Any]]:
-    return build_examples(json.loads(line), _worker["rules"], _worker["count"], _worker["catalog"])
+def _build_line(line: str) -> tuple[list[dict[str, Any]], Counter]:
+    outcomes: Counter = Counter()
+    return build_examples(json.loads(line), _worker["rules"], _worker["count"], _worker["catalog"], outcomes), outcomes
 
 
 def main() -> int:
@@ -1202,11 +1264,12 @@ def main() -> int:
     rules = load_rules(args.config)
 
     catalog = _catalog(args.inputs, rules["examples"]["declared_tools"], rules)
-    pool, seen = [], set()
+    pool, seen, outcomes = [], set(), Counter()
     with ProcessPoolExecutor(args.workers, initializer=_start_worker, initargs=(args.config, args.tokenizer, catalog)) as workers:
         for path in args.inputs:
             with path.open(encoding="utf-8") as f:
-                for examples in workers.map(_build_line, f, chunksize=1):
+                for examples, counted in workers.map(_build_line, f, chunksize=1):
+                    outcomes.update(counted)
                     for e in examples:
                         key = hashlib.sha256(json.dumps(e["messages"], sort_keys=True).encode()).digest()
                         if key not in seen:
@@ -1227,7 +1290,10 @@ def main() -> int:
     if example_counts is not None:
         manifest["examples_input"] = example_counts
     manifest["inputs"] = describe_inputs(args.inputs, args.examples)
-    manifest.update(available=available, trained_turns=sum(turns), untrained_turns=len(turns) - sum(turns),
+    turn_outcomes: dict[str, dict[str, int]] = defaultdict(dict)
+    for (model, reason), n in outcomes.most_common():
+        turn_outcomes[model][reason] = n
+    manifest.update(turn_outcomes=turn_outcomes, available=available, trained_turns=sum(turns), untrained_turns=len(turns) - sum(turns),
                     effort=dict(Counter(e["reasoning_effort"] for e in train)),
                     rules_sha256=hashlib.sha256(args.config.read_bytes()).hexdigest())
     args.out.mkdir(parents=True, exist_ok=True)
