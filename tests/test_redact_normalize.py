@@ -717,9 +717,9 @@ def test_cjk_leakage_filter_drops_stray_cjk_on_non_chinese_prompt(tmp_path: Path
     out = mod.normalize_antigravity_file(ag_fp, rules, stats)
     assert len(out) == 1
     asst_msgs = [m for m in out[0]["messages"] if m["role"] == "assistant"]
-    assert len(asst_msgs) == 1
-    assert "All 8 tests passed." in asst_msgs[0]["content"]
-    assert stats["dropped_cjk_leakage"] == 1
+    assert [m["content"] for m in asst_msgs] == ["Tests passed.", "All 8 tests passed."]
+    assert [m.get("context_only", False) for m in asst_msgs] == [True, False]  # shown to the later turns, never taught (#74)
+    assert stats["untaught_cjk_leakage"] == 1 and stats["dropped_cjk_leakage"] == 0
 
 
 def test_loop_filter_keeps_long_plan_and_truncates_20k_tool_result():
@@ -846,6 +846,34 @@ def test_one_or_two_self_check_words_are_not_a_loop():
         assert 300 <= len(text) < 420
         assert mod.analyze_thinking_quality(text, rules)["is_redundant_loop"] is False
     assert mod.analyze_thinking_quality(thought.format("Wait. Actually, wait."), rules)["is_redundant_loop"] is True
+
+
+def _claude_session(path: Path, *turns: tuple[str, str, str]) -> Path:
+    """A Claude Code log with one Bash call per (model, thinking, command)."""
+    lines = [{"type": "user", "message": {"content": "Build the hotel page and check it."}}]
+    for i, (model, thinking, command) in enumerate(turns):
+        lines.append({"type": "assistant", "message": {"id": f"msg_{i}", "model": model, "content": [
+            {"type": "thinking", "thinking": thinking}, {"type": "tool_use", "id": f"tc_{i}", "name": "Bash", "input": {"command": command}}]}})
+        lines.append({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": f"tc_{i}", "content": f"out {i}"}]}})
+    path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in lines), encoding="utf-8")
+    return path
+
+
+def test_a_turn_of_another_model_than_the_first_says_so(tmp_path: Path):
+    """A session that starts on Opus 5.5 and goes on with Fable 5.2 was judged as Opus 5.5 to its end (#74)."""
+    mod = load_norm_module()
+    fp = _claude_session(tmp_path / "s.jsonl", ("claude-opus-5-5", "Look first.", "ls"), ("claude-fable-5-2", "Now build.", "make"))
+    [rec] = mod.normalize_claude_file(fp, load_rules(), mod.new_manifest_stats())
+    assert rec["metadata"]["model"] == "claude-opus-5-5"
+    assert [m.get("model") for m in rec["messages"] if m["role"] == "assistant"] == [None, "claude-fable-5-2"]
+
+
+def test_a_turn_that_quotes_cjk_keeps_its_call_and_its_result(tmp_path: Path):
+    mod = load_norm_module()
+    fp = _claude_session(tmp_path / "s.jsonl", ("claude-fable-5-2", "The sign reads ホテル.", "make sign"), ("claude-fable-5-2", "Check it.", "make check"))
+    [rec] = mod.normalize_claude_file(fp, load_rules(), mod.new_manifest_stats())
+    assert [m["role"] for m in rec["messages"]] == ["user", "assistant", "tool", "assistant", "tool"]
+    assert [m.get("context_only", False) for m in rec["messages"] if m["role"] == "assistant"] == [True, False]
 
 
 def test_cjk_leakage_filter_also_sees_hangul_and_kana(tmp_path: Path):

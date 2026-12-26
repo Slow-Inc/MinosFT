@@ -841,6 +841,28 @@ def test_a_large_turn_gets_the_room_its_history_would_take(rules):
     assert all(shown(e["messages"]) <= 700 for e in examples)
 
 
+def test_each_turn_is_judged_by_the_model_that_wrote_it(rules):
+    """Two sessions went from Opus 5.5 to Fable 5.2, whose 383 turns then lost their thinking and their weight (#74)."""
+    rules["examples"]["max_tokens"] = 400
+    rec = record(user(), call(0, think="ดูไฟล์ก่อน"), result(0), *[
+        m for i in (1, 2, 3) for m in (named(i, "Bash", think=f"รันขั้นที่ {i}", command=f"step{i}") | {"model": "claude-fable-5-2"}, result(i))])
+    rec["metadata"].update(model="claude-opus-5-5", model_weight=1.0)
+    [ex] = build(rec, rules)
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [False, True, True, True]
+    assert ex["metadata"]["model"] == "claude-fable-5-2"
+    assert ex["metadata"]["weight"] == fr.norm.get_model_weight("claude", "claude-fable-5-2", rules) > 1.0
+    assert not {"model", "context_only", "failed"} & {k for m in ex["messages"] for k in m}
+
+
+def test_a_context_only_turn_of_the_log_is_shown_and_not_taught(rules):
+    rules["examples"]["max_tokens"] = 400
+    msgs = [user(), named(1, "Bash", think="the sign reads ホテル", command="make sign") | {"context_only": True}, result(1, "made it"),
+            named(2, "Bash", command="make check"), result(2), say("done", "ok")]
+    [ex] = build(record(*msgs), rules)
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [False, True, True]
+    assert ex["messages"][2]["content"] == "made it" and not any("context_only" in m for m in ex["messages"])
+
+
 def test_opus_5_5_is_a_protected_teacher_without_the_right_to_write_thai(rules):
     """Developer, 2026-12-26: all of a long task of Fable 5.2, Opus 5.6 and Opus 5.5 is used, however long it is (#73)."""
     rules["examples"].update(max_tokens=700, max_session_share=0.0001, target_tokens=100000, max_examples_per_prompt=1, max_overlap=1.0)
@@ -1148,7 +1170,7 @@ def test_gap_window_allows_shell_file_writes_and_normalizes_urlencoded_bench_pat
         say("done", "ok"),
     ]
     cleaned = [fr._clean(m, "claude", rules, lambda s: s, []) for m in window]
-    fr._mark_weak_turns(cleaned, protected=True)
+    fr._mark_weak_turns(cleaned, lambda m: True)
     # Turn 1 (shell write with heredoc) must NOT be flagged failed; Turn 2 (shell read of unseen file in gap window) MUST be flagged failed
     assert not cleaned[2].get("failed")
     assert cleaned[4].get("failed")

@@ -220,7 +220,7 @@ def _strip_sigs(value: Any) -> Any:
 
 def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable[[str], str], quoted: list[str],
            model: str | None = None) -> dict[str, Any]:
-    """One message in the form the Qwen4 template takes. `quoted`: text that edits replace. `model`: who wrote it."""
+    """One message in the form the Qwen4 template takes. `quoted`: text that edits replace. `model`: of the turns that name none."""
     text = json.dumps(m, ensure_ascii=False)
     text, tokens = CONTROL_RE.subn(r"<|\1 |>", text) if "<|" in text else (text, 0)
     text, tags = TEMPLATE_TAG_RE.subn(r"<\1\2 >", text) if "<" in text else (text, 0)
@@ -246,7 +246,7 @@ def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable
         if trimmed.strip():
             m["content"] = trimmed
     thinking = m.get("reasoning_content") or ""
-    if m["role"] == "assistant" and (HEADLINES_RE.fullmatch(thinking) or norm.should_drop_thai_prose(source, thinking, rules, model=model)):
+    if m["role"] == "assistant" and (HEADLINES_RE.fullmatch(thinking) or norm.should_drop_thai_prose(source, thinking, rules, model=m.get("model", model))):
         m["reasoning_content"] = ""
     if m["role"] == "tool":
         m["content"] = _tool_text(m["content"])
@@ -373,7 +373,7 @@ def _has_restated_paragraph(thinking: str) -> bool:
     return False
 
 
-def _mark_weak_turns(window: list[dict[str, Any]], *, protected: bool = False) -> None:
+def _mark_weak_turns(window: list[dict[str, Any]], protected: Callable[[dict[str, Any]], bool] = lambda m: False) -> None:
     """Turns that stay as context but would teach a bad habit: to wait, to repeat, to guess a path, to describe a picture it cannot see."""
     seen, last, pictures, blind = "", set(), set(), False
     gap = any(m["content"] == OMITTED for m in window)
@@ -404,7 +404,7 @@ def _mark_weak_turns(window: list[dict[str, Any]], *, protected: bool = False) -
             visual_claim = bool(VISUAL_CLAIM_RE.search(m["content"] + "\n" + (m.get("reasoning_content") or "")))
             thinking = (m.get("reasoning_content") or "").strip()
             bloated_readonly = (
-                not protected and not m["content"].strip() and bool(calls) and len(thinking) > BLOAT_THINK_CHARS
+                not protected(m) and not m["content"].strip() and bool(calls) and len(thinking) > BLOAT_THINK_CHARS
                 and all(_is_readonly_call(c) for c in calls)
             )
             restated_loop = _has_restated_paragraph(thinking)
@@ -495,7 +495,7 @@ def _one_turn_each(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 joined[-1] = m
             else:
                 both = {key: "\n\n".join(x[key] for x in (last, m) if x.get(key)) for key in ("content", "reasoning_content")}
-                joined[-1] = m | both
+                joined[-1] = m | both | ({"context_only": True} if last.get("context_only") else {})
         else:
             joined.append(m)
     return joined
@@ -592,7 +592,7 @@ def _slice(messages: list[dict[str, Any]], use: str, rules: dict[str, Any], sour
     return "planning" if max(map(len, thinking)) > rules["examples"]["planning_min_chars"] else "tool"
 
 
-def _mark_policy_breaks(messages: list[dict[str, Any]], source: str, rules: dict[str, Any], model: str | None = None) -> list[dict[str, Any]]:
+def _mark_policy_breaks(messages: list[dict[str, Any]], source: str, rules: dict[str, Any], model: str) -> list[dict[str, Any]]:
     """A turn in a language its source must not teach stays as context; the turns around it are still taught (#73)."""
     prompt, marked = "", []
     for m in messages:
@@ -602,7 +602,7 @@ def _mark_policy_breaks(messages: list[dict[str, Any]], source: str, rules: dict
             reports = [c["function"]["arguments"].get("message", "") for c in m.get("tool_calls") or []
                        if c["function"]["name"] == "SubagentHandback" and isinstance(c["function"]["arguments"], dict)]
             text = "\n".join(t for t in (m["content"], *reports) if isinstance(t, str) and t)
-            if (norm.should_drop_thai_prose(source, text, rules, model=model)
+            if (norm.should_drop_thai_prose(source, text, rules, model=m.get("model", model))
                     or norm.has_cjk_leakage(f"{m.get('reasoning_content') or ''}\n{text}", prompt, rules)):
                 m = m | {"failed": True}
         marked.append(m)
@@ -612,7 +612,7 @@ def _mark_policy_breaks(messages: list[dict[str, Any]], source: str, rules: dict
 def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, catalog: Catalog | None = None) -> list[dict[str, Any]]:
     cfg, meta = rules["examples"], record["metadata"]
     source_msgs = _with_known_results(_one_turn_each(_portable(record["messages"], meta["source"], rules)))
-    source_msgs = _mark_policy_breaks(source_msgs, meta["source"], rules, meta.get("model"))
+    source_msgs = _mark_policy_breaks(source_msgs, meta["source"], rules, meta["model"])
     if not source_msgs or meta.get("training_use") == "language_only" and (
             len(_request(source_msgs[0]["content"])) < cfg["min_anchor_chars"] or any(FLATTERY_RE.search(m["content"]) for m in source_msgs[1:])):
         return []
@@ -632,14 +632,14 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
     clean_cache: dict[tuple[int, bool], dict[str, Any]] = {}
 
     def clean(m: dict[str, Any]) -> dict[str, Any]:
-        return _clean(m, meta["source"], rules, hide, quoted, meta.get("model"))
+        return _clean(m, meta["source"], rules, hide, quoted, meta["model"])
 
     def clean_at(k: int, cleared: bool = False) -> dict[str, Any]:
         key = (k, cleared)
         cached = clean_cache.get(key)
         if cached is None:
             msg = source_msgs[k] | {"content": CLEARED} if cleared else source_msgs[k]
-            cached = _clean(msg, meta["source"], rules, hide, quoted, meta.get("model"))
+            cached = _clean(msg, meta["source"], rules, hide, quoted, meta["model"])
             clean_cache[key] = cached
         return dict(cached)
 
@@ -694,6 +694,10 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         if count(past_short) <= room:
             return past_short
         return _fit_suffix(past_short, 1)
+
+    def protected(m: dict[str, Any]) -> bool:
+        model = m.get("model", meta["model"]).strip().lower()
+        return any(fnmatch.fnmatch(model, p.lower()) for p in cfg.get("protected_models") or [])
 
     def trainable(m: dict[str, Any], effort: str) -> bool:
         """Not the reply a short request refers to, not a failed action, and not a turn whose thinking the log lost."""
@@ -757,9 +761,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         window = lead + window
         start, led = i, len(lead)
         _mark_blind_edits(window)
-        protected = any(fnmatch.fnmatch(str(meta.get("model") or "").strip().lower(), str(p).lower())
-                        for p in (cfg.get("protected_models") or []))
-        _mark_weak_turns(window, protected=protected)
+        _mark_weak_turns(window, protected)
 
         while window:
             effort = "high" if any(trainable(m, "high") for m in window) else "off"
@@ -777,12 +779,14 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
                 m["train"] = trainable(m, effort)
         trained_turns = [m for m in window if m.get("train", False)]
         substantial = sum(len(json.dumps(m, ensure_ascii=False)) for m in trained_turns) >= 2000
-        if resumed and len(trained_turns) < cfg["min_resumed_turns"] and not (protected and trained_turns) and not substantial:
+        if resumed and len(trained_turns) < cfg["min_resumed_turns"] and not any(map(protected, trained_turns)) and not substantial:
             continue  # too little to teach for this resumed window; keep scanning later windows (#37)
+        writers = Counter(m.get("model", meta["model"]) for m in trained_turns)
+        model = writers.most_common(1)[0][0] if writers else meta["model"]
         window = _with_known_results(window)
         for m in window:
-            m.pop("context_only", None)
-            m.pop("failed", None)
+            for mark in ("context_only", "failed", "model"):
+                m.pop(mark, None)
         tools = _tools(window, known)
         kind, tokens = _slice(window, use, rules, meta["source"]), count(window, tools, effort)
         if kind == "trivial" and tokens > cfg["trivial_max_tokens"]:
@@ -792,8 +796,9 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             continue
         examples.append({
             "messages": window, "tools": tools, "reasoning_effort": effort,
-            "metadata": {"source": meta["source"], "model": meta["model"], "session": session,
-                         "weight": meta["model_weight"], "slice": kind,
+            "metadata": {"source": meta["source"], "model": model, "session": session,
+                         "weight": meta["model_weight"] if model == meta["model"] else norm.get_model_weight(meta["source"], model, rules),
+                         "slice": kind,
                          "tokens": tokens},
         })
     return examples

@@ -109,7 +109,7 @@ Case-insensitive glob matching (`fnmatch`). Check **global denylist FIRST** — 
 
 - Regex: `(?:[\u4E00-\u9FFF]|[\u3400-\u4DBF])` (CJK Unified Ideographs + Extension A).
 - Check `f"{reasoning_content}\n{content}"` on every assistant turn.
-- If CJK characters appear AND the most recent `user` prompt does **not** contain CJK characters, **drop the assistant turn** and increment `dropped_cjk_leakage`.
+- If CJK characters appear AND the most recent `user` prompt does **not** contain CJK characters, keep the assistant turn with `context_only: true`, so that it is shown but never taught, and increment `untaught_cjk_leakage` (#74). A language-only pair is dropped and counted as `dropped_cjk_leakage`.
 
 ### 3.4 Progressive Reasoning Loop Filter (NO Flat Length Cap)
 
