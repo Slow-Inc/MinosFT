@@ -1,7 +1,7 @@
 """Labels must cover assistant text only: tool results are their own turns in the Qwen4 template (#12)."""
 import pytest
 
-from train.chat_mask import ADAPTER_MODULES, IGNORE, adapters, assistant_labels, encode, one_pad_each, picture_faults, picture_pads
+from train.chat_mask import ADAPTER_MODULES, IGNORE, adapters, assistant_labels, encode, picture_faults, picture_pads, picture_types
 
 START, END, NL = 1, 2, 3
 SYSTEM, USER, ASSISTANT, TOOL = 10, 11, 12, 13
@@ -160,10 +160,19 @@ def test_a_picture_that_is_not_the_file_that_was_recorded_is_reported(tmp_path):
     assert picture_faults(shows(("a.jpg", 64, 64), ("b.jpg", 96, 80)), tmp_path) == ["a.jpg: 96x80 on disk, 64x64 recorded", "b.jpg: no file"]
 
 
-def test_the_ids_that_the_processor_takes_hold_one_pad_for_each_picture():
-    """The model's processor expands the pads itself and refuses ids that are expanded already (#100)."""
+def test_the_pads_of_a_picture_are_marked_as_picture_tokens_and_the_text_is_not():
+    """The model places a picture's tokens by `mm_token_type_ids` and refuses pictures without them (#100)."""
     PAD, OPEN, SHUT = 7, 8, 9
-    assert one_pad_each([1, OPEN, PAD, PAD, PAD, SHUT, 2, OPEN, PAD, SHUT, OPEN, PAD, PAD, SHUT, 3], PAD) == [1, OPEN, PAD, SHUT, 2, OPEN, PAD, SHUT, OPEN, PAD, SHUT, 3]
+    ids = [1, OPEN, PAD, PAD, PAD, PAD, SHUT, 2, OPEN, PAD, PAD, SHUT, 3]
+    assert picture_types(ids, PAD, [[1, 4, 4], [1, 2, 4]]) == [0, 0, 1, 1, 1, 1, 0, 0, 0, 1, 1, 0, 0]
+
+
+@pytest.mark.parametrize("grids", [[[1, 4, 4], [1, 2, 6]], [[1, 4, 4]], [[1, 4, 4], [1, 2, 4], [1, 2, 2]]])
+def test_pads_that_are_not_those_the_image_processor_made_of_the_pictures_stop_the_step(grids):
+    """Four vision patches are one pad. Features of another length than the pads would be an error deep in the model."""
+    PAD, OPEN, SHUT = 7, 8, 9
+    with pytest.raises(ValueError, match=r"\[4, 2\]"):
+        picture_types([1, OPEN, PAD, PAD, PAD, PAD, SHUT, 2, OPEN, PAD, PAD, SHUT, 3], PAD, grids)
 
 
 def test_an_adapter_outside_the_text_model_is_named_and_not_counted():

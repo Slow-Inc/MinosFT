@@ -12,4 +12,5 @@ Engineering reports, registers, post-mortems, and scan provenance caches. Status
 | `2026-12-24-merge-rounding.md` | SNAPSHOT | Post-mortem: nearest-step Q8_0 merge dropped the first trained adapter (#12) |
 | `2026-12-26-redaction-after-word-boundary-escape.md` | SNAPSHOT | Post-mortem: `02` did not redact a value right after the `\b` of a quoted regular expression (#88) |
 | `2026-12-26-path-list-masking.md` | SNAPSHOT | Post-mortem: `02` masked only the first path of a list of paths, and no path with sed-escaped separators (#98) |
+| `2026-12-26-probe-stack-and-collator.md` | SNAPSHOT | Post-mortem: the training loader for pictures could not have run on the rented machine: transformers pin, processor call, `mm_token_type_ids`, and a local tokenizer that is not the model's (#100) |
 | `survey-manifest/README.md` | LIVING | Provenance cache index so future scans skip unchanged sources |

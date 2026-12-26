@@ -2,6 +2,9 @@
 
     python -m train.check_dataset TOKENIZER_DIR MAX_TOKENS FILE.jsonl ... [--images DIR]
 
+TOKENIZER_DIR holds `tokenizer.json` and `chat_template.jinja` of the `tokenizer-compat/` folder in the model's repository:
+the files that the training run loads (`chat_mask.load_tokenizer`).
+
 A picture counts for the pads that the model's processor makes of it. With --images, each one must also be a file of the
 recorded size in that folder: the trainer reads it there, and another size would be another number of pads (#100).
 """
@@ -13,9 +16,7 @@ import statistics
 import sys
 from pathlib import Path
 
-from transformers import PreTrainedTokenizerFast
-
-from train.chat_mask import IGNORE, encode, picture_faults
+from train.chat_mask import IGNORE, encode, load_tokenizer, picture_faults
 
 HEAD = 384  # --shell-head of the training run
 
@@ -25,8 +26,7 @@ def main() -> None:
     images = Path(argv.pop(argv.index("--images") + 1)) if "--images" in argv else None
     argv = [a for a in argv if a != "--images"]
     folder, limit = Path(argv[0]), int(argv[1])
-    tok = PreTrainedTokenizerFast(tokenizer_file=str(folder / "tokenizer.json"),
-                                  chat_template=(folder / "chat_template.jinja").read_text(encoding="utf-8"))
+    tok = load_tokenizer(folder)
     vision = {tok.convert_tokens_to_ids(t) for t in ("<|vision_start|>", "<|image_pad|>", "<|vision_end|>")}
     for path in map(Path, argv[2:]):
         lengths, trained, pictures, pads = [], [], 0, 0

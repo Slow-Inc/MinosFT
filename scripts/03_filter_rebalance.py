@@ -1503,10 +1503,7 @@ def describe_code(root: Path = ROOT) -> dict[str, Any]:
 
 
 def qwen4_counter(folder: Path) -> Count:
-    from transformers import PreTrainedTokenizerFast
-
-    template = (folder / "chat_template.jinja").read_text(encoding="utf-8")
-    tok = PreTrainedTokenizerFast(tokenizer_file=str(folder / "tokenizer.json"), chat_template=template)
+    tok = chat_mask.load_tokenizer(folder)  # the files of the dataset check and of the training run
 
     def count(messages: list[dict[str, Any]], tools: list | None = None, effort: str = "off") -> int:
         text = tok.apply_chat_template(messages, tools=tools or None, reasoning_effort=effort, tokenize=False)

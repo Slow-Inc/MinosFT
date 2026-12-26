@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from itertools import groupby
 
 IGNORE = -100
 PATCH = 32  # pixels of one picture token along each side: a vision patch of 16, merged 2 x 2
@@ -106,9 +107,18 @@ def adapters(trained: list[str]) -> tuple[dict[str, int], list[str]]:
     return dict(kinds), [n for n in trained if ".language_model." not in n]
 
 
-def one_pad_each(ids: list[int], pad: int) -> list[int]:
-    """The ids with one pad where a picture stands, as the model's processor takes them before it expands the pads itself."""
-    return [x for n, x in enumerate(ids) if x != pad or n == 0 or ids[n - 1] != pad]
+def picture_types(ids: list[int], pad: int, grids: list[list[int]]) -> list[int]:
+    """`mm_token_type_ids` of an example: 1 on the pads of a picture and 0 on text, as the model's processor marks them (#100).
+
+    `grids` is `image_grid_thw` of the model's image processor: frames, rows and columns of vision patches for each
+    picture, and four patches are one pad. Pads in the ids that are not those of the grids raise: the picture features
+    would not fit them.
+    """
+    runs = [len(list(run)) for is_pad, run in groupby(ids, lambda x: x == pad) if is_pad]
+    made = [t * h * w // 4 for t, h, w in grids]
+    if runs != made:
+        raise ValueError(f"pads of each picture in the ids: {runs}; made by the image processor: {made}")
+    return [int(x == pad) for x in ids]
 
 
 def picture_faults(example: dict, folder) -> list[str]:
@@ -135,6 +145,21 @@ def with_picture_blocks(m: dict) -> dict:
         return m
     return {k: v for k, v in m.items() if k != "images"} | {
         "content": [{"type": "text", "text": m["content"]}, *({"type": "image"} for _ in m["images"])]}
+
+
+def load_tokenizer(folder):
+    """The tokenizer and chat template in `folder`: the `tokenizer-compat/` files of the model's repository.
+
+    Those files split text as the model's own tokenizer does. A tokenizer converted from elsewhere split 3 of the 6,590
+    Thai texts of a validation set otherwise, so the local check and the training run both load the files here.
+    """
+    from pathlib import Path
+
+    from transformers import PreTrainedTokenizerFast  # not needed by the tests, which have their own tokenizer
+
+    folder = Path(folder)
+    return PreTrainedTokenizerFast(tokenizer_file=str(folder / "tokenizer.json"),
+                                   chat_template=(folder / "chat_template.jinja").read_text(encoding="utf-8"))
 
 
 def encode(example: dict, tok, head: int | None = None, thinking: bool = True, shell_head: int | None = None) -> dict[str, list[int]]:
