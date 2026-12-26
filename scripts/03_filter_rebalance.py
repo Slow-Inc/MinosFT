@@ -1242,7 +1242,7 @@ def merge_examples(pool: list[dict[str, Any]], given: Iterable[dict[str, Any]], 
             counts["template_tag"] += 1
             continue
         # _clean() removes this thinking, but a given example skips it (#86)
-        if not _teaches_thinking(model, rules["examples"]) and any(m.get("train") and m.get("reasoning_content") for m in e["messages"]):
+        if any(m.get("reasoning_content") and not _teaches_thinking(m.get("model", model), rules["examples"]) for m in e["messages"]):
             counts["thinking_not_taught"] += 1
             continue
         key = _prompt_key(e)

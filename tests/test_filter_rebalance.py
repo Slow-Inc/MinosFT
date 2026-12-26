@@ -1954,6 +1954,20 @@ def test_a_given_example_with_thinking_of_a_model_outside_thinking_models_is_ref
     assert (counts["thinking_not_taught"], counts["replaced"], counts["added"]) == (1, 0, 1)
 
 
+def test_a_given_example_that_only_shows_such_thinking_as_context_is_refused_too(rules):
+    """The thinking of a model outside thinking_models is not shown either, whoever the example is labelled as."""
+    rules["examples"]["thinking_models"] = ["claude-*"]
+    shown = built(think="a long plan", effort="high")
+    shown["metadata"]["model"] = "gemini-4-carbon-enterprise"
+    for m in shown["messages"]:
+        m["train"] = False
+    mixed = built(think="a long plan", effort="high", prompt="another task entirely")
+    mixed["metadata"]["model"] = "claude-opus-5-6"
+    next(m for m in mixed["messages"] if m.get("reasoning_content"))["model"] = "gemini-4-neon-medium"
+    merged, counts = fr.merge_examples([], [shown, mixed], rules, count)
+    assert (merged, counts["thinking_not_taught"], counts["added"]) == ([], 2, 0)
+
+
 def test_cjk_in_thinking_that_is_not_taught_does_not_cost_the_answer(rules):
     """The leak is in text that is removed, so the answer is clean language data; in taught thinking it still fails the turn."""
     rules["examples"]["thinking_models"] = ["claude-*"]
