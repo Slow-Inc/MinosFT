@@ -21,7 +21,8 @@ def rules():
     r["examples"].update(max_tokens=60, min_anchor_chars=20, max_tool_result_chars=1000, max_session_share=1.0)
     # The rules of #80 are off here and have their own tests: the pools below hold tool-use examples without thinking,
     # many of one session, with token counts that are not those of a tokenizer
-    r["examples"].update(tool_slices_need_thinking=False, min_taught_chars_per_token=0, max_examples_per_session=None)
+    # The rule of #86 is off too: the records here are written by a model named "m"
+    r["examples"].update(tool_slices_need_thinking=False, min_taught_chars_per_token=0, max_examples_per_session=None, thinking_models=None)
     return r
 
 
@@ -1297,7 +1298,7 @@ def test_given_example_replaces_the_pool_example_with_the_same_prompt_and_result
     merged, counts = fr.merge_examples(pool, [built(think="the test imports a.py, so read it", effort="high")], rules, count)
     assert len(merged) == 2
     assert [e["reasoning_effort"] for e in merged if e["messages"][0]["content"] == "please fix the broken test"] == ["high"]
-    assert counts == {"replaced": 1, "added": 0, "duplicate": 0, "over_cap": 0, "invalid": 0, "template_tag": 0}
+    assert counts == {"replaced": 1, "added": 0, "duplicate": 0, "over_cap": 0, "invalid": 0, "template_tag": 0, "thinking_not_taught": 0}
 
 
 def test_given_example_that_rewrites_nothing_in_the_pool_is_added(rules):
@@ -1611,7 +1612,7 @@ def test_slice_min_examples_recalibration_in_config_and_manifest():
 
     r = json.loads(json.dumps(RULES))
     r["examples"].update(target_tokens=1000, max_off_share=0.5, max_session_share=1.0, max_overlap=1.0, validation_share=0.0,
-                         min_taught_chars_per_token=0)  # the token counts below are made up
+                         min_taught_chars_per_token=0, thinking_models=None)  # the token counts and the model below are made up
     r["examples"]["slice_min_examples"] = {"trivial": 3, "language": 2}
     pool = [
         {"messages": [user("high think anchor"), _tool_call(1, "Edit", {"file_path": "a.py"})],
@@ -1883,3 +1884,81 @@ def test_a_short_private_name_inside_a_pattern_is_replaced(rules):
     masked = mask(r"re.compile(r'\bsomch\b', re.I), 'raw_somch': 1, 'sessions/wd_somch_148f.jsonl'")
     assert "somch" not in masked
     assert mask("ribsomch and absomch") == "ribsomch and absomch"  # part of a longer word: not the name
+
+
+# #86: thinking is taught only from the models in examples.thinking_models; any other model is language data
+
+def by(model, *messages):
+    return [m | {"model": model} if m["role"] == "assistant" else m for m in messages]
+
+
+def test_thinking_of_a_model_outside_thinking_models_is_not_taught(rules):
+    rules["examples"]["thinking_models"] = ["claude-*"]
+    msgs = [user()] + by("gemini-4-neon-medium", call(0, "a long plan"), result(0), say("fixed", "sum up"))
+    examples = build(record(*msgs, source="antigravity"), rules)
+    assert [m.get("reasoning_content") for e in examples for m in e["messages"] if m["role"] == "assistant"] == ["", ""]
+    assert [e["reasoning_effort"] for e in examples] == ["off"]
+
+
+def test_a_prose_answer_of_such_a_model_is_still_taught_without_its_thinking(rules):
+    """Gemini 4 is language data: the answer stays, as one written without thinking."""
+    rules["examples"]["thinking_models"] = ["claude-*"]
+    msgs = [user("what is a cache?")] + by("gemini-4-neon-medium", say("A cache keeps answers that were costly to make.", "explain simply"))
+    [ex] = build(record(*msgs, source="antigravity"), rules)
+    assert [(m["content"], m["reasoning_content"], m["train"]) for m in ex["messages"][1:]] == [
+        ("A cache keeps answers that were costly to make.", "", True)]
+    assert (ex["reasoning_effort"], ex["metadata"]["slice"]) == ("off", "trivial")
+
+
+def test_thinking_of_a_model_in_thinking_models_is_taught_as_before(rules):
+    rules["examples"]["thinking_models"] = ["claude-*"]
+    msgs = [user()] + by("claude-opus-5-6", call(0, "read it first"), result(0), say("fixed", "the test passes now"))
+    [ex] = build(record(*msgs), rules)
+    assert [(m["reasoning_content"], m["train"]) for m in ex["messages"] if m["role"] == "assistant"] == [
+        ("read it first", True), ("the test passes now", True)]
+    assert ex["reasoning_effort"] == "high"
+
+
+def test_a_turn_left_out_for_its_model_says_so_in_the_outcomes(rules):
+    """Not `no_thinking`: the log did record the thinking, the rule does not teach it."""
+    rules["examples"].update(thinking_models=["claude-*"], max_tokens=1000)
+    msgs = ([user()] + by("claude-opus-5-6", call(0, "read it first"), result(0)) + by("gemini-4-neon-medium", call(1, "a plan", '{"path": "b.py"}'), result(1))
+            + by("claude-opus-5-6", say("fixed", "the test passes now")))
+    assert outcomes_of(record(*msgs), rules) == {("claude-opus-5-6", "taught"): 2, ("gemini-4-neon-medium", "thinking_not_taught"): 1}
+
+
+def test_a_tool_use_example_of_such_a_model_is_counted_under_its_own_reason(rules):
+    """Acting without a thought is not taught either, so the example leaves the set; the manifest says which rule did it."""
+    pool = [_pooled("claude", 1), _pooled("gemini", 2, effort="off", model="gemini-4-neon-medium"),
+            _pooled("old claude log", 3, effort="off")]
+    train, val, manifest = fr.assemble(pool, _dense_rules(rules, tool_slices_need_thinking=True, thinking_models=["claude-*"]))
+    assert _sessions(train, val) == ["claude"]
+    assert (manifest["left_out"]["thinking_not_taught"], manifest["left_out"]["tool_without_thinking"]) == (1, 1)
+
+
+def test_a_given_example_with_thinking_of_such_a_model_is_refused(rules):
+    """A given example skips _clean(), so the rule is applied to it here; the pool example with the same prompt is kept."""
+    rules["examples"]["thinking_models"] = ["claude-*"]
+    gemini, claude = built(think="a long plan", effort="high"), built(think="read it first", effort="high", prompt="another task entirely")
+    gemini["metadata"]["model"], claude["metadata"]["model"] = "gemini-4-carbon-enterprise", "claude-opus-5-6"
+    merged, counts = fr.merge_examples([built()], [gemini, claude], rules, count)
+    assert [e["reasoning_effort"] for e in merged] == ["off", "high"]
+    assert (counts["thinking_not_taught"], counts["replaced"], counts["added"]) == (1, 0, 1)
+
+
+def test_a_tool_use_example_of_such_a_model_stays_out_when_examples_without_thinking_are_allowed(rules):
+    """Such a model is language data. What keeps its tool use out is this rule, not the one of #80 for thinking."""
+    pool = [_pooled("claude", 1), _pooled("gemini", 2, effort="off", model="gemini-4-neon-medium"),
+            _pooled("old claude log", 3, effort="off")]
+    train, val, manifest = fr.assemble(pool, _dense_rules(rules, tool_slices_need_thinking=False, thinking_models=["claude-*"]))
+    assert _sessions(train, val) == ["claude", "old claude log"]
+    assert manifest["left_out"]["thinking_not_taught"] == 1
+
+
+def test_cjk_in_thinking_that_is_not_taught_does_not_cost_the_answer(rules):
+    """The leak is in text that is removed, so the answer is clean language data; in taught thinking it still fails the turn."""
+    rules["examples"]["thinking_models"] = ["claude-*"]
+    answer = say("A cache keeps answers that were costly to make.", "\u7f13\u5b58 is the word for it")
+    [ex] = build(record(user("what is a cache?"), *by("gemini-4-neon-medium", answer), source="antigravity"), rules)
+    assert [(m["reasoning_content"], m["train"]) for m in ex["messages"] if m["role"] == "assistant"] == [("", True)]
+    assert build(record(user("what is a cache?"), *by("claude-opus-5-6", answer)), rules) == []

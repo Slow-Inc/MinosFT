@@ -29,7 +29,7 @@ sources:
     extra_paths:
       - "~/.gemini/antigravity-cli/brain"
     format: "antigravity_jsonl"
-    description: "Gold-standard progressive thinking and parallel tool-use trajectories (Gemini 4 family: Neon = Argon > Helium > Hydrogen)"
+    description: "Gemini 4 sessions (Neon = Argon > Helium > Hydrogen). Language data since #86: prose answers are taught, thinking is not (examples.thinking_models)"
     model_allowlist:
       - "gemini-4-*"
       - "gemini-helium-*"
@@ -143,8 +143,9 @@ truncation:
     - "api-request-shape"
 
 # Language & prose quality policy:
-# Natural Thai prose comes ONLY from Gemini (antigravity).
-# Drop stiff translation-like Thai prose from Claude/Codex/OpenCode (keep them for tool calls & English technical/recovery turns).
+# Natural Thai prose comes from Gemini 4 (antigravity, gemini_enterprise) and, by model, from Fable 5.2 and Opus 5.6.
+# Thai prose of the other Claude models is dropped (they stay for tool calls and English turns). codex and opencode are
+# disabled sources; their names below have no effect while they are.
 language_policy:
   thai_prose_allowed_sources:
     - "antigravity"
@@ -261,12 +262,18 @@ examples:
   max_examples_per_session: 10
   # Keep-All protected frontier teachers: bypass max_session_share, the per-prompt cap and the single-step cap (still
   # subject to max_overlap dedup). Since #80 they are under max_examples_per_session like every other model.
-  # Opus 5.5 joined on 2026-12-26 (#73): the three are the main teachers of behaviour, so all of a long task is used.
+  # Opus 5.5 joined on 2026-12-26 (#73): the three are the main teachers of behaviour.
   # Its Thai prose stays out (language_policy.thai_prose_allowed_models).
   protected_models:
     - "claude-fable-*"
     - "claude-opus-5-6*"
     - "claude-opus-5-5*"
+  # Models whose thinking is taught (#86). The developer wants no reasoning from any teacher but Claude; Gemini 4 joins
+  # for language. The thinking of a turn by any other model is removed: its prose answer without tools is still taught
+  # (reasoning effort "off"), and its tool-use examples stay out of the set (`left_out.thinking_not_taught` in the
+  # manifest), whatever tool_slices_need_thinking says. Without this key every model's thinking is taught.
+  thinking_models:
+    - "claude-*"
   # Two examples that share more than this of their first taught turn count as copies, and one is left out
   max_overlap: 0.6
   validation_share: 0.10
