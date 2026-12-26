@@ -1,7 +1,7 @@
 """Labels must cover assistant text only: tool results are their own turns in the Qwen4 template (#12)."""
 import pytest
 
-from train.chat_mask import IGNORE, assistant_labels, encode, picture_faults, picture_pads
+from train.chat_mask import IGNORE, assistant_labels, encode, one_pad_each, picture_faults, picture_pads
 
 START, END, NL = 1, 2, 3
 SYSTEM, USER, ASSISTANT, TOOL = 10, 11, 12, 13
@@ -158,3 +158,9 @@ def test_a_picture_that_is_not_the_file_that_was_recorded_is_reported(tmp_path):
     shows = lambda *pictures: {"messages": [{"role": "tool", "content": "", "images": [{"path": p, "width": w, "height": h} for p, w, h in pictures]}]}
     assert picture_faults(shows(("a.jpg", 96, 80)), tmp_path) == []
     assert picture_faults(shows(("a.jpg", 64, 64), ("b.jpg", 96, 80)), tmp_path) == ["a.jpg: 96x80 on disk, 64x64 recorded", "b.jpg: no file"]
+
+
+def test_the_ids_that_the_processor_takes_hold_one_pad_for_each_picture():
+    """The model's processor expands the pads itself and refuses ids that are expanded already (#100)."""
+    PAD, OPEN, SHUT = 7, 8, 9
+    assert one_pad_each([1, OPEN, PAD, PAD, PAD, SHUT, 2, OPEN, PAD, SHUT, OPEN, PAD, PAD, SHUT, 3], PAD) == [1, OPEN, PAD, SHUT, 2, OPEN, PAD, SHUT, OPEN, PAD, SHUT, 3]

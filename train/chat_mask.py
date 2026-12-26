@@ -93,6 +93,11 @@ def epochs_that_fit(minutes: float, seconds_per_token: float, tokens: int, most:
 SHELL_TOOLS = ("Bash", "bash", "PowerShell", "pwsh", "exec_command", "shell_command", "run_command")
 
 
+def one_pad_each(ids: list[int], pad: int) -> list[int]:
+    """The ids with one pad where a picture stands, as the model's processor takes them before it expands the pads itself."""
+    return [x for n, x in enumerate(ids) if x != pad or n == 0 or ids[n - 1] != pad]
+
+
 def picture_faults(example: dict, folder) -> list[str]:
     """The pictures of an example that cannot be shown as recorded: no file in `folder`, or a file of another size."""
     from pathlib import Path

@@ -35,6 +35,8 @@ def main() -> None:
             row = encode(e, tok)
             if n == 0:
                 print(path.name, "ids", hashlib.sha256(json.dumps(row["input_ids"]).encode()).hexdigest())
+            if not pictures and any(m.get("images") for m in e["messages"]):  # --expect-picture-ids of the training run
+                print(path.name, "picture ids", hashlib.sha256(json.dumps(row["input_ids"]).encode()).hexdigest())
             learned = [x for x in row["labels"] if x != IGNORE]
             for thinking in (True, False):  # the short labels of a run must still teach the name of every tool
                 short = tok.decode([x for x in encode(e, tok, thinking=thinking, shell_head=HEAD)["labels"] if x != IGNORE])
