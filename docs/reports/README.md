@@ -13,4 +13,5 @@ Engineering reports, registers, post-mortems, and scan provenance caches. Status
 | `2026-12-26-redaction-after-word-boundary-escape.md` | SNAPSHOT | Post-mortem: `02` did not redact a value right after the `\b` of a quoted regular expression (#88) |
 | `2026-12-26-path-list-masking.md` | SNAPSHOT | Post-mortem: `02` masked only the first path of a list of paths, and no path with sed-escaped separators (#98) |
 | `2026-12-26-probe-stack-and-collator.md` | SNAPSHOT | Post-mortem: the training loader for pictures could not have run on the rented machine: transformers pin, processor call, `mm_token_type_ids`, and a local tokenizer that is not the model's (#100) |
+| `2026-12-27-round-2g-run-h100-nvl.md` | SNAPSHOT | Run record: Round 2g v4 trained for one epoch on an H100 NVL, the merge of its adapter, and the probe speed that was a compile time (#100, #106) |
 | `survey-manifest/README.md` | LIVING | Provenance cache index so future scans skip unchanged sources |

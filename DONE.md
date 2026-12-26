@@ -6,6 +6,22 @@
 
 ---
 
+## Round 2g v4 is trained: one epoch on an H100 NVL, adapter merged on the PC (2026-12-27, #100)
+
+**Why:** the one paid run of Round 2g (PRD #97). The developer asked for the fastest card and added 10 USD of credit.
+
+**What was done:**
+
+- A RunPod H100 NVL for 2 hours 17 minutes: `setup_vm.sh`, a two-step probe with evaluation and export, then `run_lora.py --max-tokens 32768 --offload-layers 0 --epochs 1 --deadline-min 270` with both hashes. The pod was stopped after the output was copied to the PC.
+- The adapter merged into a copy of `UD-Q4_K_XL` with `train/merge_lora_gguf.py` on the PC, 69 seconds.
+- Rules from the mistakes of the run in the vault (`Obsidian-MinosFT/feedback/paid-gpu-run-rules.md`), and #106 for the probe's speed number.
+
+**Validation:** 419 of 419 steps, `RUN_EXIT=0`. Loss on the 81 validation examples 1.4523 before, 1.1676 at step 50, 1.0664 after. 96 minutes of training, 0.00037 s a token, peak 76.03 GiB, the card at 90% or more in 76% of the samples. Merge: all 100 tensors Q8_0 in the base, `change_kept` 0.994 to 1.0005. The account went from 19.57 to 12.40 USD.
+
+**Known limits:** the merged model has not been loaded in Strata and not been evaluated against the base. "12.4 hours and 7.6 USD an epoch on the A40" in the entry below came from a probe step that still compiled and is withdrawn; the speed of the A40 was never measured, so whether it would have been cheaper is not known. Two probes were killed on a wrong guess (about 8 minutes of the pod). Record: `docs/reports/2026-12-27-round-2g-run-h100-nvl.md`.
+
+---
+
 ## The picture loader trains, evaluates and exports on a rented card (2026-12-26, #100)
 
 **Why:** `train/run_lora.py` and `train/setup_vm.sh` had never run on a GPU, and the one paid run of Round 2g must not be the first.
