@@ -3,10 +3,14 @@
     python -u run_lora.py --data $WORK/train.jsonl --val $WORK/val.jsonl --images $WORK/images --out $WORK/train_out --epochs 2 --max-tokens 32768
 
 `--max-tokens` defaults to 16384 and every example must fit: `data/processed_r2g_v4` is built for 32768.
-An example may hold pictures (`images` on a message, files in `--images`). The model's processor makes the picture
-features and expands the pads; the ids it gives must be those that `check_dataset` counted, or the step fails.
+An example may hold pictures (`images` on a message, files in `--images`). The model's image processor makes the picture
+features; the pads they fill must be those that `check_dataset` counted, or the step fails. The tokenizer is the one of
+`check_dataset`: the `tokenizer-compat/` files of the model's repository.
 
-The first steps are the longest examples: run once with --max-steps 2 and its own --out, and a run that cannot fit fails there. The adapter is saved every
+The examples are encoded and checked before the weights are loaded, so that a fault in the data costs no load.
+HF_HOME must be the one that `setup_vm.sh` downloaded to (it prints the line to export), or the weights are fetched again.
+
+The first steps are the longest examples: run once with --max-steps 2 --verify-export and its own --out, and a run that cannot fit, evaluate or export fails there. The adapter is saved every
 `--save-every` steps, and `--resume` continues from the newest saved state. report.json holds every measurement.
 """
 from __future__ import annotations
@@ -21,14 +25,16 @@ import time
 from collections import Counter
 from pathlib import Path
 
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")  # one example a step, and `offload_layers` streams on one card
 from unsloth import FastVisionModel  # must be imported before transformers
 import torch
+from huggingface_hub import snapshot_download
 from PIL import Image
-from transformers import Trainer, TrainerCallback, TrainingArguments
+from transformers import AutoImageProcessor, Trainer, TrainerCallback, TrainingArguments
 from transformers.trainer_utils import get_last_checkpoint
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from chat_mask import ADAPTER_MODULES, IGNORE, adapters, encode, epochs_that_fit, one_pad_each  # noqa: E402
+from chat_mask import ADAPTER_MODULES, IGNORE, adapters, encode, epochs_that_fit, load_tokenizer, picture_faults, picture_types  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--data", type=Path, required=True)
@@ -65,6 +71,60 @@ def save(**new) -> None:
     print("REPORT", json.dumps(new, ensure_ascii=False)[:600], flush=True)
 
 
+# The tokenizer and the image processor are loaded from the model's files here and not taken from the loader of the
+# weights, so that the ids are those of `check_dataset` by construction. Run on transformers 5.27.1, their output is
+# that of transformers' own processor for the model: ids, type ids, picture features and grids.
+text_tok = load_tokenizer(Path(snapshot_download(args.model, allow_patterns=["tokenizer-compat/*"])) / "tokenizer-compat")
+image_processor = AutoImageProcessor.from_pretrained(args.model)
+PAD = text_tok.convert_tokens_to_ids("<|image_pad|>")
+
+
+def rows(path: Path, context_thinking: list[str] | None) -> list[dict]:
+    """None: no thinking is taught, whatever the source. That makes the validation loss the same measure in every run."""
+    out = []
+    for e in map(json.loads, path.open(encoding="utf-8")):
+        r = encode(e, text_tok, args.label_head, context_thinking is not None and e["metadata"]["source"] not in context_thinking, args.shell_head)
+        assert not args.images or not picture_faults(e, args.images), picture_faults(e, args.images)
+        out.append(r | {"pictures": [p["path"] for m in e["messages"] for p in m.get("images") or ()]})
+    assert all(len(r["input_ids"]) <= args.max_tokens and any(x != IGNORE for x in r["labels"]) for r in out)
+    assert args.images or not any(r["pictures"] for r in out), "the examples name pictures: give their folder as --images"
+    return out
+
+
+def collate(batch: list[dict]) -> dict:
+    """One example a step. Its pictures are read here, so that only those of the step are in memory."""
+    [r] = batch
+    if not r["pictures"]:
+        return {k: torch.tensor([r[k]]) for k in ("input_ids", "labels")}
+    features = image_processor(images=[Image.open(args.images / p).convert("RGB") for p in r["pictures"]], return_tensors="pt")
+    types = picture_types(r["input_ids"], PAD, features["image_grid_thw"].tolist())
+    return dict(features) | {"input_ids": torch.tensor([r["input_ids"]]), "labels": torch.tensor([r["labels"]]), "mm_token_type_ids": torch.tensor([types])}
+
+
+# The files of the model's repository could be another revision than the one the dataset was checked with.
+def first_ids(with_picture: bool) -> str:
+    lines = map(json.loads, args.data.open(encoding="utf-8"))
+    e = next(e for e in lines if not with_picture or any(m.get("images") for m in e["messages"]))
+    return hashlib.sha256(json.dumps(encode(e, text_tok)["input_ids"]).encode()).hexdigest()
+
+
+for expected, with_picture in ((args.expect_ids, False), (args.expect_picture_ids, True)):
+    if expected:
+        assert first_ids(with_picture) == expected, f"token ids differ from the local check: {first_ids(with_picture)}"
+
+
+def weighted(data: list[dict]) -> list[dict]:
+    random.Random(3407).shuffle(data)
+    longest = sorted(data, key=lambda r: -len(r["input_ids"]))[: args.accumulate]
+    return longest + [r for r in data if not any(r is x for x in longest)]
+
+
+train, val = weighted(rows(args.data, args.context_thinking)), sorted(rows(args.val, None), key=lambda r: len(r["input_ids"]))[::3]
+with_pictures = next((r for r in train if r["pictures"]), None)
+save(examples=len(train), tokens=sum(len(r["input_ids"]) for r in train),
+     trained_tokens=sum(x != IGNORE for r in train for x in r["labels"]), val_examples=len(val),
+     first_picture_batch=with_pictures and {k: list(v.shape) for k, v in collate([with_pictures]).items()})
+
 assert torch.cuda.is_bf16_supported(including_emulation=False), "fp16 skipped every step at 1,024 tokens on the T4"
 model, tok = FastVisionModel.from_pretrained(model_name=args.model, load_in_4bit=True, offload_layers="auto", max_seq_length=args.max_tokens)
 model = FastVisionModel.get_peft_model(
@@ -87,53 +147,6 @@ save(vram_after_load_gb=round(torch.cuda.memory_allocated() / 2**30, 2), lora_mo
      ngram_table=dict(table) or "no tensor is named ngram_embedding",
      host_ram_gb=round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30, 1))
 assert kinds == ADAPTER_MODULES, f"adapters by kind of module: {kinds}, wanted {ADAPTER_MODULES}"
-text_tok = getattr(tok, "tokenizer", tok)
-PAD = text_tok.convert_tokens_to_ids("<|image_pad|>")
-
-
-def rows(path: Path, context_thinking: list[str] | None) -> list[dict]:
-    """None: no thinking is taught, whatever the source. That makes the validation loss the same measure in every run."""
-    out = []
-    for e in map(json.loads, path.open(encoding="utf-8")):
-        r = encode(e, text_tok, args.label_head, context_thinking is not None and e["metadata"]["source"] not in context_thinking, args.shell_head)
-        out.append(r | {"pictures": [p["path"] for m in e["messages"] for p in m.get("images") or ()]})
-    assert all(len(r["input_ids"]) <= args.max_tokens and any(x != IGNORE for x in r["labels"]) for r in out)
-    assert args.images or not any(r["pictures"] for r in out), "the examples name pictures: give their folder as --images"
-    return out
-
-
-def collate(batch: list[dict]) -> dict:
-    """One example a step. Its pictures are read here, so that only those of the step are in memory."""
-    [r] = batch
-    if not r["pictures"]:
-        return {k: torch.tensor([r[k]]) for k in ("input_ids", "labels")}
-    pictures = [Image.open(args.images / p).convert("RGB") for p in r["pictures"]]
-    features = tok(input_ids=[one_pad_each(r["input_ids"], PAD)], images=pictures, return_tensors="pt")
-    assert features["input_ids"][0].tolist() == r["input_ids"], "the processor made other pads of a picture than check_dataset counted"
-    return dict(features) | {"labels": torch.tensor([r["labels"]])}
-
-
-# The tokenizer here comes with the weights. It must split text exactly as the one the dataset was checked with.
-def first_ids(with_picture: bool) -> str:
-    lines = map(json.loads, args.data.open(encoding="utf-8"))
-    e = next(e for e in lines if not with_picture or any(m.get("images") for m in e["messages"]))
-    return hashlib.sha256(json.dumps(encode(e, text_tok)["input_ids"]).encode()).hexdigest()
-
-
-for expected, with_picture in ((args.expect_ids, False), (args.expect_picture_ids, True)):
-    if expected:
-        assert first_ids(with_picture) == expected, f"token ids differ from the local check: {first_ids(with_picture)}"
-
-
-def weighted(data: list[dict]) -> list[dict]:
-    random.Random(3407).shuffle(data)
-    longest = sorted(data, key=lambda r: -len(r["input_ids"]))[: args.accumulate]
-    return longest + [r for r in data if not any(r is x for x in longest)]
-
-
-train, val = weighted(rows(args.data, args.context_thinking)), sorted(rows(args.val, None), key=lambda r: len(r["input_ids"]))[::3]
-save(examples=len(train), tokens=sum(len(r["input_ids"]) for r in train),
-     trained_tokens=sum(x != IGNORE for r in train for x in r["labels"]), val_examples=len(val))
 
 
 if args.fit:
@@ -183,6 +196,8 @@ if args.max_steps > 1:  # the first step also compiles, so it is left out
     used = train[args.accumulate: args.accumulate * args.max_steps]
     save(seconds_per_token=(step_ends[-1] - step_ends[0]) / sum(len(r["input_ids"]) for r in used))
 save(train_seconds=seconds, peak_gb=round(torch.cuda.max_memory_allocated() / 2**30, 2))
+if args.max_steps > 0 and args.verify_export:  # the full run evaluates: its shortest example, and its longest with pictures
+    save(eval_probe=trainer.evaluate(eval_dataset=[val[0], next((r for r in reversed(val) if r["pictures"]), val[-1])])["eval_loss"])
 if args.max_steps < 0 or args.verify_export:
     model.save_pretrained(str(args.out / "adapter"))
     model.save_pretrained_gguf(str(args.out / "adapter_gguf"), tok, save_method="lora", quantization_method="f16")
