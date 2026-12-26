@@ -39,6 +39,11 @@ Every paper or article that a MinosFT decision relies on is listed here, in the 
 - **Benjamin Marie, "Training, Loading, and Merging QDoRA, QLoRA, and LoftQ Adapters", 2024.** [Article](https://kaitchup.substack.com/p/training-loading-and-merging-qdora)
   - Found (Mistral 7B): merging the adapter into the unquantized model keeps the perplexity. Quantizing again after the merge costs quality, and how much depends on the quantizer: NF4 clearly worse, AWQ only slightly.
   - Read: through a summary. The values are in images and were not read.
+- **Unsloth, "Qwen4" model documentation, section on the Engram table, 2026.** [Documentation](https://unsloth.ai/docs/models/qwen4), and `engram/README.md` of the [model repository](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)
+  - Found: the n-gram table (`per_layer_token_embd.weight`, 128 × 160,003,584 values) is a file of its own, and any quant can be paired with a table of another precision. Relative RMSE against BF16: Q8_0 0.0053, Q5_1 0.0377, IQ4_NL 0.0758. Mean KLD with `UD-Q4_K_XL`: BF16 0.0352, Q8_0 0.0352, Q5_1 0.0358, IQ4_NL 0.0375, so a Q8_0 table lowers it by about 6% and BF16 adds nothing. For inference the table is kept in system RAM or read from disk.
+  - Read: `engram/README.md` verbatim (sizes, RMSE, the two ways to swap a table). The KLD figures are from the documentation page through a summary.
+  - Limits: KLD and RMSE, not a task score by table precision; inference only, nothing on training from the GGUF.
+- **What we did (2026-12-26, #92):** the developer decided that the table is used at Q8_0 in training, the probe and the evaluation.
 - **What we did:** round 1 trains on `UD-Q4_K_XL`, the file that is served. The adapter is also exported unmerged, so it can be merged into another quantization of the same model. Every such merge needs its own evaluation.
 
 ### Merging a small change into quantized weights
