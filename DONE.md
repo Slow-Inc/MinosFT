@@ -6,6 +6,23 @@
 
 ---
 
+## Round 2g v4 is in the private dataset repository, and the older sets are out of it (2026-12-26, #97)
+
+**Why:** a rented machine reads the set from the private Hugging Face dataset repository, and the sets that were there (v2, v3, v3.1) hold 55 to 59 real repository folder names in `cd /d/Github/...` commands, the gap that #98 closed.
+
+**What was done**, after the developer's confirmation:
+
+- Uploaded `v4/train.jsonl`, `v4/val.jsonl`, `v4/manifest.json` and `v4/images/` (the 1,554 pictures that the set uses, 204 MiB in all) in one commit, `c5d3fc349a` in that repository.
+- Removed `v2/`, `v3/` and `v3.1/` there. Before the removal each of their nine files matched the local copy by hash (`data/processed_r2g_v2`, `_v3`, `_v3_1`), and the local copies stay.
+
+**Validation:** the repository is private (read from its record before the upload); 1,557 staged files against the remote listing after it, 0 differ or missing (SHA-256 for large files, the git blob hash for small ones); `train.jsonl` `06ccde9df40a…`, `val.jsonl` `5958623d7ba7…`; a request for `v4/manifest.json` without a token got 401.
+
+**Known limits:** the removed sets are still in the repository's history; squashing it is the developer's decision. `train/setup_vm.sh` does not fetch the set; the command is in `docs/OPEN-WORK-LEDGER.md`. The repository's id is kept out of this public repository.
+
+**Also decided by the developer that day:** the Deepseek Harness schema conversion is left out of this round; a machine is asked for only when it is about to be started (10 USD of credit in all); two memory-vault notes that held text older than `HEAD` in the working tree were restored, and `Obsidian-MinosFT/project/gemini-carbon-planning-only.md` now says that Carbon's thinking is no longer taught (#86).
+
+---
+
 ## Round 2g v4 is built: the first set with pictures, 1,915 examples, 16.4M tokens (2026-12-26, #97, #98, #99, #100)
 
 **Why:** `data/processed_r2g_v3_1` left 1,173 turns untaught because they answer a picture that the example could not show (`blind_picture`), 1,045 of them written by Opus 5.6 and Fable 5.2: the turns where the agent looks at its own screenshot and fixes what it sees. The developer asked for one set with pictures and one paid run on it (PRD #97). A stopped Antigravity session had begun the work; this session finished and checked it.

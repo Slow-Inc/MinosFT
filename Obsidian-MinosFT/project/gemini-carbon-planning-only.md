@@ -1,12 +1,20 @@
 ---
 name: gemini-carbon-planning-only
-description: Gemini 4 Carbon's thinking is used only for multi-step planning; its visible Thai prose (thinking stripped) is fine as language data; collected only via Gemini Enterprise, never generated in Antigravity.
+description: Gemini 4 Carbon is language data without thinking (since 2026-12-26 its thinking is not taught at all, not even for planning); collected only via Gemini Enterprise, never generated in Antigravity.
 type: project
 ---
 
 # Gemini Carbon — thinking for planning only, Enterprise-only
 
 Decided by the developer, 2026-12-24.
+
+> **Superseded in part on 2026-12-26 (#86, [[project/thinking-from-claude-only]]).** The developer
+> wants no reasoning but Claude's, so Carbon's thinking is no longer taught, planning included.
+> What still holds below: Carbon prose without thinking is language data, and Carbon is collected
+> through Gemini Enterprise only. In `data/processed_r2g_v4` (2026-12-26) Carbon gives 118
+> `language` and 109 `trivial` examples and no assistant turn with thinking; `planning_carbon.jsonl`
+> is not among the inputs in its manifest. The two bullets under "How to apply" on planning rows
+> and on `processed_r2g` describe the sets of 2026-12-24, not the current one.
 
 ## The rule
 - **Carbon's thinking is training data only for multi-step planning** (long progressive
