@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export Claude Thai thinking turns for Gemini Enterprise translation and ingest validated results (#27).
+"""Export Claude Thai thinking turns for Gemini Enterprise translation and bring the validated results back (#27, #78).
 
 Validator rule: translate only, never expand — preserves Claude's terse, grounded thinking while removing
 Thai script so 03_filter_rebalance._clean() no longer blanks ~72% of Claude's recorded thinking turns.

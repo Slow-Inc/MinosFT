@@ -167,3 +167,13 @@ def test_apply_writes_every_session_and_changes_only_the_translated_turn(tmp_pat
     written = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
     assert written[0]["messages"][1]["reasoning_content"] == EN_THOUGHT
     assert written[1:] == [untranslated, other_source]
+
+
+def test_translate_session_judges_a_turn_by_the_model_that_wrote_it():
+    """A session may switch models; 03 judges each turn by its own model (#74), and so must the translation."""
+    mod = load_mod()
+    session = _session("claude-opus-5-5", "toolu_1", THAI_THOUGHT)
+    session["messages"][1]["model"] = "claude-opus-5-6"
+    record, stats = mod.translate_session(session, {"toolu_1": EN_THOUGHT}, RULES)
+    assert record["messages"][1]["reasoning_content"] == THAI_THOUGHT
+    assert stats == {"turns_translated": 0, "turns_kept_original": 1}
