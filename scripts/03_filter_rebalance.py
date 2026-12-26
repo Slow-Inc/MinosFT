@@ -111,7 +111,7 @@ CLAUDE_TEMP_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 BENCH_FOLDER_RE = re.compile(
-    r"(?:(?:Opus\s+5\.6|Fable\s+5\.2)(?:\\\\|/|\\)+(?:(?:Underspecified|Awwwards|Frontend|Reasoning)-Benchmark|Benchmark|SWE-Bench-Real)|(?:Underspecified|Awwwards|Frontend|Reasoning|Claude-Creativity)-Benchmark|SWE-Bench-Real)",
+    r"(?:(?:Opus(?:\s|%20)+5\.6|Fable(?:\s|%20)+5\.2)(?:\\\\|/|\\)+(?:(?:Underspecified|Awwwards|Frontend|Reasoning)-Benchmark|Benchmark|SWE-Bench-Real)|(?:Underspecified|Awwwards|Frontend|Reasoning|Claude-Creativity)-Benchmark|SWE-Bench-Real)",
     re.IGNORECASE,
 )
 VISUAL_CLAIM_RE = re.compile(r"จากรูป|ในภาพ|Visual inspection reveals|Formulate options indicate")
@@ -334,6 +334,15 @@ def _is_readonly_call(call: dict[str, Any]) -> bool:
     return False
 
 
+def _is_shell_write(call: dict[str, Any]) -> bool:
+    name = call["function"]["name"]
+    if name not in SHELL_TOOLS and name != "PowerShell":
+        return False
+    args = call["function"]["arguments"]
+    cmd = next((str(args[k]) for k in ("command", "cmd", "CommandLine") if isinstance(args, dict) and args.get(k)), "")
+    return bool(cmd and (WRITE_CMD_RE.search(cmd) or "<<" in cmd))
+
+
 def _has_restated_paragraph(thinking: str) -> bool:
     if len(thinking) <= LOOP_THINK_CHARS:
         return False
@@ -377,7 +386,9 @@ def _mark_weak_turns(window: list[dict[str, Any]], *, protected: bool = False) -
                      if isinstance(v, str) and re.search(r"[\\/]", v)]
             guessed = any(re.split(r"[\\/]", p)[-1].lower() not in seen for p in paths)
             if gap:  # it may have learned of a file in the steps that are gone
-                named = {n.lower() for c in calls if c["function"]["name"] not in WRITE_TOOLS for n in FILE_NAME_RE.findall(json.dumps(c["function"]["arguments"], ensure_ascii=False)[:2000])}
+                named = {n.lower() for c in calls
+                         if c["function"]["name"] not in WRITE_TOOLS and not _is_shell_write(c)
+                         for n in FILE_NAME_RE.findall(json.dumps(c["function"]["arguments"], ensure_ascii=False)[:2000])}
                 guessed |= any(n not in seen for n in named)
             waits = not calls and _is_waiting(m["content"])
             handback = any(c["function"]["name"] == "SubagentHandback" for c in calls) and "subagenthandback" not in seen
