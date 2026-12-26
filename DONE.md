@@ -16,7 +16,9 @@
 - #74 — each turn is judged by the model that wrote it; a turn with CJK leakage is untaught context.
 - #75 — `manifest.json` holds `turn_outcomes`: `taught`, or one reason, for every assistant turn that enters `03`, per model. `taught` is counted before `assemble()` selects.
 
-**Validated:** `python -m pytest tests/ -q` → `396 passed, 1 skipped`. Measured on 191 new logs (SWE-Bench-Real was still running and is not in it), selected set: taught turns 1,580 → 2,025, with thinking 1,445 → 1,960, large writes 451 → 544. On a quarter of the older Claude logs (244 files), before selection: 6,332 → 6,851. The outcomes add up to the turns that went in (4,010 and 8,869). `data/processed_r2g` has **not** been rebuilt.
+**Validated:** `python -m pytest tests/ -q` → `402 passed, 1 skipped`. Measured on 191 new logs (SWE-Bench-Real was still running and is not in it), selected set: taught turns 1,580 → 2,025, with thinking 1,445 → 1,960, large writes 451 → 544. On a quarter of the older Claude logs (244 files), before selection: 6,341 → 6,875. The outcomes add up to the turns that went in (4,010 and 8,853). `data/processed_r2g` has **not** been rebuilt.
+
+**Reviews before the PR:** `/simplify`, `/code-review` (standards and spec), `/security-review` and `/scrutinize` ran. The spec review found three defects of the first version, all fixed before the PR: turns of two models were joined, a fitting request was cut, and a turn behind a too large one was skipped in one case.
 
 **Still not taught:** 6 turns of the new logs are larger than `max_tokens` (32,768) by themselves. `max_off_share` keeps most Opus 5.5 turns out of the selection, because its old logs hold almost no thinking (see the ledger).
 
