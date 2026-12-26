@@ -2294,6 +2294,15 @@ def test_the_turn_after_a_picture_is_taught_when_the_example_holds_the_picture(r
     assert not any("images" in m for m in ex["messages"]) and _critiques([ex]) == {}
 
 
+def test_a_small_picture_costs_the_tokens_that_the_processor_enlarges_it_to(rules):
+    """A picture under 65,536 pixels is enlarged before it is cut into patches: 96 x 80 becomes 72 tokens, not 3 x 3 (#100)."""
+    rules["examples"].update(max_tokens=5000, keep_images=3)
+    shot = _screenshot(0)
+    shot[1]["images"] = [{"path": "icon.jpg", "width": 96, "height": 80}]
+    [ex] = fr.build_examples(record(user("Create the icon and inspect it."), *shot, say("Looks fine now.", "done")), rules, count)
+    assert ex["metadata"]["tokens"] == count(ex["messages"]) + 72 + 2
+
+
 def test_the_pictures_that_a_resumed_turn_answers_are_all_kept(rules):
     """A turn often reads several screenshots at once: 152 turns that answer up to three pictures were held back by a later one."""
     rules["examples"].update(max_tokens=5000, keep_images=2, min_resumed_turns=1)

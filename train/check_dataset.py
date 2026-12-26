@@ -1,6 +1,9 @@
 """Encode a whole dataset with the real tokenizer and check what would be trained, before a GPU is paid for (#12).
 
-    python -m train.check_dataset TOKENIZER_DIR MAX_TOKENS FILE.jsonl ...
+    python -m train.check_dataset TOKENIZER_DIR MAX_TOKENS FILE.jsonl ... [--images DIR]
+
+A picture counts for the pads that the model's processor makes of it. With --images, each one must also be a file of the
+recorded size in that folder: the trainer reads it there, and another size would be another number of pads (#100).
 """
 from __future__ import annotations
 
@@ -12,17 +15,21 @@ from pathlib import Path
 
 from transformers import PreTrainedTokenizerFast
 
-from train.chat_mask import IGNORE, encode
+from train.chat_mask import IGNORE, encode, picture_faults
 
-HEAD = 384  # --label-head of the training run
+HEAD = 384  # --shell-head of the training run
 
 
 def main() -> None:
-    folder, limit = Path(sys.argv[1]), int(sys.argv[2])
+    argv = sys.argv[1:]
+    images = Path(argv.pop(argv.index("--images") + 1)) if "--images" in argv else None
+    argv = [a for a in argv if a != "--images"]
+    folder, limit = Path(argv[0]), int(argv[1])
     tok = PreTrainedTokenizerFast(tokenizer_file=str(folder / "tokenizer.json"),
                                   chat_template=(folder / "chat_template.jinja").read_text(encoding="utf-8"))
-    for path in map(Path, sys.argv[3:]):
-        lengths, trained = [], []
+    vision = {tok.convert_tokens_to_ids(t) for t in ("<|vision_start|>", "<|image_pad|>", "<|vision_end|>")}
+    for path in map(Path, argv[2:]):
+        lengths, trained, pictures, pads = [], [], 0, 0
         for n, line in enumerate(path.open(encoding="utf-8")):
             e = json.loads(line)
             row = encode(e, tok)
@@ -30,7 +37,7 @@ def main() -> None:
                 print(path.name, "ids", hashlib.sha256(json.dumps(row["input_ids"]).encode()).hexdigest())
             learned = [x for x in row["labels"] if x != IGNORE]
             for thinking in (True, False):  # the short labels of a run must still teach the name of every tool
-                short = tok.decode([x for x in encode(e, tok, HEAD, thinking)["labels"] if x != IGNORE])
+                short = tok.decode([x for x in encode(e, tok, thinking=thinking, shell_head=HEAD)["labels"] if x != IGNORE])
                 named = [f"<function={c['function']['name']}>" for m in e["messages"] if m.get("train") for c in m.get("tool_calls") or []]
                 assert all(short.count(name) >= named.count(name) for name in named), (path.name, n, "a tool name is not taught")
             text = tok.decode(learned)
@@ -38,6 +45,11 @@ def main() -> None:
             turns = text.split("<|im_end|>")[:-1]
             want = [m for m in e["messages"] if m.get("train")]
             assert len(row["input_ids"]) <= limit and learned, (path.name, n, len(row["input_ids"]))
+            assert not any(i in vision and label != IGNORE for i, label in zip(row["input_ids"], row["labels"])), (path.name, n, "a picture token is taught")
+            if images is not None:
+                assert not picture_faults(e, images), (path.name, n, picture_faults(e, images))
+            pictures += sum(len(m.get("images") or ()) for m in e["messages"])
+            pads += sum(i in vision for i in row["input_ids"])
             assert opened == closed == len(want), (path.name, n, "extra thinking tags", opened, closed, len(want))
             assert len(turns) == len(want) and "<|im_start|>" not in text, (path.name, n)
             for got, m in zip(turns, want):
@@ -48,7 +60,8 @@ def main() -> None:
             lengths.append(len(row["input_ids"]))
             trained.append(len(learned))
         print(path.name, "examples", len(lengths), "tokens", sum(lengths), "median", statistics.median(lengths),
-              "trained tokens", sum(trained), f"({sum(trained) / sum(lengths):.1%})")
+              "trained tokens", sum(trained), f"({sum(trained) / sum(lengths):.1%})", "pictures", pictures, "picture tokens", pads,
+              "" if images is not None or not pictures else "(files not checked: no --images)")
 
 
 if __name__ == "__main__":

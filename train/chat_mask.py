@@ -5,7 +5,27 @@ turns, so that helper would also train the model to write tool output itself.
 """
 from __future__ import annotations
 
+import math
+
 IGNORE = -100
+PATCH = 32  # pixels of one picture token along each side: a vision patch of 16, merged 2 x 2
+MIN_PIXELS, MAX_PIXELS = 65536, 16777216  # preprocessor_config.json of Qwen4-35B-A3B: shortest_edge, longest_edge
+
+
+def picture_pads(width: int, height: int) -> int:
+    """How many `<|image_pad|>` tokens a picture of this size becomes (#100).
+
+    The rule of `smart_resize` in transformers' Qwen2VL image processor, which the model's processor uses: each side
+    goes to the nearest multiple of 32, and a picture outside the pixel limits is scaled to fit them first.
+    """
+    h, w = round(height / PATCH) * PATCH, round(width / PATCH) * PATCH
+    if h * w > MAX_PIXELS:
+        beta = math.sqrt(height * width / MAX_PIXELS)
+        h, w = max(PATCH, math.floor(height / beta / PATCH) * PATCH), max(PATCH, math.floor(width / beta / PATCH) * PATCH)
+    elif h * w < MIN_PIXELS:
+        beta = math.sqrt(MIN_PIXELS / (height * width))
+        h, w = math.ceil(height * beta / PATCH) * PATCH, math.ceil(width * beta / PATCH) * PATCH
+    return (h // PATCH) * (w // PATCH)
 
 
 def assistant_labels(ids: list[int], header: list[int], end_id: int, trained: list[bool] | None = None) -> list[int]:
@@ -34,13 +54,15 @@ def assistant_labels(ids: list[int], header: list[int], end_id: int, trained: li
 
 
 def focus(labels: list[int], close_id: int, head: int | None = None, tail: int = 16, thinking: bool = True,
-          call_id: int | None = None) -> list[int]:
+          call_id: int | None = None, shell_head: int | None = None, shell: list[bool] | None = None) -> list[int]:
     """Keep the labels that carry a decision.
 
     After the thinking, the text and each call (`call_id` opens one) are parts. A part longer than `head` + `tail` tokens is taught
     by its start (which tool, on what) and its end, not by the file it writes in between. With `thinking` off, the thinking stays in the text as context and gets no labels.
+    `shell_head` is that limit for the calls that `shell` flags, one flag for each call of the taught turns in their order:
+    the script in a shell call is cut, the file of a Write or an Edit is taught whole (#100).
     """
-    out, i = list(labels), 0
+    out, i, call = list(labels), 0, 0
     while i < len(labels):
         if labels[i] == IGNORE:
             i += 1
@@ -51,9 +73,15 @@ def focus(labels: list[int], close_id: int, head: int | None = None, tail: int =
             out[i:body] = [IGNORE] * (body - i)
         parts = [body, *(j for j in range(body + 1, end) if labels[j] == call_id), end]
         for start, stop in zip(parts, parts[1:]):
-            if head is not None and stop - start > head + tail:
-                out[start + head:stop - tail] = [IGNORE] * (stop - tail - start - head)
+            limit = head
+            if shell is not None and labels[start] == call_id:  # the first part is the answer, or a call when the turn says nothing
+                limit = shell_head if call < len(shell) and shell[call] else head
+                call += 1
+            if limit is not None and stop - start > limit + tail:
+                out[start + limit:stop - tail] = [IGNORE] * (stop - tail - start - limit)
         i = end
+    if shell is not None and call != len(shell):
+        raise ValueError(f"{call} calls in the labels, {len(shell)} flags")
     return out
 
 
@@ -62,16 +90,55 @@ def epochs_that_fit(minutes: float, seconds_per_token: float, tokens: int, most:
     return min(most, round(60 * minutes / (seconds_per_token * tokens), 2))
 
 
-def encode(example: dict, tok, head: int | None = None, thinking: bool = True) -> dict[str, list[int]]:
-    """Token ids and labels of one line written by scripts/03_filter_rebalance.py. `head`, `thinking`: see `focus`."""
-    if any(m.get("images") for m in example["messages"]):
-        # Rendered as text only, the turn after a picture would be taught to describe what it cannot see (#100)
-        raise ValueError("this example holds images, and the trainer cannot show a picture yet (#100)")
-    text = tok.apply_chat_template(example["messages"], tools=example["tools"] or None,
+SHELL_TOOLS = ("Bash", "bash", "PowerShell", "pwsh", "exec_command", "shell_command", "run_command")
+
+
+def picture_faults(example: dict, folder) -> list[str]:
+    """The pictures of an example that cannot be shown as recorded: no file in `folder`, or a file of another size."""
+    from pathlib import Path
+
+    from PIL import Image  # needed only where pictures are checked or shown
+
+    faults = []
+    for p in (p for m in example["messages"] for p in m.get("images") or ()):
+        file = Path(folder) / p["path"]
+        if not file.is_file():
+            faults.append(f"{p['path']}: no file")
+            continue
+        with Image.open(file) as picture:
+            if picture.size != (p["width"], p["height"]):
+                faults.append(f"{p['path']}: {picture.width}x{picture.height} on disk, {p['width']}x{p['height']} recorded")
+    return faults
+
+
+def with_picture_blocks(m: dict) -> dict:
+    """A message as the chat template takes it: the pictures that 03 left in `images` are blocks after its text (#100)."""
+    if not m.get("images"):
+        return m
+    return {k: v for k, v in m.items() if k != "images"} | {
+        "content": [{"type": "text", "text": m["content"]}, *({"type": "image"} for _ in m["images"])]}
+
+
+def encode(example: dict, tok, head: int | None = None, thinking: bool = True, shell_head: int | None = None) -> dict[str, list[int]]:
+    """Token ids and labels of one line written by scripts/03_filter_rebalance.py. `head`, `thinking`, `shell_head`: see `focus`.
+
+    The template writes one `<|image_pad|>` for a picture. It is replaced by the pads that the processor makes of a picture
+    of that size (`picture_pads`), so that the ids are those of the training run and the length is the length it sees.
+    """
+    text = tok.apply_chat_template([with_picture_blocks(m) for m in example["messages"]], tools=example["tools"] or None,
                                    reasoning_effort=example["reasoning_effort"], tokenize=False)
     ids = tok(text, add_special_tokens=False)["input_ids"]
+    pads = [picture_pads(p["width"], p["height"]) for m in example["messages"] for p in m.get("images") or ()]
+    if pads:
+        pad = tok.convert_tokens_to_ids("<|image_pad|>")
+        if ids.count(pad) != len(pads):
+            raise ValueError(f"{ids.count(pad)} picture tokens in the text, {len(pads)} pictures")
+        sizes = iter(pads)
+        ids = [x for i in ids for x in ([pad] * next(sizes) if i == pad else [i])]
     header = tok("<|im_start|>assistant\n", add_special_tokens=False)["input_ids"]
     end = tok.convert_tokens_to_ids("<|im_end|>")
+    taught = [m for m in example["messages"] if m["role"] == "assistant" and m["train"]]
     labels = assistant_labels(ids, header, end, [m["train"] for m in example["messages"] if m["role"] == "assistant"])
+    shell = None if shell_head is None else [c["function"]["name"] in SHELL_TOOLS for m in taught for c in m.get("tool_calls") or []]
     return {"input_ids": ids, "labels": focus(labels, tok.convert_tokens_to_ids("</think>"), head, thinking=thinking,
-                                              call_id=tok.convert_tokens_to_ids("<tool_call>"))}
+                                              call_id=tok.convert_tokens_to_ids("<tool_call>"), shell_head=shell_head, shell=shell)}

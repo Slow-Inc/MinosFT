@@ -1,7 +1,7 @@
 """Labels must cover assistant text only: tool results are their own turns in the Qwen4 template (#12)."""
 import pytest
 
-from train.chat_mask import IGNORE, assistant_labels, encode
+from train.chat_mask import IGNORE, assistant_labels, encode, picture_faults, picture_pads
 
 START, END, NL = 1, 2, 3
 SYSTEM, USER, ASSISTANT, TOOL = 10, 11, 12, 13
@@ -55,6 +55,19 @@ def test_a_long_turn_is_taught_by_its_start_and_its_end():
     assert labels[3 + 2 + 4] == IGNORE and len(labels) == len(ids)
 
 
+def test_only_a_long_shell_call_is_taught_by_its_start_and_its_end():
+    """#100: the file that a shell call writes is 38% of what v3.1 teaches; the file of a Write or an Edit is the work itself."""
+    from train.chat_mask import focus
+    CALL = 6
+    # The template writes a call straight after the thinking when the turn says nothing (the second turn here)
+    ids = turn(ASSISTANT, THINK, CLOSE, NL, CALL, *range(100, 120), CALL, *range(200, 220)) + turn(ASSISTANT, THINK, CLOSE, CALL, *range(300, 320))
+    labels = focus(assistant_labels(ids, HEADER, END), CLOSE, tail=2, call_id=CALL, shell_head=4, shell=[True, False, True])
+    assert [x for x in labels if x != IGNORE] == [THINK, CLOSE, NL, CALL, 100, 101, 102, 118, 119, CALL, *range(200, 220), END,
+                                                  THINK, CLOSE, CALL, 300, 301, 302, 319, END]
+    with pytest.raises(ValueError, match="3 calls"):  # one flag for each call of the taught turns, in their order
+        focus(assistant_labels(ids, HEADER, END), CLOSE, call_id=CALL, shell_head=4, shell=[True])
+
+
 def test_thinking_can_stay_in_the_text_without_being_taught():
     from train.chat_mask import focus
     ids = turn(ASSISTANT, THINK, 70, 71, CLOSE, 60) + turn(ASSISTANT, THINK, 72, CLOSE, 61)
@@ -70,10 +83,78 @@ def test_every_call_of_a_long_turn_keeps_its_own_start():
     assert [x for x in labels if x != IGNORE] == [THINK, CLOSE, 50, CALL, 100, 101, 119, CALL, 200, 201, END]
 
 
-def test_an_example_with_a_picture_is_refused_until_the_trainer_can_show_it():
-    """#99 writes `images` on a message; rendered as text only, the turn after it would be taught to describe what it cannot see (#100)."""
-    example = {"messages": [{"role": "user", "content": "check the page"},
-                            {"role": "tool", "tool_call_id": "c1", "content": "", "images": [{"path": "a.jpg", "width": 64, "height": 64}]}],
-               "tools": [], "reasoning_effort": "high"}
-    with pytest.raises(ValueError, match="images"):
-        encode(example, tok=None)
+class Words:
+    """Stands in for the Qwen4 tokenizer: one id for each word, and the turns laid out as its chat template lays them out."""
+
+    def __init__(self):
+        self.ids = {}
+
+    def convert_tokens_to_ids(self, token):
+        return self.ids.setdefault(token, len(self.ids) + 1)
+
+    def apply_chat_template(self, messages, tools=None, reasoning_effort=None, tokenize=False):
+        def body(m):
+            content = m["content"]
+            if not isinstance(content, str):
+                content = " ".join(p["text"] if p["type"] == "text" else "<|vision_start|> <|image_pad|> <|vision_end|>" for p in content)
+            if m["role"] != "assistant":
+                return content
+            calls = " ".join(f"<tool_call> <function={c['function']['name']}> {c['function']['arguments']['text']} </tool_call>"
+                             for c in m.get("tool_calls") or [])
+            return f"<think> {m['reasoning_content']} </think> {content} {calls}"
+        return " ".join(f"<|im_start|>{m['role']}\n {body(m)} <|im_end|>" for m in messages)
+
+    def __call__(self, text, add_special_tokens=False):
+        return {"input_ids": [self.convert_tokens_to_ids(word) for word in text.split()]}
+
+    def taught(self, row):
+        words = {i: word for word, i in self.ids.items()}
+        return " ".join(words[x] for x in row["labels"] if x != IGNORE)
+
+
+def _says(think, content, train=True, **calls):
+    return {"role": "assistant", "reasoning_content": think, "content": content, "train": train, "tool_calls": [
+        {"id": name, "type": "function", "function": {"name": name, "arguments": {"text": text}}} for name, text in calls.items()]}
+
+
+def test_a_picture_becomes_its_pads_after_the_text_of_its_message_and_is_never_taught():
+    """#100: 03 leaves `images` on a tool message; the template takes each as a block, and the processor makes pads of it."""
+    tok = Words()
+    example = {"messages": [{"role": "user", "content": "check the icon"}, _says("look", "", Read="icon.png"),
+                            {"role": "tool", "tool_call_id": "Read", "content": "saved", "images": [{"path": "a.jpg", "width": 96, "height": 80}]},
+                            _says("it is fine", "done")], "tools": [], "reasoning_effort": "high"}
+    row = encode(example, tok)
+    start, pad, stop, saved = (tok.convert_tokens_to_ids(t) for t in ("<|vision_start|>", "<|image_pad|>", "<|vision_end|>", "saved"))
+    at = row["input_ids"].index(saved)
+    assert row["input_ids"][at:at + 75] == [saved, start, *[pad] * 72, stop] and row["input_ids"].count(pad) == 72
+    assert all(label == IGNORE for i, label in zip(row["input_ids"], row["labels"]) if i in (start, pad, stop))
+    assert tok.taught(row) == "<think> look </think> <tool_call> <function=Read> icon.png </tool_call> <|im_end|> <think> it is fine </think> done <|im_end|>"
+
+
+def test_the_file_of_a_write_is_taught_whole_and_the_script_in_a_shell_call_by_its_ends():
+    tok, long = Words(), " ".join(f"w{n}" for n in range(40))
+    example = {"messages": [{"role": "user", "content": "build it"}, _says("plan", "", Bash=long, Write=long)], "tools": [], "reasoning_effort": "high"}
+    ends = " ".join(f"w{n}" for n in range(25, 40))
+    assert tok.taught(encode(example, tok, shell_head=4)) == (
+        f"<think> plan </think> <tool_call> <function=Bash> w0 w1 {ends} </tool_call> <tool_call> <function=Write> {long} </tool_call> <|im_end|>")
+    assert tok.taught(encode(example, tok)).count("w12") == 2  # without the limit, both are whole
+
+
+@pytest.mark.parametrize("width, height, pads", [
+    (1024, 768, 768), (1024, 576, 576),  # already whole patches
+    (1000, 700, 682),                    # each side goes to the nearest 32, not up: 992 x 704
+    (96, 80, 72), (48, 48, 64), (300, 60, 72), (34, 1024, 88),  # a small picture is enlarged to 65,536 pixels or more
+])
+def test_a_picture_costs_what_the_processor_of_the_model_gives_it(width, height, pads):
+    """The pads are those of `smart_resize` in transformers' Qwen2VL image processor, which Qwen4-35B-A3B uses with a
+    patch of 16, a merge of 2 and at least 65,536 pixels (#100). The values here were computed with that function."""
+    assert picture_pads(width, height) == pads
+
+
+def test_a_picture_that_is_not_the_file_that_was_recorded_is_reported(tmp_path):
+    """The size on disk decides how many pads the processor makes; 03 counted the size that 02 recorded (#100)."""
+    from PIL import Image
+    Image.new("RGB", (96, 80)).save(tmp_path / "a.jpg")
+    shows = lambda *pictures: {"messages": [{"role": "tool", "content": "", "images": [{"path": p, "width": w, "height": h} for p, w, h in pictures]}]}
+    assert picture_faults(shows(("a.jpg", 96, 80)), tmp_path) == []
+    assert picture_faults(shows(("a.jpg", 64, 64), ("b.jpg", 96, 80)), tmp_path) == ["a.jpg: 96x80 on disk, 64x64 recorded", "b.jpg: no file"]

@@ -46,6 +46,9 @@ ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("redact_normalize", ROOT / "scripts" / "02_redact_normalize.py")
 norm = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(norm)
+_spec = importlib.util.spec_from_file_location("chat_mask", ROOT / "train" / "chat_mask.py")
+chat_mask = importlib.util.module_from_spec(_spec)  # what the trainer counts for a picture is what an example may hold
+_spec.loader.exec_module(chat_mask)
 load_rules = norm.load_rules
 
 CONTROL_RE = re.compile(r"<\|([a-z_]+)\|>")  # it would be tokenized as a real turn boundary
@@ -351,8 +354,8 @@ def _cut_around(text: str, quoted: Iterable[str], limit: int, used: Iterable[str
 
 
 def _picture_sizes(messages: Iterable[dict[str, Any]]) -> list[int]:
-    """What each picture of these messages costs: one token per 32x32 pixels and two around it."""
-    return [math.ceil(p["width"] / 32) * math.ceil(p["height"] / 32) + 2 for m in messages for p in m.get("images") or ()]
+    """What each picture of these messages costs: the pads that the model's processor makes of it, and two tokens around them."""
+    return [chat_mask.picture_pads(p["width"], p["height"]) + 2 for m in messages for p in m.get("images") or ()]
 
 
 def _picture_tokens(messages: Iterable[dict[str, Any]], keep: int | None = None) -> int:
