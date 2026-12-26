@@ -883,8 +883,9 @@ def test_every_turn_of_a_record_has_one_outcome(rules):
 def test_a_turn_shown_in_two_examples_is_counted_once(rules):
     rules["examples"].update(max_tokens=700, keep_results=2)
     rec = record(user(), *steps(40, text="word " * 90))
-    assert len(build(rec, rules)) > 1
-    assert sum(outcomes_of(rec, rules).values()) == 40
+    examples = build(rec, rules)
+    assert len(examples) > 1 and sum(m["role"] == "assistant" for e in examples for m in e["messages"]) > 40  # some are shown again
+    assert outcomes_of(rec, rules) == {("m", "taught"): 39, ("m", "too_few_turns"): 1} and len(taught(examples)) == 39
 
 
 def test_a_record_that_gives_no_example_still_has_its_outcomes(rules):
@@ -900,6 +901,53 @@ def test_a_turn_cut_from_a_full_window_starts_the_next_one(rules):
     rec["metadata"]["model"] = "claude-opus-5-6"
     examples = fr.build_examples(rec, rules, lambda messages, tools=None, effort="high": count(messages) + (80 if tools else 0))
     assert [c["function"]["name"] for m in taught(examples) for c in m["tool_calls"]] == ["Bash"]
+
+
+def test_a_too_large_first_turn_does_not_take_the_next_one_with_it(rules):
+    """The parts of the window fit without the tool list, so the loop had already passed the small turn (#73)."""
+    rules["examples"].update(max_tokens=700, keep_results=2)
+    rec = record(user(), *steps(1), named(90, "Write", file_path="page.html", content="w " * 610), result(90), *steps(1, start=5))
+    rec["metadata"]["model"] = "claude-opus-5-6"
+    examples = fr.build_examples(rec, rules, lambda messages, tools=None, effort="high": count(messages) + (90 if tools else 0))
+    assert "step5" in [c["function"]["arguments"].get("command") for m in taught(examples) for c in m["tool_calls"]]
+
+
+def test_a_request_that_fits_beside_the_latest_steps_is_not_cut(rules):
+    rules["examples"].update(max_tokens=700, keep_results=2)
+    examples = build(record(user("start " + "word " * 200 + "finish"), *steps(20, text="word " * 25)), rules)
+    assert len(examples) > 2 and not any(fr.CUT in e["messages"][0]["content"] for e in examples)
+
+
+@pytest.mark.parametrize("first, second", [("claude-opus-5-5", "claude-fable-5-2"), ("claude-fable-5-2", "claude-opus-5-5")])
+def test_turns_of_two_models_are_not_joined(rules, first, second):
+    """Joined, the Thai thinking of Opus 5.5 was taught as if Fable 5.2 had written it (#74)."""
+    rules["examples"]["max_tokens"] = 300
+    rec = record(user(), say("I will look first.", "ดูไฟล์ก่อน") | {"model": first}, named(1, "Bash", think="List it.", command="ls") | {"model": second}, result(1))
+    [ex] = build(rec, rules)
+    turns = [m for m in ex["messages"] if m["role"] == "assistant"]
+    assert [m["train"] for m in turns] == [False, True] and turns[1]["reasoning_content"] == "List it."
+
+
+def test_a_context_only_announcement_keeps_the_joined_turn_untaught(rules):
+    rec = record(user(), say("The sign is done.", "t") | {"context_only": True}, named(1, "Bash", command="make"), result(1), say("done", "ok"))
+    assert [m["content"] for m in taught(build(rec, rules))] == ["done"]
+
+
+def test_the_manifest_holds_the_outcomes_per_model(rules, tmp_path, monkeypatch):
+    class InProcess:
+        def __init__(self, _workers, initializer, initargs):
+            initializer(*initargs)
+        __enter__, __exit__ = (lambda self: self), (lambda self, *_: None)
+        map = staticmethod(lambda fn, rows, chunksize: map(fn, rows))
+
+    log = tmp_path / "in.jsonl"
+    log.write_text(json.dumps(record(user(), call(0), result(0), say("done", "ok") | {"model": "claude-fable-5-2"})) + "\n", encoding="utf-8")
+    for name, value in (("ProcessPoolExecutor", InProcess), ("_rules", lambda _: rules), ("load_rules", lambda _: rules), ("qwen4_counter", lambda _: count)):
+        monkeypatch.setattr(fr, name, value)
+    monkeypatch.setattr("sys.argv", ["03", str(log), "--tokenizer", str(tmp_path), "--out", str(tmp_path / "out")])
+    assert fr.main() == 0
+    manifest = json.loads((tmp_path / "out" / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["turn_outcomes"] == {"m": {"taught": 1}, "claude-fable-5-2": {"taught": 1}}
 
 
 def test_a_turn_before_any_request_was_not_reached(rules):

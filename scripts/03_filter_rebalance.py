@@ -498,6 +498,9 @@ def _one_turn_each(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if last and last["role"] == m["role"] == "assistant" and not last.get("tool_calls"):
             if _is_waiting(last["content"]):
                 joined[-1] = m
+            elif last.get("model") != m.get("model"):  # each is judged by its own model (#74), and the first only announces
+                joined[-1] = {"failed": "model_switch"} | last
+                joined.append(m)
             else:
                 both = {key: "\n\n".join(x[key] for x in (last, m) if x.get(key)) for key in ("content", "reasoning_content")}
                 joined[-1] = m | both | ({"context_only": True} if last.get("context_only") else {})
@@ -680,14 +683,6 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         # What comes next may need more than half of the limit; one that needs all of it cannot be taught anyway
         left = cfg["max_tokens"] - count([clean_at(end)], _tools([clean_at(k) for k in range(start, end + 1)], known))
         room = min(cfg["max_tokens"] // 2, left) if left > 0 else cfg["max_tokens"] // 2
-        if count(past) <= room:
-            return past
-        first_step = next((n for n, m in enumerate(past) if m["role"] == "assistant"), len(past))
-        request = _short_request(past[:first_step], room // 2, count)
-        if request != past[:first_step]:
-            past = request + past[first_step:]
-            if count(past) <= room:
-                return past
 
         def _fit_suffix(seq: list[dict[str, Any]], min_steps: int) -> list[dict[str, Any]] | None:
             t_idx = [n for n, m in enumerate(seq) if m["role"] == "assistant"]
@@ -706,14 +701,22 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
                     lo = mid + 1
             return hd + seq[t_idx[lo]:]
 
-        fitted = _fit_suffix(past, MIN_LATEST_STEPS)
+        def _fitted(seq: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+            if count(seq) <= room:
+                return seq
+            fitted = _fit_suffix(seq, MIN_LATEST_STEPS)
+            if fitted is not None:
+                return fitted
+            # Fallback: shorten ALL past tool arguments (including recent big Writes in context_only history) so long builds keep going.
+            short = [_shortened(m, cfg["max_old_argument_chars"]) for m in seq]
+            return short if count(short) <= room else _fit_suffix(short, 1)
+
+        fitted = _fitted(past)
         if fitted is not None:
             return fitted
-        # Fallback: shorten ALL past tool arguments (including recent big Writes in context_only history) so long builds keep going.
-        past_short = [_shortened(m, cfg["max_old_argument_chars"]) for m in past]
-        if count(past_short) <= room:
-            return past_short
-        return _fit_suffix(past_short, 1)
+        first_step = next((n for n, m in enumerate(past) if m["role"] == "assistant"), len(past))
+        request = _short_request(past[:first_step], room // 2, count)
+        return None if request == past[:first_step] else _fitted(request + past[first_step:])
 
     def writer(m: dict[str, Any]) -> str:
         return m.get("model", meta["model"])
@@ -800,7 +803,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             outcome[cut] = "over_token_limit"
         found = len(window) - led
         # With nothing to teach before it, a turn that was cut off may still fit with less in front of it (#73)
-        i = start + found if found > 0 else cut if cut > start else max(end, start + 1)
+        i = start + found if found > 0 else max(cut or end, start + 1)
         if found <= 0:
             continue
         for m in window:
