@@ -205,6 +205,9 @@ examples:
   bookkeeping_tools: ["update_focus", "update_steps", "todowrite", "TodoWrite", "mcp__claude-artifacts__*"]
   # A longer answer without tools or thinking is not a trivial request, and its missing thinking matters
   trivial_max_tokens: 1500
+  # Since #80 the tool-use slices take every example that passes the three rules below, so target_tokens and the
+  # tool, recovery and planning shares no longer set their size: min_taught_chars_per_token does. They still set the
+  # targets of the slices without tools, the size of max_session_share, and the `short_by` figures of the manifest
   target_tokens: 10000000
   slice_shares:
     tool: 0.45
@@ -221,6 +224,8 @@ examples:
   # Lowered 0.50 -> 0.20 (2026-12-26): Round 2g+ now has ~15-16M high-effort Claude + Gemini 4 tokens with real
   # thinking summaries, so keeping >=80% high-effort avoids spending half of LoRA updates on old Opus 5.5 logs
   # that only lacked thinking because showThinkingSummaries was off.
+  # Since #80 (tool_slices_need_thinking) only prose and short answers can be trained without thinking, so this share
+  # is far from binding (2.4% of the tokens in the 2026-12-26 trial); it binds again if that rule is turned off.
   max_off_share: 0.20
   # Largest share of a slice target that examples with thinking may take before the others, by slice (#41). No slice is
   # bounded (#47): `recovery: 0.5` gave 55 more error->fix->verify loops and cost 196 of 2,322 taught turns with thinking,
@@ -229,6 +234,7 @@ examples:
   # Largest share of target_tokens from one session (ADR 0001 asks for a per-session cap). 0.06, up from 0.03: seven
   # Claude sessions with thinking were above the cap, and Claude's thinking is the first thing this set must teach.
   # Selected taught turns with thinking 2,322 -> 2,637 (Claude 1,300 -> 1,498); the top three sessions hold 19.7%
+  # Since #80 a session has at most max_examples_per_session tool-use examples (10 x 32,768 tokens), below this cap.
   max_session_share: 0.06
   # One name per line; each becomes a made-up name. Git-ignored, because this repository is public
   private_names_file: data/private_names.txt
@@ -240,9 +246,21 @@ examples:
   multistep_boost: 2.0
   # Cap single-step (<=1 taught turn) share in tool-bearing slices (tool/recovery/planning) when multi-step exists (#27)
   max_single_step_share: 0.25
-  # Cap examples sharing the same opening user prompt (#40) so long multi-window tasks don't dominate style
+  # Cap examples sharing the same opening user prompt (#40). Since #80 only for examples without tools, where a repeated
+  # prompt is a repeated task; 28 antigravity sessions with different requests shared a preamble and counted as one prompt
   max_examples_per_prompt: 5
-  # Keep-All protected frontier teachers: bypass per-session and per-prompt caps (still subject to max_overlap dedup)
+  # Three rules for the tool-use slices (tool, recovery, planning), applied before the selection (#80). The developer
+  # asked for a set that is small, dense and balanced; the 2026-12-26 build had 44.3M tokens, 45% of them in 7 sessions.
+  # 1. An example trained at reasoning effort "off" stays out: thinking before the action is what this set teaches
+  tool_slices_need_thinking: true
+  # 2. Least taught text (thinking, answer and calls of the taught turns) in characters per token of the example. A Claude
+  #    real-work example had a median of 0.13, an antigravity one 0.53, a benchmark one 1.0 to 2.0. This is the size
+  #    control: 0.3 gave 19.2M tokens and 210 taught turns with thinking per million, 0.5 gave 16.7M and 213
+  min_taught_chars_per_token: 0.3
+  # 3. Most tool-use examples of one session, for every model; those that teach the most for their size are kept
+  max_examples_per_session: 10
+  # Keep-All protected frontier teachers: bypass max_session_share, the per-prompt cap and the single-step cap (still
+  # subject to max_overlap dedup). Since #80 they are under max_examples_per_session like every other model.
   # Opus 5.5 joined on 2026-12-26 (#73): the three are the main teachers of behaviour, so all of a long task is used.
   # Its Thai prose stays out (language_policy.thai_prose_allowed_models).
   protected_models:

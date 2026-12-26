@@ -42,7 +42,9 @@ LoRA SFT / Post-Training (และ conditional Stage 2 DPO/ORPO) pipeline ส�
 
 ---
 
-## 3. ชุดข้อมูลเทรนและสถานะการเก็บข้อมูล (อัปเดต 2026-12-25)
+## 3. ชุดข้อมูลเทรนและสถานะการเก็บข้อมูล (อัปเดต 2026-12-26)
+
+**ชุดปัจจุบัน: `data/processed_r2g_v2` (สร้าง 2026-12-26, #78–#81)** — `1,939` examples (`1,698` train / `241` val), `18.6M` tokens, `5,070` เทิร์นที่สอน (`3,974` มี `<think>`), `off_share: 0.024` ตัวอย่างที่ใช้ tool (`tool` / `recovery` / `planning`) ต้องมี `<think>`, สอนอย่างน้อย `0.3` ตัวอักษรต่อ token และไม่เกิน `10` ตัวอย่างต่อ session (ทุกโมเดล) session ใหญ่สุดกิน `1.6%` ของ tokens สัดส่วน tokens ตามที่มา: งานจริงบน Antigravity `22.1%`, Underspecified `19.1%`, งานจริงของ Claude `16.0%`, Frontend `13.2%`, Awwwards `11.6%`, Fable benchmark `9.9%`, SWE-Bench-Real `3.6%`, Creativity `1.1%`, คำตอบสั้น/ภาษา `3.2%` ก่อนเทรนต้องวัดหน่วยความจำและความเร็วที่ `--max-tokens 32768` บน A100 ก่อน (ดู `docs/OPEN-WORK-LEDGER.md`) รายละเอียดการ build อยู่ใน `DONE.md` ข้อความด้านล่างของหัวข้อนี้เป็นสถานะก่อน rebuild เก็บไว้อ้างอิง
 
 ชุดข้อมูลพร้อมเทรนบนดิสก์รุ่นก่อน rebuild (`data/processed_r2g`, สร้างเมื่อ 2026-12-24) มี `1,536` examples (`8.68M` tokens, `off_share: 0.30`) — **กำลังจะ rebuild เป็นชุด `Round 2g (v2)` บนกฎล่าสุดของ `main` (`e50e4f4`: ตัด GPT 100%, ตัด `qwen4-self` 100%, แยก split ตาม prompt `#40`, และ Keep-All `Fable 5.2` + `Opus 5.6`)** โดยใช้ของใหม่ที่เก็บเสร็จแล้วและกำลังเก็บอยู่ดังนี้:
 
@@ -106,7 +108,7 @@ LoRA SFT / Post-Training (และ conditional Stage 2 DPO/ORPO) pipeline ส�
    - **CJK-leakage filter:** ตรวจจับเทิร์นที่มีตัวอักษรจีน/เกาหลี/ญี่ปุ่นหลุดปนในคำตอบภาษาไทย/อังกฤษ แล้วเก็บไว้เป็นบริบทโดยไม่สอน (#74) พร้อมเปิดรับ Thai prose ระดับโมเดลเฉพาะ `claude-fable-*` และ `claude-opus-5-6*`
    - แปลงเข้า chat template และ tool-call format ของ `Qwen4-35B-A3B`
 3. **Segment, Truncate, Filter & 6-Slice Rebalance (`scripts/03_filter_rebalance.py`)**
-   - หั่น long session ตาม compact/task boundary, จำกัด `max_tokens: 16,384`, `max_session_share: 0.06`, `max_examples_per_prompt: 5` (พร้อมแยก split ด้วย union-find ไม่ให้ prompt ซ้ำหลุดทั้ง train/val, `#40`), และ truncate `tool_result` ที่เกิน `20,000` chars โดยเก็บหัว (`8k`), ท้าย (`8k`) และบรรทัด error สำคัญ
+   - หั่น long session ตาม compact/task boundary, จำกัด `max_tokens: 32,768`, ตัวอย่างที่ใช้ tool ต้องมี `<think>` + `min_taught_chars_per_token: 0.3` + `max_examples_per_session: 10` (`#80`), `max_examples_per_prompt: 5` สำหรับตัวอย่างที่ไม่ใช้ tool (พร้อมแยก split ด้วย union-find ไม่ให้ prompt ซ้ำหลุดทั้ง train/val, `#40`), และ truncate `tool_result` ที่เกิน `20,000` chars โดยเก็บหัว (`8k`), ท้าย (`8k`) และบรรทัด error สำคัญ
    - ประกอบชุดเทรนแบบ **6-Slice Balanced Data Mix** พร้อม multi-step weighting (`edit->verify 4.0x`, `error->fix->verify 6.0x`, `3+ steps 2.0x`) และ `max_single_step_share: 0.25`:
      1. **`tool` (`45%`):** Tool-first, Frontend/3D/Libraries & Parallel Batching trajectories
      2. **`recovery` (`25%`):** Error Recovery trajectories (`is_error -> observe -> fix -> verify`)

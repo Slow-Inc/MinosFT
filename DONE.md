@@ -6,6 +6,29 @@
 
 ---
 
+## Round 2g v2 is built: 1,939 examples, 18.6M tokens, tool-use examples chosen by what they teach for their size (2026-12-26, #78–#81)
+
+**Why:** the first build of the day had 44.3M tokens with 45% of them in seven sessions; a Claude real-work example with thinking taught a median of 0.13 characters per token, a benchmark example 1.0 to 2.0. The developer asked for a small set of the highest quality with reasonable proportions.
+
+**Shipped (branch `feat/80-dense-selection`, stacked on `feat/78-translate-before-filter`; not pushed, no PR yet):**
+- #78 `8e1a99a`, `8ad4bd3` — `05_translate_claude_thinking.py apply` writes the stored translations into the normalized sessions before `03` judges them.
+- #79 `14e6489` — `trivial_max_tokens` is compared with the conversation, not with the declared tools; the 144 Opus 5.6 reasoning anchors reach the pool again.
+- #80 `7d338c0`, `44a0062` — a tool-use example (`tool`, `recovery`, `planning`) stays out without thinking, under 0.3 taught characters per token, or beyond the 10 of its session that teach most for their size. Protected models are under that limit. The per-prompt limit is for examples without tools; the opening-prompt key is the whole request. The manifest has `left_out`.
+- #81 `c9e7570` — a short private name after `\b` is replaced. Found by the last check before training: the user name stood 10 times in 5 examples, in the source of a leak scanner an earlier session wrote.
+- Thinking with Thai text of Fable 5.2 and Opus 5.6 is taught as written (developer, 2026-12-26); only Opus 5.5 / Sonnet thinking is swapped for its translation.
+
+**Build:** `python scripts/03_filter_rebalance.py <13 inputs> --examples data/interim/gemini_enterprise/prose_with_think.jsonl --tokenizer data/interim/qwen4_tokenizer --workers 14 --pool data/interim/pool_r2g_v2.jsonl --out data/processed_r2g_v2`. The 13 inputs are in `manifest.json` → `inputs` with their hashes: the translated local sessions, the remote sessions of the enabled sources only (#77 is worked around by that file, not fixed), the Opus 5.6 anchors, the collector and Gemini Enterprise files, and the two Helium files.
+
+**Validated:** `python -m pytest tests/ -q` → `417 passed, 1 skipped`. `python -m train.check_dataset data/interim/qwen4_tokenizer 32768 …` passes: train 1,698 examples / 15,598,791 tokens / 6,454,771 trained tokens (41.4%), validation 241 / 2,999,519. Manifest: `left_out` 2,893 without thinking, 952 teach too little, 233 over the session limit; 5,070 taught turns, 3,974 with thinking; `off_share` 0.024; `rules_sha256` equals the rules file. Checked on the built files: no session with more than 10 tool-use examples, lowest taught text per token 0.301, no session and no request on both sides of the split, no identical examples, longest example 32,759 tokens, no `gpt-*`, no key or token pattern, the user name 0 times. Largest session 1.6% of the tokens, seven largest 11%.
+
+**By collection (tokens):** Antigravity real work 22.1%, Underspecified 19.1%, Claude real work 16.0%, Frontend 13.2%, Awwwards 11.6%, Fable benchmark 9.9%, SWE-Bench-Real 3.6%, Creativity 1.1%, short answers, anchors and language 3.2% (1,206 of the 1,939 examples).
+
+**Reviews:** `/simplify` (4 agents) and `/code-review` (standards, spec) ran on #80; `/security-review` ran on `752ee7e..HEAD` after #81 with no finding. `/scrutinize` of #80 and `/code-review` of #81 have not run; both are owed before the pull request.
+
+**Before training (not measured):** `train/run_lora.py` defaults to `--max-tokens 16384` and 89% of the tokens are in examples longer than that, so the run needs `--max-tokens 32768`. Peak memory at 32K tokens and `seconds_per_token` have never been read on an A100; the only reading is 29.3 GB at 16K. Validation holds 16.1% of the tokens at `validation_share: 0.10`, because 35 of the 273 tool-use sessions fell there and 6 of them are at the limit of 10.
+
+---
+
 ## The filters no longer lose good teacher turns, and the manifest says why a turn is not taught (2026-12-26, #72–#75)
 
 **How it was found:** every assistant turn of the new `Opus 5.6` / `Fable 5.2` / creativity logs was followed from the raw log to the built example. All 372 tests passed while the losses existed, because nothing counted the turns that were left out.

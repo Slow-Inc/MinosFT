@@ -154,7 +154,10 @@ OLD_TEXT_KEYS = ("old_string", "old_str", "Target", "TargetContent")
 
 
 def _pseudonyms(session: str, rules: dict[str, Any]) -> Callable[[str], str]:
-    """Replace path masks and people's names, the same way throughout one session."""
+    """Replace path masks and people's names, the same way throughout one session.
+
+    A short name counts after an escape as well: `\\nname` in quoted output, `\\bname` in a pattern (#81).
+    """
     rng = random.Random(session)
     user, people = rng.choice(("dev", "sam", "alex", "kim")), rng.sample(PEOPLE, len(PEOPLE))
     names = sorted(rules["examples"].get("private_names", ()), key=len, reverse=True)
@@ -162,7 +165,7 @@ def _pseudonyms(session: str, rules: dict[str, Any]) -> Callable[[str], str]:
     lookup |= {"<repo>": rng.choice(ROOTS), "<workspace>": f"C:/Users/{user}", "<user>": user}
     pattern = re.compile("|".join(["<REPO>", "<WORKSPACE>", "<USER>"]
                                   + [re.escape(n) if len(n) >= UNIQUE_NAME_CHARS else
-                                     rf"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])){re.escape(n)}(?![A-Za-z0-9])" for n in names]), re.IGNORECASE)
+                                     rf"(?:(?<![A-Za-z0-9])|(?<=\\[bnrt])){re.escape(n)}(?![A-Za-z0-9])" for n in names]), re.IGNORECASE)
     return lambda text: pattern.sub(lambda m: lookup[m[0].lower()], text)
 
 
@@ -941,9 +944,47 @@ def _example_weight(e: dict[str, Any], cfg: dict[str, Any]) -> float:
     return max(base * (1.0 + bonus), 1e-6)
 
 
+def _taught_chars(e: dict[str, Any]) -> int:
+    """How much an example teaches: the characters of the thinking, answer and calls of its taught turns.
+
+    A call counts by its name and arguments; its id and the field names around them are not what the turn teaches.
+    """
+    return sum(len(m.get("reasoning_content") or "") + len(m.get("content") or "")
+               + sum(len(c["function"]["name"]) + len(json.dumps(c["function"]["arguments"], ensure_ascii=False))
+                     for c in m.get("tool_calls") or [])
+               for m in e["messages"] if m["role"] == "assistant" and m.get("train"))
+
+
+LEFT_OUT = ("tool_without_thinking", "teaches_too_little", "over_session_limit")
+
+
+def _worth_their_size(pool: list[dict[str, Any]], cfg: dict[str, Any]) -> tuple[list, dict[str, int]]:
+    """The pool without the tool-use examples that the rules of #80 leave out, and how many each rule left out."""
+    def per_token(e: dict[str, Any]) -> float:
+        return _taught_chars(e) / max(e["metadata"]["tokens"], 1)
+
+    left: dict[int, str] = {}  # id of an example that is left out -> the rule that left it out
+    sessions: dict[str, list] = {}
+    for e in pool:
+        if e["metadata"]["slice"] not in TOOL_SLICES:
+            continue
+        if cfg.get("tool_slices_need_thinking") and e["reasoning_effort"] == "off":
+            left[id(e)] = "tool_without_thinking"
+        elif per_token(e) < (cfg.get("min_taught_chars_per_token") or 0):
+            left[id(e)] = "teaches_too_little"
+        else:
+            sessions.setdefault(e["metadata"]["session"], []).append(e)
+    limit = cfg.get("max_examples_per_session")
+    if limit:
+        for examples in sessions.values():
+            left.update((id(e), "over_session_limit") for e in sorted(examples, key=per_token, reverse=True)[limit:])
+    return [e for e in pool if id(e) not in left], dict.fromkeys(LEFT_OUT, 0) | Counter(left.values())
+
+
 def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, list, dict[str, Any]]:
     """Weighted sampling without replacement up to each slice's token target, then a split by session.
 
+    Tool-use examples first pass _worth_their_size(): thinking, enough taught text for their size, a limit per session (#80).
     Examples with thinking are all kept, because they are the scarce kind (subject to single-step cap in tool slices).
     A slice named in `high_pass_share` keeps them only up to that share of its target: most reactions to a failed call
     have no recorded thinking, and a slice filled before them teaches none (#41).
@@ -951,6 +992,7 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
     emptiest slice.
     """
     cfg = rules["examples"]
+    pool, left_out = _worth_their_size(pool, cfg)
     rng = random.Random(cfg["seed"])
     shuffled = sorted(pool, key=lambda e: rng.random() ** (1 / _example_weight(e, cfg)), reverse=True)
     targets = {name: int(cfg["target_tokens"] * share) for name, share in cfg["slice_shares"].items()}
@@ -977,7 +1019,8 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
     def _opening_prompt_key(e: dict[str, Any]) -> str:
         for m in e.get("messages") or []:
             if m.get("role") == "user":
-                return re.sub(r"\W+", " ", str(m.get("content") or "").lower()).strip()[:120]
+                # The whole request: a preamble that a harness puts in front of every request is not the request (#80)
+                return re.sub(r"\W+", " ", str(m.get("content") or "").lower()).strip()
         return ""
 
     grams: list[set[str]] = []
@@ -985,7 +1028,8 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
     def fits(e: dict[str, Any]) -> bool:
         """Not a near copy of an example already taken, within per-prompt cap (#40), and not too much of one session."""
         protected = _is_protected(e)
-        pkey = _opening_prompt_key(e)
+        # A long task is limited per session (#80); two sessions with one opening are a repeat only where no tool is used
+        pkey = "" if e["metadata"]["slice"] in TOOL_SLICES else _opening_prompt_key(e)
         if not protected and max_per_prompt and pkey and prompt_counts.get(pkey, 0) >= max_per_prompt:
             return False
         new = _grams(e)
@@ -1114,7 +1158,7 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
                 "thinking_turns": sum(_thinking_turns(e)[0] for e in picked),
                 "thinking_large_writes": sum(_thinking_turns(e)[1] for e in picked)}
     return train, val, {"slices": slices, "tokens_by_source": dict(by_source), "off_share": round(off / max(high + off, 1), 3),
-                        "train": len(train), "validation": len(val), "selected": selected}
+                        "train": len(train), "validation": len(val), "selected": selected, "left_out": left_out}
 
 
 GIVEN_FIELDS = ("source", "session", "slice", "weight")  # what assemble() reads from an example's metadata
