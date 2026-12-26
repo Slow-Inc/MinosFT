@@ -946,6 +946,7 @@ def test_redacts_msys_git_bash_paths_and_virtual_lan_ips():
     ("Select-String -Path D:/Github/acme-shop/a.py,d:/Github/acme-shop/b.py -Pattern x", "Select-String -Path <REPO>/acme-shop/a.py,<REPO>/acme-shop/b.py -Pattern x"),
     ("ls /home/alice/home/index.html /Users/alice/Users/list.txt", "ls <WORKSPACE>/home/index.html <WORKSPACE>/Users/list.txt"),  # one path, not two
     ("echo ok >/home/alice/out.txt", "echo ok ><WORKSPACE>/out.txt"),
+    (r"sed s/old/D:\/Github\/acme-shop\/wt/ a.py; ls C:\/Users\/alice\/wt", "sed s/old/<REPO>/acme-shop/wt/ a.py; ls <WORKSPACE>/wt"),  # separators escaped for sed
 ])
 def test_every_path_of_a_list_of_paths_is_masked(raw, want):
     """A path joined to the one before it by `;`, `:`, `#` or `,` was written out again as the tail of the first (#98)."""
