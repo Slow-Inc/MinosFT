@@ -108,3 +108,62 @@ def test_apply_translations_produces_high_effort_examples_keyed_by_tool_call_id(
     assert ex["messages"][1]["train"] is True
     # Assistant turn without thinking becomes train=False under effort=high
     assert ex["messages"][3]["train"] is False
+
+
+def _session(model: str, call_id: str, thinking: str, source: str = "claude") -> dict:
+    return {
+        "metadata": {"source": source, "model": model},
+        "messages": [
+            {"role": "user", "content": "fix a.py"},
+            {"role": "assistant", "content": "", "reasoning_content": thinking,
+             "tool_calls": [{"id": call_id, "type": "function", "function": {"name": "Read", "arguments": {"file_path": "a.py"}}}]},
+            {"role": "tool", "tool_call_id": call_id, "content": "def f(): pass"},
+        ],
+    }
+
+
+RULES = {"language_policy": {"drop_thai_prose_from_sources": ["claude"], "thai_prose_allowed_models": ["claude-opus-5-6*"]}}
+EN_THOUGHT = "Read a.py first to locate the error."
+THAI_THOUGHT = "ต้องอ่านไฟล์ a.py ก่อนเพื่อดูว่า error เกิดตรงไหน"
+
+
+def test_translate_session_replaces_thinking_that_the_language_policy_would_blank():
+    mod = load_mod()
+    record, stats = mod.translate_session(
+        _session("claude-opus-5-5", "toolu_1", THAI_THOUGHT), {"toolu_1": EN_THOUGHT}, RULES)
+    assert record["messages"][1]["reasoning_content"] == EN_THOUGHT
+    assert stats == {"turns_translated": 1, "turns_kept_original": 0}
+
+
+def test_translate_session_keeps_thinking_that_the_language_policy_keeps():
+    mod = load_mod()
+    record, stats = mod.translate_session(
+        _session("claude-opus-5-6", "toolu_1", THAI_THOUGHT), {"toolu_1": EN_THOUGHT}, RULES)
+    assert record["messages"][1]["reasoning_content"] == THAI_THOUGHT
+    assert stats == {"turns_translated": 0, "turns_kept_original": 1}
+
+
+def test_apply_writes_every_session_and_changes_only_the_translated_turn(tmp_path: Path):
+    mod = load_mod()
+    export = tmp_path / "export"
+    export.mkdir()
+    (export / "translate_batch_000.json").write_text(
+        json.dumps([{"tool_call_id": "toolu_1", "source_thinking": THAI_THOUGHT}], ensure_ascii=False), encoding="utf-8")
+    (export / "export_manifest.json").write_text(json.dumps({"batches": [{"file": "translate_batch_000.json"}]}), encoding="utf-8")
+    results = tmp_path / "translated_batch_000.json"
+    results.write_text(json.dumps([{"tool_call_id": "toolu_1", "translated_thinking": EN_THOUGHT}]), encoding="utf-8")
+    config = tmp_path / "rules.yaml"
+    config.write_text(json.dumps(RULES), encoding="utf-8")  # JSON is YAML
+    untranslated = _session("claude-opus-5-5", "toolu_2", THAI_THOUGHT)
+    other_source = _session("gemini-4-neon-medium", "toolu_1", THAI_THOUGHT, source="antigravity")
+    sessions = tmp_path / "norm.jsonl"
+    sessions.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in (
+        _session("claude-opus-5-5", "toolu_1", THAI_THOUGHT), untranslated, other_source)), encoding="utf-8")
+    out = tmp_path / "out.jsonl"
+
+    assert mod.main(["apply", "--export-manifest", str(export / "export_manifest.json"), "--results", str(results),
+                     "--config", str(config), "--out", str(out), str(sessions)]) == 0
+
+    written = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    assert written[0]["messages"][1]["reasoning_content"] == EN_THOUGHT
+    assert written[1:] == [untranslated, other_source]
