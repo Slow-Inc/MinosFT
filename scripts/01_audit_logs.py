@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Read-only multi-source streaming log auditor for MinosFT.
 
-Audits local agent session logs across 4 verified sources:
+Audits the local agent session logs of the sources that configs/filter_rules.yaml enables. Four are known; codex and
+opencode are `enabled: false` since 2026-12-25 (GPT is no longer a teacher):
   - antigravity (~/.gemini/antigravity/brain)
   - claude (~/.claude/projects)
   - codex (~/.codex/sessions)

@@ -10,6 +10,10 @@ the log did not record its thinking, so that a gap in the log is not taught as a
 
     python scripts/03_filter_rebalance.py --tokenizer DIR data/interim/full_normalized.jsonl ...
 
+A tool-use example (slices tool, recovery, planning) is selected only when it has thinking, teaches at least
+`min_taught_chars_per_token`, and is among the `max_examples_per_session` of its session that teach most for their size (#80).
+Thai thinking of Opus 5.5 / Sonnet must already be translated: run `05_translate_claude_thinking.py apply` first (#78).
+
 `--examples FILE` (repeatable) adds examples built elsewhere, such as a thinking backfill. One whose prompt and tool
 results match a pool example replaces it, so the pool holds one version of each; the counts go to the manifest.
 """
@@ -621,7 +625,10 @@ def _mark_policy_breaks(messages: list[dict[str, Any]], source: str, rules: dict
 
 
 def _is_protected_model(model: str | None, cfg: dict[str, Any]) -> bool:
-    """A teacher whose sessions are kept whole (examples.protected_models)."""
+    """A teacher in examples.protected_models: exempt from the per-prompt limit, the session share and the single-step cap.
+
+    Since #80 it is under `max_examples_per_session` like every model, so its sessions are no longer kept whole.
+    """
     name = (model or "").strip().lower()
     return any(fnmatch.fnmatch(name, str(p).lower()) for p in cfg.get("protected_models") or [])
 

@@ -10,7 +10,7 @@ as written — in code identifiers, PR descriptions, issue titles, and team conv
 |------|-----------|-----------------|
 | **Tool-first** | Model behavior that calls tools to read files or run commands and checks real environment feedback instead of guessing or simulating execution inside `<think>`. | tool-spam, blind calling, no-think mode |
 | **Recovery trajectory** | A sequence containing `is_error` from a tool followed by reading the real error, fixing the mistake, and verifying success (`call -> observe -> fix -> verify`). | happy-path sample, error dump |
-| **Teacher logs** | Raw Claude Code session logs (Opus 4.6+, Fable 5+) used as distillation input (`646` `.jsonl` files, `1,748.86 MB` as of `2026-12-22`). | synthetic chats, scraped transcripts |
+| **Teacher logs** | Raw session logs of the teachers used as distillation input: Claude Code sessions (Fable 5.2, Opus 5.6, Opus 5.5), Antigravity sessions (Gemini 4, all real work) and generated Gemini Enterprise prose. The Claude Code part was `646` `.jsonl` files, `1,748.86 MB` on `2026-12-22`. | synthetic chats, scraped transcripts |
 | **Base model** | `Qwen4-35B-A3B`, the reasoning model adapted via **LoRA adapter** training. | teacher model, student checkpoint |
 | **Harness** | Execution runtime wrapping the model and providing real tools and error feedback — target harnesses are Deepseek Harness, OpenCode Browser, `Strata-xeno`, and `xeno-skills`. | wrapper script, prompt template |
 | **LoRA adapter** | Low-rank parameter-efficient fine-tune attached to the **Base model** to iterate faster, lower VRAM usage, and preserve base reasoning. | full fine-tune, weight merge |
@@ -22,17 +22,32 @@ as written — in code identifiers, PR descriptions, issue titles, and team conv
 |------|-----------|-----------------|
 | **Audit** | Read-only streaming scan (`scripts/01_audit_logs.py`) measuring `record_types`, model versions, `thinking` text vs empty `signature`, base64 images, `compact` markers, oversized `tool_result`, `is_error`, and `mcp__*` tools. | cleanup pass, dry-run export |
 | **Sanitize & Redact** | Pipeline stage dropping noise (`progress`, `file-history-snapshot`, base64 images), stripping API keys/tokens/credentials, and normalizing local machine paths (e.g. `C:\Users\xenod\...`). | anonymize-only, trimming |
-| **Normalize** | Converting Claude Code `user`/`assistant`/`tool_use`/`tool_result`/`thinking` records into the `Qwen4-35B-A3B` chat template and tool-call schema, including MCP tool map/drop rules. | reformat, flatten |
+| **Normalize** | Converting the `user`/`assistant`/`tool_use`/`tool_result`/`thinking` records of Claude Code and Antigravity into the `Qwen4-35B-A3B` chat template and tool-call schema, with `mcp__*` calls kept as untaught context. | reformat, flatten |
 | **Compact boundary** | Session truncation/compaction marker inside long **Main sessions** used as a safe split point when segmenting to fit the target context window. | hard token cut, random slice |
-| **Rebalance** | Adjusting project/domain sampling weights so Research/C++/CUDA logs (`mip-research` + `Dynamic-KVCache`, 81.0% of bytes) do not dominate general engineering logs (`OrionFX`, `Lynos`, `Agentic-Management`, `xeno-skills`). | dedup, downsampling-only |
-| **Main session** | Top-level Claude Code session log (22 files, avg `32.47 MB`, max `264.73 MB`), which requires segmentation at **Compact boundaries** or task boundaries. | parent prompt, full dump |
-| **Subagent log** | Child agent session log (624 files, avg `1.66 MB`), typically a focused single task well-suited as the core of the training set. | worker cache, side log |
+| **Rebalance** | Project/domain weights that order the candidates of the selection (since #80 the **Session limit** and **Taught text per token** decide the proportions), so that Research/C++/CUDA logs (`mip-research` + `Dynamic-KVCache`, 81.0% of bytes) do not dominate general engineering logs (`OrionFX`, `Lynos`, `Agentic-Management`, `xeno-skills`). | dedup, downsampling-only |
+| **Main session** | Top-level Claude Code session log (22 files, avg `32.47 MB`, max `264.73 MB` on `2026-12-22`), which requires segmentation at **Compact boundaries** or task boundaries. | parent prompt, full dump |
+| **Subagent log** | Child agent session log (624 files, avg `1.66 MB` on `2026-12-22`), typically a focused single task. | worker cache, side log |
+
+## Dataset selection
+
+| Term | Definition | Aliases to avoid |
+|------|-----------|-----------------|
+| **Example** | One line of `train.jsonl` / `val.jsonl`: a window of a session with its messages, declared tools and `reasoning_effort`. | sample, row |
+| **Slice** | The kind of an **Example**, decided by `_slice()` in `03`: `tool`, `recovery`, `planning`, `reasoning`, `trivial`, `language`. | bucket, category |
+| **Tool-use example** | An **Example** of the slices `tool`, `recovery` or `planning`. The `recovery` slice holds a failed call and the turns after it, whether or not the fix was verified, so it is wider than a **Recovery trajectory**. | agentic sample |
+| **Taught turn** | An assistant turn with `train: true`: the loss is computed on it. Every other turn is **untaught context**. | labelled turn |
+| **Taught text per token** | Characters of the thinking, answer and calls (name and arguments) of an **Example**'s **Taught turns**, divided by its tokens (`min_taught_chars_per_token`, #80). | density |
+| **Session limit** | At most `max_examples_per_session` **Tool-use examples** of one session, the ones with the most **Taught text per token** (#80). Not the older share of tokens per session (`max_session_share`). | session cap, 6% cap |
+| **Protected model** | A model in `protected_models` (Fable 5.2, Opus 5.6, Opus 5.5): exempt from the per-prompt limit, the session share and the single-step cap, but under the **Session limit**. "Keep-All" in older notes means this, and no longer "every example is kept". | Keep-All |
+| **Reasoning anchor** | A short reasoning problem answered by Opus 5.6 without tools, kept so that base reasoning does not regress. `_slice()` counts it in the `trivial` slice (a short answer without tools), not in `reasoning`: 109 of the 144 are in `processed_r2g_v2`. | qwen4-self |
+| **Collection** | A named group of teacher sessions by how they were produced: Underspecified, Awwwards, Frontend, Creativity, SWE-Bench-Real, the Fable benchmark, or real work (Claude and Antigravity). | benchmark (for real work) |
+| **Pool** | Every **Example** that `build_examples()` produced, before `assemble()` selects. The manifest's `left_out` counts what the #80 rules removed from it. | candidate set |
 
 ## Relationships
 
-- **Teacher logs** consist of **Main sessions** and **Subagent logs**.
+- **Teacher logs** from Claude Code consist of **Main sessions** and **Subagent logs**; Antigravity sessions are neither.
 - A **Recovery trajectory** demonstrates **Tool-first** behavior when feedback comes from a **Harness**.
-- **Audit** precedes **Sanitize & Redact**, which precedes **Normalize**, **Rebalance**, and session-level train/val splitting.
+- **Audit** precedes **Sanitize & Redact**, which precedes **Normalize**, the translation of Opus 5.5 / Sonnet Thai thinking (`05 … apply`), the selection of **Examples** from the **Pool**, and session-level train/val splitting.
 - Training attaches a **LoRA adapter** to the **Base model** to reduce **Hallucinated runtime** rate without stripping `<think>`.
 
 ## Flagged ambiguities
@@ -53,7 +68,7 @@ as written — in code identifiers, PR descriptions, issue titles, and team conv
 |------|-----------|-----------------|
 | **Tool-first** | พฤติกรรมที่โมเดลเรียกใช้ Tool เพื่ออ่านไฟล์หรือรันคำสั่งและตรวจผลจากสภาพแวดล้อมจริงแทนการเดาหรือจำลองผลรันเองใน `<think>` | tool-spam, blind calling, no-think mode |
 | **Recovery trajectory** | ลำดับเหตุการณ์ที่มี `is_error` จาก Tool แล้วโมเดลอ่าน error จริง แก้ไข และตรวจยืนยันจนผ่าน (`call -> observe -> fix -> verify`) | happy-path sample, error dump |
-| **Teacher logs** | ไฟล์ Claude Code session logs ดิบ (Opus 4.6+, Fable 5+) ที่ใช้เป็นแหล่งข้อมูลสำหรับทำ distillation (`646` ไฟล์ `.jsonl`, `1,748.86 MB` ณ `2026-12-22`) | synthetic chats, scraped transcripts |
+| **Teacher logs** | ไฟล์ session logs ดิบของครูที่ใช้เป็นแหล่งข้อมูลสำหรับทำ distillation: session ของ Claude Code (Fable 5.2, Opus 5.6, Opus 5.5), session ของ Antigravity (Gemini 4 ซึ่งเป็นงานจริงทั้งหมด) และร้อยแก้วที่สร้างจาก Gemini Enterprise ส่วนของ Claude Code มี `646` ไฟล์ `.jsonl`, `1,748.86 MB` ณ `2026-12-22` | synthetic chats, scraped transcripts |
 | **Base model** | `Qwen4-35B-A3B` ซึ่งเป็นโมเดลสาย reasoning ที่ถูกปรับพฤติกรรมด้วย **LoRA adapter** | teacher model, student checkpoint |
 | **Harness** | ระบบรันไทม์ที่ห่อหุ้มโมเดลและส่งมอบ Tool กับ error feedback จริง — เป้าหมายคือ Deepseek Harness, OpenCode Browser, `Strata-xeno` และ `xeno-skills` | wrapper script, prompt template |
 | **LoRA adapter** | การเทรนแบบ parameter-efficient ด้วย low-rank adapter ต่อบน **Base model** เพื่อให้วนรอบทดลองเร็ว ลด VRAM และคุมไม่ให้ความสามารถเดิมเสื่อม | full fine-tune, weight merge |
@@ -65,17 +80,32 @@ as written — in code identifiers, PR descriptions, issue titles, and team conv
 |------|-----------|-----------------|
 | **Audit** | การสตรีมสแกนแบบ read-only (`scripts/01_audit_logs.py`) เพื่อนับ `record_types`, รุ่นโมเดลจริง, `thinking` text เทียบ `signature` เปล่า, base64 images, `compact` markers, `tool_result` ยาวเกินเกณฑ์, `is_error` และ `mcp__*` tools | cleanup pass, dry-run export |
 | **Sanitize & Redact** | ขั้นตอนตัด noise (`progress`, `file-history-snapshot`, base64 images) ล้าง API key/token/credential และแปลง local machine path (เช่น `C:\Users\xenod\...`) เป็น path กลาง | anonymize-only, trimming |
-| **Normalize** | การแปลงโครงสร้าง `user`/`assistant`/`tool_use`/`tool_result`/`thinking` จาก Claude Code เข้าสู่ chat template และ tool-call schema ของ `Qwen4-35B-A3B` พร้อมกฎแมป/กรอง MCP tools | reformat, flatten |
+| **Normalize** | การแปลงโครงสร้าง `user`/`assistant`/`tool_use`/`tool_result`/`thinking` จาก Claude Code และ Antigravity เข้าสู่ chat template และ tool-call schema ของ `Qwen4-35B-A3B` โดยคำสั่ง `mcp__*` ถูกเก็บเป็นบริบทที่ไม่ถูกสอน | reformat, flatten |
 | **Compact boundary** | เครื่องหมาย compaction ภายใน **Main sessions** ที่ยาว ใช้เป็นจุดหั่นอย่างปลอดภัยเพื่อให้เข้ากับ target context window | hard token cut, random slice |
-| **Rebalance** | การปรับน้ำหนักสุ่มตัวอย่างข้ามโปรเจกต์เพื่อไม่ให้สาย Research/C++/CUDA (`mip-research` + `Dynamic-KVCache`, 81.0% ของขนาดไฟล์) กลบโดเมนอื่น (`OrionFX`, `Lynos`, `Agentic-Management`, `xeno-skills`) | dedup, downsampling-only |
-| **Main session** | ไฟล์ log ระดับบนสุดของ Claude Code (22 ไฟล์, เฉลี่ย `32.47 MB`, สูงสุด `264.73 MB`) ซึ่งต้องหั่นตาม **Compact boundary** หรือ task boundary | parent prompt, full dump |
-| **Subagent log** | ไฟล์ log ของ subagent (624 ไฟล์, เฉลี่ย `1.66 MB`) ซึ่งมักจบเป็นงานเดี่ยวขอบเขตชัดและเหมาะเป็นแกนหลักของชุดเทรน | worker cache, side log |
+| **Rebalance** | น้ำหนักของโปรเจกต์/โดเมนที่จัดลำดับผู้สมัครของการคัดเลือก (ตั้งแต่ #80 **Session limit** และ **Taught text per token** เป็นตัวกำหนดสัดส่วน) เพื่อไม่ให้สาย Research/C++/CUDA (`mip-research` + `Dynamic-KVCache`, 81.0% ของขนาดไฟล์) กลบโดเมนอื่น (`OrionFX`, `Lynos`, `Agentic-Management`, `xeno-skills`) | dedup, downsampling-only |
+| **Main session** | ไฟล์ log ระดับบนสุดของ Claude Code (22 ไฟล์, เฉลี่ย `32.47 MB`, สูงสุด `264.73 MB` ณ `2026-12-22`) ซึ่งต้องหั่นตาม **Compact boundary** หรือ task boundary | parent prompt, full dump |
+| **Subagent log** | ไฟล์ log ของ subagent (624 ไฟล์, เฉลี่ย `1.66 MB` ณ `2026-12-22`) ซึ่งมักจบเป็นงานเดี่ยวขอบเขตชัด | worker cache, side log |
+
+## การคัดเลือกชุดข้อมูล
+
+| คำศัพท์ | ความหมาย | คำที่ควรหลีกเลี่ยง |
+|------|-----------|-----------------|
+| **Example** | หนึ่งบรรทัดของ `train.jsonl` / `val.jsonl`: ช่วงหนึ่งของ session พร้อม messages, tool ที่ประกาศ และ `reasoning_effort` | sample, row |
+| **Slice** | ชนิดของ **Example** ที่ `_slice()` ใน `03` ตัดสิน: `tool`, `recovery`, `planning`, `reasoning`, `trivial`, `language` | bucket, category |
+| **Tool-use example** | **Example** ของ slice `tool`, `recovery` หรือ `planning` โดย slice `recovery` คือตัวอย่างที่มีคำสั่งล้มเหลวและเทิร์นหลังจากนั้น ไม่ว่าการแก้จะถูกตรวจยืนยันหรือไม่ จึงกว้างกว่า **Recovery trajectory** | agentic sample |
+| **Taught turn** | เทิร์นของ assistant ที่มี `train: true`: loss ถูกคิดบนเทิร์นนี้ เทิร์นอื่นทั้งหมดเป็น **untaught context** | labelled turn |
+| **Taught text per token** | จำนวนตัวอักษรของ thinking, คำตอบ และคำสั่ง (ชื่อและ arguments) ใน **Taught turns** ของ **Example** หารด้วยจำนวน tokens ของมัน (`min_taught_chars_per_token`, #80) | density |
+| **Session limit** | **Tool-use examples** ของหนึ่ง session ไม่เกิน `max_examples_per_session` ตัว โดยเก็บตัวที่มี **Taught text per token** มากที่สุด (#80) ไม่ใช่สัดส่วน tokens ต่อ session แบบเดิม (`max_session_share`) | session cap, 6% cap |
+| **Protected model** | โมเดลใน `protected_models` (Fable 5.2, Opus 5.6, Opus 5.5): ได้รับยกเว้นจากเพดานต่อ prompt, สัดส่วนต่อ session และ single-step cap แต่อยู่ใต้ **Session limit** คำว่า "Keep-All" ในบันทึกเก่าหมายถึงสิ่งนี้ และไม่ได้หมายถึง "เก็บทุกตัวอย่าง" อีกแล้ว | Keep-All |
+| **Reasoning anchor** | โจทย์ reasoning สั้น ๆ ที่ Opus 5.6 ตอบโดยไม่ใช้ tool เก็บไว้เพื่อไม่ให้ reasoning พื้นฐานเสื่อม `_slice()` นับมันใน slice `trivial` (คำตอบสั้นไม่มี tool) ไม่ใช่ `reasoning`: 109 จาก 144 ข้ออยู่ใน `processed_r2g_v2` | qwen4-self |
+| **Collection** | กลุ่มของ session ครูที่ตั้งชื่อตามวิธีที่มันถูกสร้าง: Underspecified, Awwwards, Frontend, Creativity, SWE-Bench-Real, Fable benchmark หรืองานจริง (Claude และ Antigravity) | benchmark (สำหรับงานจริง) |
+| **Pool** | **Example** ทุกตัวที่ `build_examples()` สร้าง ก่อนที่ `assemble()` จะคัดเลือก ค่า `left_out` ใน manifest นับสิ่งที่กฎของ #80 เอาออกจากมัน | candidate set |
 
 ## ความสัมพันธ์
 
-- **Teacher logs** ประกอบด้วย **Main sessions** และ **Subagent logs**
+- **Teacher logs** จาก Claude Code ประกอบด้วย **Main sessions** และ **Subagent logs** ส่วน session ของ Antigravity ไม่ใช่ทั้งสองอย่าง
 - **Recovery trajectory** แสดงให้เห็นพฤติกรรม **Tool-first** เมื่อรับ feedback จาก **Harness**
-- **Audit** ต้องทำก่อน **Sanitize & Redact** ซึ่งทำก่อน **Normalize**, **Rebalance** และการแยก `train`/`val` ระดับ session
+- **Audit** ต้องทำก่อน **Sanitize & Redact** ซึ่งทำก่อน **Normalize**, การแปล thinking ภาษาไทยของ Opus 5.5 / Sonnet (`05 … apply`), การคัดเลือก **Examples** จาก **Pool** และการแยก `train`/`val` ระดับ session
 - การเทรนติด **LoRA adapter** บน **Base model** เพื่อลดอัตรา **Hallucinated runtime** โดยไม่ตัด `<think>` ทิ้ง
 
 ## ข้อกำหนดที่อาจกำกวม

@@ -6,7 +6,7 @@
 
 `Slow-Inc/MinosFT` is a **public** Python LoRA SFT / Distillation pipeline for
 training **`Qwen4-35B-A3B`** toward **Tool-first** behavior from Claude Code
-session logs (Opus 4.6+, Fable 5+) — teaching real `call -> observe -> fix -> verify`
+and Antigravity session logs (Fable 5.2, Opus 5.6, Opus 5.5, Gemini 4) — teaching real `call -> observe -> fix -> verify`
 trajectories instead of stripping `<think>` blocks or hallucinating runtime
 output. The operating layer below is installed at the **Active** tier.
 
@@ -50,7 +50,7 @@ have enough for the task** (retrieval-first — never whole-file scan):
 /
 ├── CLAUDE.md                  ← this file (operating manual)
 ├── README.md                  ← project overview, dataset inventory, roadmap
-├── CONTEXT.md                 ← system context (5-stage pipeline, hardware, safety)
+├── CONTEXT.md                 ← system context (current state, the 2026-12-22 pipeline design, safety)
 ├── UBIQUITOUS_LANGUAGE.md     ← canonical glossary (bilingual EN/TH)
 ├── PRODUCT.md                 ← product brief (target harnesses, principles, metrics)
 ├── DESIGN.md                  ← CLI / artifact / YAML output conventions (no web UI)
@@ -59,15 +59,19 @@ have enough for the task** (retrieval-first — never whole-file scan):
 ├── Obsidian-MinosFT/          ← team memory vault (Home.md = MoC index)
 ├── docs/
 │   ├── OPEN-WORK-LEDGER.md    ← consolidated open-work index
-│   ├── agents/                ← workflow / issue-tracker / triage-labels / domain
+│   ├── audit_report.md        ← output of 01_audit_logs (2026-12-22)
+│   ├── remote-collection-guide.md ← prompt for collecting logs on another machine
+│   ├── agents/                ← workflow / issue-tracker / triage-labels / domain / colab
 │   ├── adr/                   ← architecture decision records
 │   ├── reports/               ← post-mortems, impact register, bug catalog, survey-manifest
+│   ├── research/              ← references.md (every cited paper)
 │   └── superpowers/           ← plans/ + specs/
 ├── configs/                   ← filter_rules.yaml
 ├── data/                      ← (GITIGNORED) interim/ processed*/ — never commit
-├── scripts/                   ← 01_audit_logs … 05_translate_claude_thinking, ge_batch_runner.py
-├── train/                     ← run_lora.py, check_dataset.py, merge_lora_gguf.py (Colab A100)
-├── eval/                      ← harness_eval.py (8 criteria)
+├── scripts/                   ← 01_audit_logs → 02_redact_normalize → 05_translate_claude_thinking apply → 03_filter_rebalance;
+│                                04_make_reasoning_anchors (unused), ge_batch_runner.py, bench_runner/
+├── train/                     ← run_lora.py, chat_mask.py, check_dataset.py, probe_lora.py, setup_vm.sh, merge_lora_gguf.py (Colab A100)
+├── eval/                      ← harness_eval.py, judge.py (8 criteria), tasks.py, reasoning.py
 ├── tests/                     ← pytest suite for scripts/, train/, eval/
 ├── .claude/                   ← hooks layer (session-start, per-turn, PreToolUse gate)
 ├── .githooks/                 ← guards layer (pre-push; agent-agnostic)
@@ -127,7 +131,7 @@ closing issues / merging), or an AFK batch done. **Not** routine sub-progress.
 
 ---
 
-## data safety (critical — from README §8)
+## data safety (critical — from README §7)
 
 - **Never commit `data/` or raw `*.jsonl` session logs to Git.** They may
   contain API keys, credentials, private source code, and personal machine paths

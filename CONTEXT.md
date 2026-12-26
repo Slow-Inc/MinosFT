@@ -15,13 +15,25 @@ A logged sequence where a tool returns `is_error`, the model reads the actual er
 _Avoid_: happy-path-only sample, error log dump
 
 **Teacher logs**:
-Raw Claude Code session logs (Opus 4.6+, Fable 5+) stored under `C:\Users\xenod\.claude\projects` that serve as the distillation source for MinosFT.
+Raw session logs of the teachers that serve as the distillation source for MinosFT: Claude Code sessions (Fable 5.2, Opus 5.6, Opus 5.5) under `C:\Users\xenod\.claude\projects`, Antigravity sessions (Gemini 4) under `~/.gemini/antigravity/brain`, plus generated Gemini Enterprise prose.
 _Avoid_: synthetic transcripts, scraped chat dumps
 
 ### Example dialogue
 
 > **Dev A:** "Let's strip all `<think>` blocks from the teacher logs so the model stops looping."
 > **Dev B:** "No — naive `<think>` stripping hurts reasoning quality. We keep reasoning intact and train **Tool-first** behavior and **Recovery trajectories** via LoRA SFT."
+
+---
+
+## Current state — 2026-12-26
+
+The two sections below were written on 2026-12-22, before the pipeline was built. They stay as the design record. What differs today:
+
+- **Teacher logs** are Claude Code sessions (Fable 5.2, Opus 5.6, Opus 5.5, some Sonnet), Antigravity sessions (Gemini 4, all of them real work) and generated Gemini Enterprise prose. GPT sources (`codex`, `opencode`) are disabled.
+- **The pipeline is built** and runs as `01_audit_logs` → `02_redact_normalize` → `05_translate_claude_thinking apply` → `03_filter_rebalance`. `apply` swaps the Thai thinking of Opus 5.5 / Sonnet for its stored English translation; Thai thinking of Fable 5.2 and Opus 5.6 is taught as written. `mcp__*` calls are kept as context and never taught (#68).
+- **Selection (#80):** a tool-use example (slices `tool`, `recovery`, `planning`) is kept only if it has thinking, teaches at least 0.3 characters per token, and is among the 10 of its session that teach most for their size. This holds for every model. Project weights and multi-step boosts now decide the order of candidates, not the proportions.
+- **Output:** `data/processed_r2g_v2/` (1,939 examples, 18.6M tokens, built 2026-12-26). `data/processed_r2g/` (2026-12-24) is superseded.
+- **Training** runs on a Colab A100 80 GB (or G4 96 GB): QLoRA rank 16 on the `UD-Q4_K_XL` GGUF with `--max-tokens 32768`. The local GPUs serve the model. Peak memory and speed at 32,768 tokens on that card are the open measurement.
 
 ---
 
@@ -123,13 +135,25 @@ _หลีกเลี่ยง_: tool-spam, blind tool calling, no-think mode
 _หลีกเลี่ยง_: happy-path-only sample, error log dump
 
 **Teacher logs**:
-ไฟล์ Claude Code session logs ดิบ (Opus 4.6+, Fable 5+) ภายใต้ `C:\Users\xenod\.claude\projects` ที่ใช้เป็นแหล่งข้อมูลสำหรับทำ distillation ใน MinosFT
+ไฟล์ session logs ดิบของครูที่ใช้เป็นแหล่งข้อมูลสำหรับทำ distillation ใน MinosFT: session ของ Claude Code (Fable 5.2, Opus 5.6, Opus 5.5) ภายใต้ `C:\Users\xenod\.claude\projects`, session ของ Antigravity (Gemini 4) ภายใต้ `~/.gemini/antigravity/brain` และร้อยแก้วที่สร้างจาก Gemini Enterprise
 _หลีกเลี่ยง_: synthetic transcripts, scraped chat dumps
 
 ### ตัวอย่างบทสนทนา
 
 > **Dev A:** "เราตัด `<think>` block ทิ้งจาก teacher logs ให้หมดเลยดีไหม โมเดลจะได้ไม่คิดวน"
 > **Dev B:** "ไม่ควร — การตัด `<think>` ทิ้งดื้อๆ ทำให้คุณภาพการคิดตก เราเก็บ reasoning ไว้ครบแล้วเทรนพฤติกรรม **Tool-first** และ **Recovery trajectories** ผ่าน LoRA SFT แทน"
+
+---
+
+## สถานะปัจจุบัน — 2026-12-26
+
+สองหัวข้อด้านล่างเขียนเมื่อ 2026-12-22 ก่อนสร้าง pipeline จึงเก็บไว้เป็นบันทึกการออกแบบ สิ่งที่ต่างไปในวันนี้:
+
+- **Teacher logs** คือ session ของ Claude Code (Fable 5.2, Opus 5.6, Opus 5.5 และ Sonnet บางส่วน), session ของ Antigravity (Gemini 4 ซึ่งเป็นงานจริงทั้งหมด) และร้อยแก้วที่สร้างจาก Gemini Enterprise ส่วน source ของ GPT (`codex`, `opencode`) ถูกปิด
+- **pipeline สร้างเสร็จแล้ว** และรันตามลำดับ `01_audit_logs` → `02_redact_normalize` → `05_translate_claude_thinking apply` → `03_filter_rebalance` โดย `apply` แทน thinking ภาษาไทยของ Opus 5.5 / Sonnet ด้วยคำแปลอังกฤษที่เก็บไว้ ส่วน thinking ภาษาไทยของ Fable 5.2 และ Opus 5.6 ถูกสอนตามที่เขียน คำสั่ง `mcp__*` ถูกเก็บเป็นบริบทและไม่ถูกสอน (#68)
+- **การคัดเลือก (#80):** ตัวอย่างที่ใช้ tool (slice `tool`, `recovery`, `planning`) ถูกเก็บก็ต่อเมื่อมี thinking, สอนอย่างน้อย 0.3 ตัวอักษรต่อ token และอยู่ใน 10 ตัวของ session ที่สอนได้มากที่สุดเมื่อเทียบกับขนาด กฎนี้ใช้กับทุกโมเดล น้ำหนักของโปรเจกต์และ multi-step boost ตอนนี้กำหนดลำดับของผู้สมัคร ไม่ได้กำหนดสัดส่วน
+- **ผลลัพธ์:** `data/processed_r2g_v2/` (1,939 examples, 18.6M tokens, สร้าง 2026-12-26) ส่วน `data/processed_r2g/` (2026-12-24) ถูกแทนที่แล้ว
+- **การเทรน** รันบน Colab A100 80 GB (หรือ G4 96 GB): QLoRA rank 16 บน GGUF `UD-Q4_K_XL` ด้วย `--max-tokens 32768` ส่วน GPU ในเครื่องใช้รันโมเดล หน่วยความจำสูงสุดและความเร็วที่ 32,768 tokens บนการ์ดนั้นคือค่าที่ยังต้องวัด
 
 ---
 

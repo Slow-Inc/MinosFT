@@ -1,6 +1,8 @@
 """Train the MinosFT LoRA on the inference GGUF (#12). Runs on a Colab VM; needs bf16.
 
-    python -u run_lora.py --data /content/train.jsonl --val /content/val.jsonl --out /content/train_out --epochs 2
+    python -u run_lora.py --data /content/train.jsonl --val /content/val.jsonl --out /content/train_out --epochs 2 --max-tokens 32768
+
+`--max-tokens` defaults to 16384 and every example must fit: `data/processed_r2g_v2` is built for 32768.
 
 The first steps are the longest examples: run once with --max-steps 2 and its own --out, and a run that cannot fit fails there. The adapter is saved every
 `--save-every` steps, and `--resume` continues from the newest saved state. report.json holds every measurement.

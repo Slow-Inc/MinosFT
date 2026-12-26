@@ -1,6 +1,6 @@
 """Measure Tool-first behaviour of a served model before and after training.
 
-    python -m eval.harness_eval --url http://127.0.0.1:8091/v1 --key-file KEY --out base.json --replay data/processed/val.jsonl
+    python -m eval.harness_eval --url http://127.0.0.1:8091/v1 --key-file KEY --out base.json --replay data/processed_r2g_v2/val.jsonl
 
 Parts: tasks (tools over files in memory), reasoning (no tools, computed answers), and replay (the next action after a
 held-out prefix of a real session). Results are saved after every item, and a rerun continues where it stopped.

@@ -5,6 +5,22 @@
 > section per significant batch; keep entries terse + linkable. Write "not measured" / "N/A"
 > honestly — never fabricate numbers.
 
+## 2026-12-26 — Round 2g v2: translation before the filter, selection by taught text, a name leak closed (#78–#81)
+
+- **The dataset to train on changed.** `data/processed_r2g_v2`: 1,939 examples, 18,598,310 tokens, 5,070 taught turns (3,974 with thinking). It replaces `data/processed_r2g`. Built from the branch `feat/80-dense-selection`, not yet on `main` (PRs #76, #82, #83).
+- **Stored translations are applied before `03` judges a session (#78, `8e1a99a`).** `05_translate_claude_thinking.py apply` replaces only the Thai thinking that `03` would blank (Opus 5.5 / Sonnet). Thai thinking of Fable 5.2 / Opus 5.6 is taught as written.
+- **A short answer is judged without its tool declarations (#79, `14e6489`).** The 144 Opus 5.6 anchors reach the pool again; 109 are selected, in the `trivial` slice.
+- **A tool-use example is selected by what it teaches for its size (#80, `7d338c0`, `44a0062`).** Thinking required, at least 0.3 taught characters per token, the best 10 per session, for every model. The first build of the day was 44.3M tokens with 45% in seven sessions; now the largest session is 1.6% and the seven largest 11%.
+- **Examples are up to 32,768 tokens** (PR #65): 89.3% of the tokens sit in examples over 16,384, so training needs `--max-tokens 32768` and an A100 80 GB. Peak memory and speed at that length: **not measured** (the probe was asked for on 2026-12-26; no VM was available).
+- **A private name no longer survives after `\b` (#81, `c9e7570`).** The last check before training found the user name 10 times in 5 examples; after the fix and a rebuild, 0.
+- **Tech debt:** comments in `configs/filter_rules.yaml` that describe older rules wait for the next rebuild (the manifest records the file's hash); `left_out` does not count examples removed by the single-step cap or as near copies (43 tool-use examples); the residual gaps of the name replacement and the unmeasured items are rows in `docs/OPEN-WORK-LEDGER.md`.
+
+## 2026-12-25 — Claude and Gemini 4 only (PRs #58–#71)
+
+- **GPT is no longer a teacher (#57, PR #58 `b75560e`).** `codex` and `opencode` are disabled and `gpt-*` is denied. Fable 5.2 and Opus 5.6 carry weight 2.0, and their Thai prose is allowed by model.
+- **`examples.max_tokens` is 32,768 (#64, PR #65 `f404da6`)**, and every `mcp__*` call of Claude is context only (#68, PR #69 `432a8a5`).
+- The other merges of the day are listed in `DONE.md`.
+
 ## 2026-12-24 — Merge rounding and eval diagnostics (#12, #16)
 
 - **Merged GGUF serves a step-sized adapter change (#12).** `train/merge_lora_gguf.py:21` (`round_q8`, commit `8ee54f5`) replaces nearest-step Q8_0 rounding with stochastic rounding; nearest kept 8–36% of the first trained adapter, stochastic keeps 99–100%, with ~0.5% weight noise. Only Q8_0 tensors are accepted. Full record: `docs/reports/2026-12-24-merge-rounding.md`.

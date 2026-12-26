@@ -24,6 +24,9 @@ Real `Qwen4-35B-A3B` base-model failure references (workspace artifacts under `D
 - **Key eval insight:** All worst mental-simulation spirals scored `u4 = 0.979–0.999` and `sc < 2.5/1k`, evading 4-gram/marker gates. Future eval must also track: `thinking_chars` before read-only calls, `total_thinking / total_visible`, `max_single_turn_output_tokens`, unverified claims, and cross-language leaks in Thai.
 
 ## 4. Round 2 -> Round 3 Strategy (Evidence-First)
+
+> **Superseded (2026-12-26).** This section is the plan of 2026-12-24 on `processed_r2f`. The set to train on is `data/processed_r2g_v2` (#80): 3,974 of its 5,070 taught turns carry recorded thinking, most of them Claude's, so the backfill of `claude/off` turns below was not needed. Training runs on a Colab A100 80 GB with `--max-tokens 32768`; see `docs/OPEN-WORK-LEDGER.md`.
+
 - **Round 2 (on `processed_r2f`):** Run **Arm A** (teach Gemini thinking) vs **Arm B** (`--context-thinking antigravity`) on Colab first to measure whether Antigravity's third-person thought summaries help or hurt Qwen4 in Thinking-ON mode.
 - **Round 3 (only if Round 2 misses target):**
   - If Thinking-ON tool reasoning is still too weak (since `claude/high` has ~65 turns and `claude/off` has ~950), do **Self-distilled / concise first-person `<think>` backfill** (150–400 chars, verified against the actual tool call) on high-quality `claude/off` turns.

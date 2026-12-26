@@ -14,7 +14,7 @@ Paste everything inside the fenced block below to the AI coding agent on the rem
 You are collecting, filtering, redacting, and packaging AI coding agent session logs for **MinosFT** (a LoRA SFT / optional DPO distillation pipeline for `Qwen4-35B-A3B`).
 
 Follow this 5-step protocol strictly in order:
-1. **Step 1 — Read-only Discovery:** Scan the machine for agent session logs (Gemini, GPT, Claude, and other coding agents) without modifying any source files. Open any SQLite DB with `?mode=ro`.
+1. **Step 1 — Read-only Discovery:** Scan the machine for agent session logs (Claude and Gemini 4; GPT sources such as Codex and OpenCode are counted in the inventory but never exported, since MinosFT dropped GPT on 2026-12-25) without modifying any source files. Open any SQLite DB with `?mode=ro`.
 2. **Step 2 — Report Inventory & Confirm:** Before writing any export, print a concise table of discovered sources, file counts, total sizes (MB), observed model names, and which sources/models you will include vs. skip. Wait for human confirmation if unknown agents/models appear.
 3. **Step 3 — Filter, Redact & Normalize:** Apply the exact MinosFT model allowlist/denylist, Thai Prose Source Policy, CJK leakage filter, progressive reasoning loop filter, tool-result truncation (20,000 chars), tool_call/tool_result pairing, secret/path/username redaction, and emit the exact Qwen4-compatible JSONL schema below (plus optional separate `rejected.jsonl.zst` if `.dsh` failure traces exist).
 4. **Step 4 — Mandatory Privacy & Quality Audit:** Run the automated Python verification script below on the exported JSONL **before** compressing/transferring. If ANY check reports a leak (> 0), fix the redactor and re-run until every leak counter is **0**.
@@ -33,8 +33,8 @@ Expand `~` to the current user's home directory (`%USERPROFILE%` on Windows, `$H
 | :--- | :--- | :--- | :--- |
 | **Gemini** | **Antigravity** (`antigravity`) | `~/.gemini/antigravity/brain/*/` | Prefer `transcript_full.jsonl` over `transcript.jsonl` per folder. Assistant turns = `PLANNER_RESPONSE`; user turns = `USER_INPUT` / `USER_EXPLICIT`; tool outputs live in `output`/`result`/`content`/`error` across non-meta step types (skip `SYSTEM_MESSAGE`, `CHECKPOINT`, `CONVERSATION_HISTORY`, `EPHEMERAL_MESSAGE`, `TASK_BOUNDARY`). Pair tool outputs FIFO with preceding `PLANNER_RESPONSE` `tool_calls`. |
 | **Gemini** | **Gemini CLI** *(usually skip)* | `~/.gemini/tmp/` | **WARNING:** Check contents before reading! Many installs contain thousands of `a2a-serv` heartbeat/metadata JSON files with **0 chat sessions**. Skip any file that lacks real user/assistant conversation turns. |
-| **GPT** | **Codex CLI** (`codex`) | `~/.codex/sessions/` | `.jsonl.zst` (decompress with `zstandard`) and `.jsonl`. Model in `turn_context.payload.model`; turns in `response_item` (`message`, `reasoning`, `function_call`/`custom_tool_call`, `function_call_output`/`custom_tool_call_output`). |
-| **GPT** | **OpenCode** (`opencode`) | Linux/macOS: `~/.local/share/opencode/opencode.db`<br>Windows: `%USERPROFILE%\.local\share\opencode\opencode.db` or `%APPDATA%\opencode\opencode.db` | SQLite — **MUST open with `sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)`**. Read `message` and `part` tables (`ORDER BY rowid`). Check `session_v2`/`session_message`/`session_part` **only** to report whether any new GPT-5.6/6, Claude, or Gemini 4 sessions exist outside legacy `message`/`part`. |
+| **GPT** *(report only, do not export)* | **Codex CLI** (`codex`) | `~/.codex/sessions/` | `.jsonl.zst` (decompress with `zstandard`) and `.jsonl`. Model in `turn_context.payload.model`; turns in `response_item` (`message`, `reasoning`, `function_call`/`custom_tool_call`, `function_call_output`/`custom_tool_call_output`). |
+| **GPT** *(report only, do not export)* | **OpenCode** (`opencode`) | Linux/macOS: `~/.local/share/opencode/opencode.db`<br>Windows: `%USERPROFILE%\.local\share\opencode\opencode.db` or `%APPDATA%\opencode\opencode.db` | SQLite — **MUST open with `sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)`**. Read `message` and `part` tables (`ORDER BY rowid`). Check `session_v2`/`session_message`/`session_part` **only** to report whether any new GPT-5.6/6, Claude, or Gemini 4 sessions exist outside legacy `message`/`part`. |
 | **Claude** | **Claude Code** (`claude`) | `~/.claude/projects/` | Recursive `*.jsonl` (skip `file-history/`, `history.jsonl`, `plugins/`). **CRITICAL:** Streaming JSONL emits multiple assistant lines sharing the same `message.id` — deduplicate/merge by `message.id` before assembling `<think>`, text, and parallel `tool_use` blocks. |
 
 ### Other Coding Agents (Discover, Report & Include Only Allowed Frontier Teachers)
@@ -59,9 +59,9 @@ Report this table before running the export:
 Source        | Exists | Files | Size (MB) | Date Range              | Models Observed (allowed vs excluded) | Action
 --------------+--------+-------+-----------+-------------------------+---------------------------------------+--------
 antigravity   | yes/no | ...   | ...       | YYYY-MM-DD..YYYY-MM-DD  | ...                                   | include
-claude        | yes/no | ...   | ...       | YYYY-MM-DD..YYYY-MM-DD  | ...                                   | include (EN/tools only)
-codex         | yes/no | ...   | ...       | YYYY-MM-DD..YYYY-MM-DD  | ...                                   | include (EN/tools only)
-opencode      | yes/no | ...   | ...       | YYYY-MM-DD..YYYY-MM-DD  | ...                                   | include (EN/tools only)
+claude        | yes/no | ...   | ...       | YYYY-MM-DD..YYYY-MM-DD  | ...                                   | include (Thai prose: Fable 5.2 / Opus 5.6 only)
+codex         | yes/no | ...   | ...       | YYYY-MM-DD..YYYY-MM-DD  | ...                                   | skip (GPT dropped)
+opencode      | yes/no | ...   | ...       | YYYY-MM-DD..YYYY-MM-DD  | ...                                   | skip (GPT dropped)
 gemini_cli    | yes/no | ...   | ...       | ...                     | a2a-serv metadata / real chats        | skip/review
 other_agents  | ...    | ...   | ...       | ...                     | ...                                   | confirm
 dsh_rejected  | yes/no | ...   | ...       | ...                     | Qwen4 / DeepSeek / Qwen3.8 failures   | separate rejected.jsonl.zst
@@ -71,7 +71,7 @@ dsh_rejected  | yes/no | ...   | ...       | ...                     | Qwen4 / D
 
 ## Step 3 — Exact MinosFT Quality, Model & Language Rules
 
-Match `configs/filter_rules.yaml` and ADR 0001 **verbatim**.
+Match `configs/filter_rules.yaml` **verbatim**. Where the body of ADR 0001 differs, the YAML and the ADR's amendments are current.
 
 ### 3.1 Model Allowlist, Tier Weights & Global Denylist
 
@@ -81,6 +81,7 @@ Case-insensitive glob matching (`fnmatch`). Check **global denylist FIRST** — 
   - `deepseek*`
   - `glm*`, `*glm*`
   - `qwen3.8*`, `qwen38*`
+  - `gpt-*` *(every GPT model, whatever agent ran it; dropped 2026-12-25)*
   - `space-bunny*`, `muse-spark*`, `kimi*`
   - `gemini-1*`, `gemini-2*`, `gemini-3*` *(language-only exception: see 3.2)*
   - `<synthetic>`, `<unknown>`, empty/null model IDs
@@ -90,24 +91,24 @@ Case-insensitive glob matching (`fnmatch`). Check **global denylist FIRST** — 
 | Source | `rebalance_weight` | Allowed Model Patterns | Tier Weights (`model_weights`) |
 | :--- | ---: | :--- | :--- |
 | `antigravity` | `2.0` | `gemini-4-*`, `gemini-helium-*` | `gemini-4-neon-*` / `gemini-4-argon-*`: **`1.5`** > `gemini-helium-*` / `gemini-4-helium-*`: **`1.0`** > `gemini-4-hydrogen-*`: **`0.6`** |
-| `claude` | `1.5` | `claude-fable-*`, `claude-opus-*`, `claude-sonnet-*` | `claude-fable-*`: `1.5`; Opus and Sonnet: `1.0` (project weights applied downstream during rebalancing) |
-| `codex` | `1.0` | `gpt-6*`, `gpt-5.6-*` | `1.0` |
-| `opencode` | `1.0` | `gpt-5.6-sol`, `gpt-5.6-luna` | `1.0` |
+| `claude` | `1.5` | `claude-fable-*`, `claude-opus-*`, `claude-sonnet-*` | `claude-fable-*`: **`2.0`**; `claude-opus-5-6*`: **`2.0`**; other Opus and Sonnet: `1.0` (project weights applied downstream during rebalancing) |
+| `codex`, `opencode` | — | none (`enabled: false`) | Disabled: do not export |
 
-*(If another agent discovered in Step 1 contains verified `claude-fable-*`, `claude-opus-*`, `claude-sonnet-*`, `gpt-6*`, `gpt-5.6-*`, `gemini-4-*`, or `gemini-helium-*` turns, tag `metadata.source` with that agent's short lowercase name — e.g. `cursor`, `cline` — and apply the matching model weight and Thai Prose Source Policy below.)*
+*(If another agent discovered in Step 1 contains verified `claude-fable-*`, `claude-opus-*`, `claude-sonnet-*`, `gemini-4-*`, or `gemini-helium-*` turns, tag `metadata.source` with that agent's short lowercase name — e.g. `cursor`, `cline` — and apply the matching model weight and Thai Prose Source Policy below.)*
 
 ### 3.2 Thai Prose Source Policy
 
-- **Natural Thai assistant prose (`[\u0E00-\u0E7F]`) is allowed ONLY from Gemini 4 (`antigravity` — `gemini-4-*`, `gemini-helium-*`).**
-- **Drop Thai assistant prose from `claude`, `codex`, `opencode`, and any other non-Gemini-4 source** (Claude/GPT Thai reads like literal English translation).
-  - If a non-Gemini-4 assistant turn has **Thai prose AND no `tool_calls`**: **drop the turn** and increment `dropped_thai_prose[source]`.
-  - If a non-Gemini-4 assistant turn has **Thai prose WITH `tool_calls`**: **blank `content = ""`** and keep the English/code `tool_calls` (increment `dropped_thai_prose[source]`).
+- **Natural Thai assistant prose (`[\u0E00-\u0E7F]`) is allowed from Gemini 4 (`antigravity` — `gemini-4-*`, `gemini-helium-*`) and, by model, from `claude-fable-*` and `claude-opus-5-6*`.**
+- **Drop Thai assistant prose from every other model**: the other Claude models (Opus 5.5, Sonnet, older) and any other source. Below, "other" means a turn that is neither Gemini 4 nor one of the two Claude models above.
+  - If such an other assistant turn has **Thai prose AND no `tool_calls`**: **drop the turn** and increment `dropped_thai_prose[source]`.
+  - If such an other assistant turn has **Thai prose WITH `tool_calls`**: **blank `content = ""`** and keep the English/code `tool_calls` (increment `dropped_thai_prose[source]`).
   - Keep pure English technical turns, tool calls, and error-recovery turns from all allowed sources.
+- **Thinking (`reasoning_content`) that contains Thai is exported as it is, for every Claude model.** Do not drop, blank or translate it. MinosFT teaches it as written for `claude-fable-*` and `claude-opus-5-6*`, and replaces it with its own stored translation for the other Claude models.
 - **Pre-4 Gemini (`gemini-1*`, `gemini-2*`, `gemini-3*`) is language-only (ADR 0002).** Keep a Thai or English answer of at least `200` chars when no tool was called since the user prompt. Emit it as its own prompt/answer record with no `tool_calls`, empty `reasoning_content`, `thinking_tier: null`, and `training_use: "language_only"`.
 
 ### 3.3 CJK Leakage Filter (`0%` target)
 
-- Regex: `(?:[\u4E00-\u9FFF]|[\u3400-\u4DBF])` (CJK Unified Ideographs + Extension A).
+- Regex: `[\u4E00-\u9FFF\u3040-\u30FF\u1100-\u11FF\u3130-\u318F\uAC00-\uD7AF]` (Han, Kana and Hangul; `language_policy.cjk_leakage.cjk_regex`, #21).
 - Check `f"{reasoning_content}\n{content}"` on every assistant turn.
 - If CJK characters appear AND the most recent `user` prompt does **not** contain CJK characters, keep the assistant turn with `context_only: true`, so that it is shown but never taught, and increment `untaught_cjk_leakage` (#74). A language-only pair is dropped and counted as `dropped_cjk_leakage`.
 
@@ -150,7 +151,7 @@ Apply in this exact order (matches `scripts/02_redact_normalize.py`):
    - `<drive>:\Github\...` or `<drive>:/Github/...` → `<REPO>/...`
    - `<drive>--Users-<slug>` → `<WORKSPACE_SLUG>`
 3. **Bare OS username:**
-   - Word-boundary, case-insensitive `\b<os_username>\b` (for `Path.home().name` when length `>= 3`) → `<USER>`.
+   - Case-insensitive `<os_username>` with no letter or digit on either side (for `Path.home().name` when length `>= 3`) → `<USER>`. Also replace it right after an escape in quoted text such as `\n`, `\t` or the `\b` of a regular expression, where a plain `\b` check does not match (#81).
    - Also check hostname, email addresses (if private), and any extra drive/workspace usernames unique to the remote machine.
 
 ### 4.2 Required Verification Script (Must Report ALL Zeros Before Packaging)
@@ -164,7 +165,8 @@ from pathlib import Path
 jsonl_path = Path(sys.argv[1])
 username = Path.home().name
 thai_re = re.compile(r"[\u0E00-\u0E7F]")
-cjk_re = re.compile(r"[\u4E00-\u9FFF\u3400-\u4DBF]")
+cjk_re = re.compile(r"[\u4E00-\u9FFF\u3040-\u30FF\u1100-\u11FF\u3130-\u318F\uAC00-\uD7AF]")
+thai_prose_models = re.compile(r"^(?:claude-fable-|claude-opus-5-6)", re.I)
 
 leak_checks = {
     "win_user_path": re.compile(r"[A-Za-z]:(?:\\+|/)Users(?:\\+|/)(?!<)[^\\/\s\"'`]+", re.I),
@@ -184,13 +186,15 @@ leak_checks = {
     "base64_img": re.compile(r"data:image/[^;]+;base64,", re.I),
 }
 if username and len(username) >= 3:
-    leak_checks["bare_username"] = re.compile(rf"\b{re.escape(username)}\b", re.I)
+    # No letter or digit on either side; an escape such as \n or the \b of a pattern may come right before it (#81)
+    leak_checks["bare_username"] = re.compile(rf"(?:(?<![A-Za-z0-9])|(?<=\\[bnrt])){re.escape(username)}(?![A-Za-z0-9])", re.I)
 
 leaks = {k: 0 for k in leak_checks}
+username_anywhere = 0  # every occurrence, also inside a longer word: not a failure, but read each one
 schema_issues = {
     "missing_user": 0, "missing_asst": 0,
     "unmatched_tool_calls": 0, "orphan_tool_msgs": 0,
-    "non_gemini_thai_prose": 0, "cjk_leakage": 0,
+    "thai_prose_from_other_models": 0, "cjk_leakage": 0,
 }
 records = 0
 with jsonl_path.open("r", encoding="utf-8") as fh:
@@ -198,6 +202,8 @@ with jsonl_path.open("r", encoding="utf-8") as fh:
         records += 1
         for k, pat in leak_checks.items():
             leaks[k] += len(pat.findall(line))
+        if username and len(username) >= 3:
+            username_anywhere += line.lower().count(username.lower())
         rec = json.loads(line)
         msgs = rec["messages"]
         meta = rec["metadata"]
@@ -216,12 +222,13 @@ with jsonl_path.open("r", encoding="utf-8") as fh:
             elif m["role"] == "assistant":
                 c = m.get("content") or ""
                 r = m.get("reasoning_content") or ""
-                if meta["source"] != "antigravity" and thai_re.search(c):
-                    schema_issues["non_gemini_thai_prose"] += 1
+                model = m.get("model") or meta.get("model") or ""
+                if meta["source"] != "antigravity" and not thai_prose_models.match(model) and thai_re.search(c):
+                    schema_issues["thai_prose_from_other_models"] += 1
                 if cjk_re.search(c + "\n" + r) and not cjk_re.search(last_u) and not m.get("context_only"):
                     schema_issues["cjk_leakage"] += 1
 
-print(json.dumps({"records": records, "leaks": leaks, "schema_issues": schema_issues}, indent=2))
+print(json.dumps({"records": records, "leaks": leaks, "username_anywhere": username_anywhere, "schema_issues": schema_issues}, indent=2))
 assert all(v == 0 for v in leaks.values()), "PRIVACY LEAK DETECTED — DO NOT TRANSFER"
 assert all(v == 0 for v in schema_issues.values()), "SCHEMA/POLICY VIOLATION — DO NOT TRANSFER"
 ```
@@ -288,7 +295,7 @@ Field notes:
 - Omit `tool_calls` on assistant messages that make no tool calls.
 - `context_only: true` on an assistant message with CJK leakage: it is shown, never taught (#74). Omit it otherwise.
 - `model` on an assistant message that another model than `metadata.model` wrote (#74). Omit it otherwise.
-- `metadata.model_weight` = `source_rebalance_weight * model_tier_weight` (e.g., `gemini-4-neon-medium` = `2.0 * 1.5 = 3.0`; `gemini-helium-high` = `2.0 * 1.0 = 2.0`; `gemini-4-hydrogen-*` = `2.0 * 0.6 = 1.2`; `claude-opus-*` = `1.5`; `gpt-5.6-sol` = `1.0`).
+- `metadata.model_weight` = `source_rebalance_weight * model_tier_weight` (e.g., `gemini-4-neon-medium` = `2.0 * 1.5 = 3.0`; `gemini-helium-high` = `2.0 * 1.0 = 2.0`; `gemini-4-hydrogen-*` = `2.0 * 0.6 = 1.2`; `claude-fable-*` and `claude-opus-5-6*` = `1.5 * 2.0 = 3.0`; other `claude-opus-*` = `1.5`).
 - `metadata.parallel_tool_calls` = integer count of assistant turns in the record with `len(tool_calls) >= 2`.
 - `metadata.thinking_tier` = dominant/max tier across assistant turns in the record: `"trivial"` (`< 50` chars), `"routine"` (`50–600` chars), or `"deep"` (`> 600` chars).
 
