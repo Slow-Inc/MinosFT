@@ -1,8 +1,10 @@
-"""Train the MinosFT LoRA on the inference GGUF (#12). Runs on a Colab VM; needs bf16.
+"""Train the MinosFT LoRA on the 4-bit weights with their vision tower, which stays frozen (#12, #100). Runs on a rented GPU; needs bf16.
 
-    python -u run_lora.py --data /content/train.jsonl --val /content/val.jsonl --out /content/train_out --epochs 2 --max-tokens 32768
+    python -u run_lora.py --data $WORK/train.jsonl --val $WORK/val.jsonl --images $WORK/images --out $WORK/train_out --epochs 2 --max-tokens 32768
 
-`--max-tokens` defaults to 16384 and every example must fit: `data/processed_r2g_v2` is built for 32768.
+`--max-tokens` defaults to 16384 and every example must fit: `data/processed_r2g_v4` is built for 32768.
+An example may hold pictures (`images` on a message, files in `--images`). The model's processor makes the picture
+features and expands the pads; the ids it gives must be those that `check_dataset` counted, or the step fails.
 
 The first steps are the longest examples: run once with --max-steps 2 and its own --out, and a run that cannot fit fails there. The adapter is saved every
 `--save-every` steps, and `--resume` continues from the newest saved state. report.json holds every measurement.
@@ -12,24 +14,28 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import random
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
-from unsloth import FastLanguageModel  # must be imported before transformers
+from unsloth import FastVisionModel  # must be imported before transformers
 import torch
+from PIL import Image
 from transformers import Trainer, TrainerCallback, TrainingArguments
 from transformers.trainer_utils import get_last_checkpoint
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from chat_mask import IGNORE, encode, epochs_that_fit  # noqa: E402
+from chat_mask import ADAPTER_MODULES, IGNORE, adapters, encode, epochs_that_fit, one_pad_each  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--data", type=Path, required=True)
 ap.add_argument("--val", type=Path, required=True)
 ap.add_argument("--out", type=Path, required=True)
-ap.add_argument("--quant", default="UD-Q4_K_XL")
+ap.add_argument("--images", type=Path, help="the folder of the pictures that the examples name")
+ap.add_argument("--model", default="unsloth/Qwen4-35B-A3B-unsloth-bnb-4bit")
 ap.add_argument("--max-tokens", type=int, default=16384)
 ap.add_argument("--epochs", type=float, default=2)
 ap.add_argument("--fit", type=Path, help="report.json of a --max-steps run; lowers --epochs to what fits in --train-min")
@@ -41,7 +47,10 @@ ap.add_argument("--save-every", type=int, default=25)
 ap.add_argument("--max-steps", type=int, default=-1, help="for a speed and memory probe")
 ap.add_argument("--deadline-min", type=float, default=1e9, help="stop and export before this many minutes")
 ap.add_argument("--expect-ids", help="sha256 printed by check_dataset for the first training example")
+ap.add_argument("--expect-picture-ids", help="sha256 printed by check_dataset for the first training example with a picture")
 ap.add_argument("--label-head", type=int, help="teach only this many tokens at the start of a long turn, and its last 16")
+ap.add_argument("--shell-head", type=int, default=384, help="that limit for the calls of shell tools only; a Write or an Edit is taught whole")
+ap.add_argument("--verify-export", action="store_true", help="export the adapter after a --max-steps run too, so that a failure costs minutes")
 ap.add_argument("--context-thinking", nargs="*", default=[], help="sources whose thinking is context and is not taught")
 ap.add_argument("--resume", action="store_true")
 args = ap.parse_args()
@@ -57,33 +66,61 @@ def save(**new) -> None:
 
 
 assert torch.cuda.is_bf16_supported(including_emulation=False), "fp16 skipped every step at 1,024 tokens on the T4"
-model, tok = FastLanguageModel.from_pretrained(
-    model_name="unsloth/Qwen4-35B-A3B-GGUF",
-    gguf_file=f"{args.quant}/Qwen4-35B-A3B-{args.quant}-00001-of-00002.gguf",
-    gguf_packed=True, offload_layers="auto", max_seq_length=args.max_tokens,
-)
-model = FastLanguageModel.get_peft_model(
-    model, r=args.rank, lora_alpha=args.rank, lora_dropout=0, bias="none", random_state=3407,
-    target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "in_proj_qkv", "in_proj_z", "out_proj"],
+model, tok = FastVisionModel.from_pretrained(model_name=args.model, load_in_4bit=True, offload_layers="auto", max_seq_length=args.max_tokens)
+model = FastVisionModel.get_peft_model(
+    model, r=args.rank, lora_alpha=args.rank, lora_dropout=0, bias="none", random_state=3407, target_modules=list(ADAPTER_MODULES),
+    finetune_vision_layers=False, finetune_language_layers=True, finetune_attention_modules=True, finetune_mlp_modules=True,
     use_gradient_checkpointing="unsloth",
 )
-save(vram_after_load_gb=round(torch.cuda.memory_allocated() / 2**30, 2))
+FastVisionModel.for_training(model)
+# What the adapter is on, read from the model and not taken from the arguments. Only the text model is trained, as with
+# the GGUF loader: the vision tower is served from its own file, and the multi-token head (`mtp`) has modules named as
+# those of the text model. An adapter that landed outside the text model is frozen at its zero start and reported.
+kinds, outside = adapters([n for n, p in model.named_parameters() if p.requires_grad])
+for n, p in model.named_parameters():
+    if n in outside:
+        p.requires_grad_(False)
+table = Counter(str(t.dtype) for n, t in [*model.named_parameters(), *model.named_buffers()] if "ngram_embedding" in n)
+save(vram_after_load_gb=round(torch.cuda.memory_allocated() / 2**30, 2), lora_modules=kinds, frozen_outside_text=outside[:8], frozen_outside_text_count=len(outside),
+     ngram_table_dtype=dict(table) or "no tensor is named ngram_embedding",
+     host_ram_gb=round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30, 1))
+assert kinds == ADAPTER_MODULES, f"adapters by kind of module: {kinds}, wanted {ADAPTER_MODULES}"
 text_tok = getattr(tok, "tokenizer", tok)
+PAD = text_tok.convert_tokens_to_ids("<|image_pad|>")
 
 
 def rows(path: Path, context_thinking: list[str] | None) -> list[dict]:
     """None: no thinking is taught, whatever the source. That makes the validation loss the same measure in every run."""
-    out = [encode(e, text_tok, args.label_head, context_thinking is not None and e["metadata"]["source"] not in context_thinking)
-           for e in map(json.loads, path.open(encoding="utf-8"))]
+    out = []
+    for e in map(json.loads, path.open(encoding="utf-8")):
+        r = encode(e, text_tok, args.label_head, context_thinking is not None and e["metadata"]["source"] not in context_thinking, args.shell_head)
+        out.append(r | {"pictures": [p["path"] for m in e["messages"] for p in m.get("images") or ()]})
     assert all(len(r["input_ids"]) <= args.max_tokens and any(x != IGNORE for x in r["labels"]) for r in out)
+    assert args.images or not any(r["pictures"] for r in out), "the examples name pictures: give their folder as --images"
     return out
 
 
-# The tokenizer here is built from the GGUF. It must split text exactly as the one the dataset was checked with.
-if args.expect_ids:
-    first = encode(json.loads(args.data.open(encoding="utf-8").readline()), text_tok)["input_ids"]
-    got = hashlib.sha256(json.dumps(first).encode()).hexdigest()
-    assert got == args.expect_ids, f"token ids differ from the local check: {got}"
+def collate(batch: list[dict]) -> dict:
+    """One example a step. Its pictures are read here, so that only those of the step are in memory."""
+    [r] = batch
+    if not r["pictures"]:
+        return {k: torch.tensor([r[k]]) for k in ("input_ids", "labels")}
+    pictures = [Image.open(args.images / p).convert("RGB") for p in r["pictures"]]
+    features = tok(input_ids=[one_pad_each(r["input_ids"], PAD)], images=pictures, return_tensors="pt")
+    assert features["input_ids"][0].tolist() == r["input_ids"], "the processor made other pads of a picture than check_dataset counted"
+    return dict(features) | {"labels": torch.tensor([r["labels"]])}
+
+
+# The tokenizer here comes with the weights. It must split text exactly as the one the dataset was checked with.
+def first_ids(with_picture: bool) -> str:
+    lines = map(json.loads, args.data.open(encoding="utf-8"))
+    e = next(e for e in lines if not with_picture or any(m.get("images") for m in e["messages"]))
+    return hashlib.sha256(json.dumps(encode(e, text_tok)["input_ids"]).encode()).hexdigest()
+
+
+for expected, with_picture in ((args.expect_ids, False), (args.expect_picture_ids, True)):
+    if expected:
+        assert first_ids(with_picture) == expected, f"token ids differ from the local check: {first_ids(with_picture)}"
 
 
 def weighted(data: list[dict]) -> list[dict]:
@@ -126,7 +163,7 @@ class InOrder(Trainer):
 
 trainer = InOrder(
     model=model, train_dataset=train, eval_dataset=val, callbacks=[Watch()],
-    data_collator=lambda b: {k: torch.tensor([r[k] for r in b]) for k in ("input_ids", "labels")},
+    data_collator=collate,
     args=TrainingArguments(
         output_dir=str(args.out / "state"), per_device_train_batch_size=1, per_device_eval_batch_size=1,
         gradient_accumulation_steps=args.accumulate, num_train_epochs=args.epochs, max_steps=args.max_steps,
@@ -144,9 +181,10 @@ if args.max_steps > 1:  # the first step also compiles, so it is left out
     used = train[args.accumulate: args.accumulate * args.max_steps]
     save(seconds_per_token=(step_ends[-1] - step_ends[0]) / sum(len(r["input_ids"]) for r in used))
 save(train_seconds=seconds, peak_gb=round(torch.cuda.max_memory_allocated() / 2**30, 2))
-if args.max_steps < 0:
+if args.max_steps < 0 or args.verify_export:
     model.save_pretrained(str(args.out / "adapter"))
     model.save_pretrained_gguf(str(args.out / "adapter_gguf"), tok, save_method="lora", quantization_method="f16")
     save(exported=True)
+if args.max_steps < 0:
     save(eval_after=trainer.evaluate()["eval_loss"])
 save(done=True)

@@ -7,11 +7,14 @@ request and every call so far (`history`), so that the model does not learn to a
 
 Each output line: {"messages", "tools", "reasoning_effort", "metadata"}. An assistant message carries `train`: false when
 the log did not record its thinking, so that a gap in the log is not taught as a decision not to think.
+A tool message that showed a picture carries `images`: [{"path", "width", "height"}], the files that
+`02 --images-dir` wrote; `content` stays text, and the trainer puts each picture after it (#99).
 
     python scripts/03_filter_rebalance.py --tokenizer DIR data/interim/full_normalized.jsonl ...
 
 A tool-use example (slices tool, recovery, planning) is selected only when it has thinking, teaches at least
-`min_taught_chars_per_token`, and is among the `max_examples_per_session` of its session that teach most for their size (#80).
+`min_taught_chars_per_token`, and is among the `max_examples_per_session` of its session that teach most for their size (#80);
+a session's opening example that passes the first two is always among them (#99).
 Thai thinking of Opus 5.5 / Sonnet must already be translated: run `05_translate_claude_thinking.py apply` first (#78).
 Thinking is taught only from the models in `thinking_models` (#86). Any other model is language data: its prose answers
 without tools are taught without thinking, and its tool-use examples are left out.
@@ -26,10 +29,12 @@ import ast
 import fnmatch
 import hashlib
 import importlib.util
+import itertools
 import json
 import math
 import random
 import re
+import subprocess
 import sys
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
@@ -41,6 +46,9 @@ ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("redact_normalize", ROOT / "scripts" / "02_redact_normalize.py")
 norm = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(norm)
+_spec = importlib.util.spec_from_file_location("chat_mask", ROOT / "train" / "chat_mask.py")
+chat_mask = importlib.util.module_from_spec(_spec)  # what the trainer counts for a picture is what an example may hold
+_spec.loader.exec_module(chat_mask)
 load_rules = norm.load_rules
 
 CONTROL_RE = re.compile(r"<\|([a-z_]+)\|>")  # it would be tokenized as a real turn boundary
@@ -48,7 +56,11 @@ CONTROL_RE = re.compile(r"<\|([a-z_]+)\|>")  # it would be tokenized as a real t
 FAILURE_RE = re.compile(
     r"^\s*(?:<tool_use_error>|(?:\w+)?(?:Error|Exception)\b\s*:|error(?:\[\w+\])?:|fatal:|Traceback \(most recent call last\)"
     r"|Script failed\b|(?:Process |Command |The command failed with )?(?:exit(?:ed with)? code):? *[1-9]|FAILED\b)|command not found|is not recognized as"
-    r"|PreToolUse:\S+\s+hook error|too complex to verify that it stays inside the worktree",
+    r"|PreToolUse:\S+\s+hook error|too complex to verify that it stays inside the worktree"
+    # #38: a harness refusal, a harness fault, a patch that did not apply, and a PowerShell error record, which exits 0.
+    # NativeCommandError is left out: PowerShell gives it to anything a program writes to stderr, also to progress lines
+    r"|^[^\n]{0,60}Permission for this (?:action|command) was denied|^\s*(?:INVALID_ARGS\b|Internal Error\b|apply_patch verification failed)"
+    r"|^\s*\+ FullyQualifiedErrorId\s*:\s*(?!\s|NativeCommandError)",
     re.MULTILINE | re.IGNORECASE)
 REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)  # Antigravity's wrapper
 NOTICE_RE = re.compile(
@@ -85,6 +97,8 @@ MASK_RE = re.compile(r"\[REDACTED|<(?:EMAIL|HOST|REPO|WORKSPACE|USER)>")
 PICTURE_RE = re.compile(r"\.(?:png|jpe?g|webp|gif)$", re.IGNORECASE)
 PICTURE_RESULT_RE = re.compile(r"data:image/|'type': 'input_image'|captured screenshot", re.IGNORECASE)
 USER_IMAGE_RE = re.compile(r"\[Image:", re.IGNORECASE)
+# What Claude Code says in the user role when it hands a picture to the model. A notice of the harness, not a request (#95)
+IMAGE_NOTICE_RE = re.compile(r"(?:\s*\[Image: original [^\]\n]*\])+\s*")
 FERNET_RE = re.compile(r"gAAAAAB[A-Za-z0-9_-]{40,}")
 TEACHER_SIG_RE = re.compile(
     r"(?im)"
@@ -117,8 +131,12 @@ POLL_CMD_RE = re.compile(
     re.IGNORECASE,
 )
 CLAUDE_INTERNAL_PATH_RE = re.compile(r"\.claude[\\/]projects[\\/][^\\/\n\"']{1,160}", re.IGNORECASE)
+_SEP = r"(?:\\\\|/|\\)+"
+# The folder that Claude Code gives a session for its scratch files and task output: under the user's Temp folder or
+# a variable that names it, `claude/s/<number>/scratchpad` or, in an older version, `claude/<slug>/<session>[/tasks|/scratchpad]`
 CLAUDE_TEMP_PATH_RE = re.compile(
-    r"(?:(?:[A-Za-z]:|/[a-z])?(?:\\\\|/|\\)+Users(?:\\\\|/|\\)+[^\\/\n\"']+(?:\\\\|/|\\)+|~(?:\\\\|/|\\)+)?AppData(?:\\\\|/|\\)+Local(?:\\\\|/|\\)+Temp(?:\\\\|/|\\)+claude(?:\\\\|/|\\)+(?:s(?:\\\\|/|\\)+\d+(?:\\\\|/|\\)+scratchpad|[0-9a-f]+(?:\\\\|/|\\)+[0-9a-f-]+(?:\\\\|/|\\)+tasks)",
+    rf"(?:(?:(?:[A-Za-z]:|/[a-z])?{_SEP}Users{_SEP}[^\\/\n\"']+{_SEP}|~{_SEP})?AppData{_SEP}Local{_SEP}Temp|\$(?:env:)?TE?MP\b|%TE?MP%)"
+    rf"{_SEP}claude{_SEP}(?:s{_SEP}\d+{_SEP}scratchpad|(?:[0-9a-f]+|<[A-Z_]+>){_SEP}[0-9a-f-]+(?:{_SEP}(?:tasks|scratchpad))?)",
     re.IGNORECASE,
 )
 BENCH_FOLDER_RE = re.compile(
@@ -155,12 +173,17 @@ BARE_KEY_RE = re.compile(r'("(?:\\.|[^"\\])*")|([{,]\s*)([A-Za-z_]\w*)\s*:', re.
 FLATTERY_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2705\u2728]|100%|ถูกต้อง(?:ที่สุด|เลย|แล้ว)?(?:ครับ|ค่ะ)|เฉียบ|ยอดเยี่ยม|สุดยอด|เข้าใจถูก|พูดถูก"
                          r"|game.?changer|great question", re.IGNORECASE)
 CLEARED = "[Old tool result content cleared]"  # what Claude Code puts in place of old results in a long task
+PICTURE_CLEARED = "[Earlier image cleared]"  # in place of a picture older than the `keep_images` latest of an example
 OMITTED = "[Earlier steps of this task were removed to save space.]"
 MIN_LATEST_STEPS = 5  # fewer than these do not show what the work is about
 FILE_NAME_RE = re.compile(r"[\w-]+\.(?:py|pyi|ipynb|tsx?|jsx?|mjs|cjs|json|jsonl|md|ya?ml|toml|cpp|cc|c|h|hpp|cu|css|html|sh|ps1|bat|sql|txt|log)\b", re.IGNORECASE)
 CUT = "\n...[TRUNCATED]...\n"
 MIN_REQUEST_CHARS = 400  # a request is not cut below this
 OLD_TEXT_KEYS = ("old_string", "old_str", "Target", "TargetContent")
+# What a turn can only have read: a dotted or slashed name, an identifier of ten or more characters (with an underscore,
+# a digit or a capital inside it: an ordinary word is none), a number of four or more digits. A turn that writes one
+# after a result cut down to its ends used text the example may not show (#96)
+READ_WORD_RE = re.compile(r"[\w$-]+(?:[./\\][\w$-]+)+|(?=\w*(?:[_\d]|[a-z][A-Z]))[A-Za-z_]\w{9,}|\d{4,}")
 
 
 def _pseudonyms(session: str, rules: dict[str, Any]) -> Callable[[str], str]:
@@ -232,14 +255,18 @@ def _strip_sigs(value: Any) -> Any:
 
 
 def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable[[str], str], quoted: list[str],
-           model: str | None = None) -> dict[str, Any]:
-    """One message in the form the Qwen4 template takes. `quoted`: text that edits replace. `model`: of the turns that name none."""
+           model: str | None = None, used: Iterable[str] = ()) -> dict[str, Any]:
+    """One message in the form the Qwen4 template takes. `quoted`: text that edits replace. `model`: of the turns that name none.
+
+    `used`: the words of READ_WORD_RE in the turn that answers this tool result. Those that the cut result no longer
+    shows are left on the message as `cut_words`, for _mark_unread_words().
+    """
     text = json.dumps(m, ensure_ascii=False)
     text, tokens = CONTROL_RE.subn(r"<|\1 |>", text) if "<|" in text else (text, 0)
     text, tags = TEMPLATE_TAG_RE.subn(r"<\1\2 >", text) if "<" in text else (text, 0)
     text = hide(text)
     low = text.lower()
-    if "appdata" in low and "claude" in low:
+    if "claude" in low and ("temp" in low or "tmp" in low):
         text = CLAUDE_TEMP_PATH_RE.sub("./tmp_work", text)
     if "benchmark" in low or "swe-bench-real" in low:
         text = BENCH_FOLDER_RE.sub("workspace", text)
@@ -266,19 +293,28 @@ def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable
                                      or norm.should_drop_thai_prose(source, thinking, rules, model=writer)):
         m["reasoning_content"] = ""
     if m["role"] == "tool":
-        m["content"] = _tool_text(m["content"])
+        m["content"] = "" if m.get("images") and not m["content"].strip() else _tool_text(m["content"])  # the picture is the output
         limit = rules["examples"]["max_tool_result_chars"]
         cut = {"truncation": {**rules["truncation"], "max_tool_result_chars": limit,
                               "head_chars": limit // 2, "tail_chars": limit // 4}}
-        m["content"] = _cut_around(m["content"], quoted, limit) or norm.truncate_tool_result(m["content"], cut)[0]
+        whole = m["content"]
+        m["content"] = _cut_around(whole, quoted, limit, used) or norm.truncate_tool_result(whole, cut)[0]
+        gone = sorted({w for w in used if w in whole and w not in m["content"]}) if len(whole) > limit else []
+        if gone:
+            m["cut_words"] = gone
     return _strip_sigs(_with_arguments(m))
 
 
-def _cut_around(text: str, quoted: list[str], limit: int) -> str | None:
-    """A long result cut down to its ends and the lines that a later edit quotes; None when it is short or nothing is quoted."""
+def _cut_around(text: str, quoted: Iterable[str], limit: int, used: Iterable[str] = (), room: int | None = None) -> str | None:
+    """A long result cut down to its ends and the lines that a later edit quotes or that the next turn uses (#96).
+
+    None when it is short or holds none of them. Without a quoted line the ends are those of truncate_tool_result, and
+    the lines with an error that it keeps from the middle are kept here as well. `room`: characters for the quoted
+    lines, when that is not `limit`.
+    """
     if len(text) <= limit:
         return None
-    plain, lines, spans, room = _plain(text), text.split("\n"), [], limit
+    plain, lines, spans, room = _plain(text), text.split("\n"), [], limit if room is None else room
     for old in quoted:
         at = plain.find(old)
         if at >= 0:
@@ -288,9 +324,80 @@ def _cut_around(text: str, quoted: list[str], limit: int) -> str | None:
             if span not in spans and size <= room:
                 spans.append(span)
                 room -= size
+    by_edit = bool(spans)
+    head, tail = (limit // 4, limit // 8) if by_edit else (limit // 2, limit // 4)
+    words = [w for w in dict.fromkeys(used) if w in text and w not in text[:head] and w not in text[-tail:]]
+
+    def keep(wanted: Callable[[str], Any]) -> None:
+        nonlocal room
+        at = 0
+        for n, line in enumerate(lines):
+            inside = at >= head and at + len(line) <= len(text) - tail and not any(a <= n < b for a, b in spans)
+            at += len(line) + 1
+            if inside and len(line) <= room and wanted(line):
+                spans.append((n, n + 1))
+                room -= len(line)
+
+    if words:
+        keep(lambda line: any(w in line for w in words))
+        if not by_edit:  # this result does not go to truncate_tool_result, which keeps the error lines of the middle
+            keep(norm.ERROR_LINE_RE.search)
     if not spans:
         return None
-    return CUT.join([text[:limit // 4], *("\n".join(lines[slice(*span)]) for span in sorted(spans)), text[-limit // 8:]])
+    joined: list[list[int]] = []
+    for a, b in sorted(spans):  # lines that follow each other are one piece
+        if joined and a <= joined[-1][1]:
+            joined[-1][1] = max(b, joined[-1][1])
+        else:
+            joined.append([a, b])
+    return CUT.join([text[:head], *("\n".join(lines[a:b]) for a, b in joined), text[-tail:]])
+
+
+def _picture_sizes(messages: Iterable[dict[str, Any]]) -> list[int]:
+    """What each picture of these messages costs: the pads that the model's processor makes of it, and two tokens around them."""
+    return [chat_mask.picture_pads(p["width"], p["height"]) + 2 for m in messages for p in m.get("images") or ()]
+
+
+def _picture_tokens(messages: Iterable[dict[str, Any]], keep: int | None = None) -> int:
+    """What the pictures of these messages cost; with `keep`, what the latest `keep` of them do."""
+    sizes = _picture_sizes(messages)
+    return sum(sizes if keep is None else sizes[max(len(sizes) - keep, 0):])
+
+
+def _with_pictures(messages: list[dict[str, Any]], keep: int) -> list[dict[str, Any]]:
+    """The session with its pictures where an example can show them (#99); with `keep` 0, as text only.
+
+    The notice that Claude Code adds after a picture goes when the picture itself is there, and stays in its place when not.
+    """
+    kept, shown = [], False
+    for m in messages:
+        if not keep:
+            m = {k: v for k, v in m.items() if k != "images"}
+        elif shown and m["role"] == "user" and IMAGE_NOTICE_RE.fullmatch(m["content"]):
+            continue
+        if m.get("images"):
+            shown = True
+        elif m["role"] != "tool":  # a result without a picture may stand between a picture and its notice
+            shown = False
+        kept.append(m)
+    return kept
+
+
+def _keep_latest_pictures(window: list[dict[str, Any]], keep: int) -> None:
+    """Only the `keep` latest pictures of an example stay; a message with an older one says that it was cleared."""
+    for m in reversed(window):
+        held = len(m.get("images") or ())
+        if held > keep:
+            m["images"] = m["images"][held - keep:]
+            if not m["images"]:
+                del m["images"]
+            m["content"] = PICTURE_CLEARED if m["content"] in ("", "(no output)") else f"{m['content']}\n{PICTURE_CLEARED}"
+        keep = max(keep - held, 0)
+
+
+def _is_notice(text: str) -> bool:
+    """A user-role message that the harness wrote: no example starts at it, and it is not what a task asks."""
+    return bool(NOTICE_RE.match(text) or IMAGE_NOTICE_RE.fullmatch(text))
 
 
 def _request(text: str) -> str:
@@ -390,18 +497,31 @@ def _has_restated_paragraph(thinking: str) -> bool:
     return False
 
 
-def _mark_weak_turns(window: list[dict[str, Any]], protected: Callable[[dict[str, Any]], bool] = lambda m: False) -> None:
-    """Turns that stay as context but would teach a bad habit: to wait, to repeat, to guess a path, to describe a picture it cannot see."""
-    seen, last, pictures, blind = "", set(), set(), False
+def _mark_weak_turns(window: list[dict[str, Any]], protected: Callable[[dict[str, Any]], bool] = lambda m: False,
+                     cfg: dict[str, Any] | None = None) -> None:
+    """Turns that stay as context but would teach a bad habit: to wait, to repeat, to guess a path, to describe a picture it cannot see.
+
+    With `cfg` (#99) also: to plan at great length before a small step (`bloated_plan`: more thinking than
+    `bloated_plan_think_chars` before less than `bloated_plan_max_action_chars` of answer and calls).
+    """
+    seen, last, pictures, blind, sees = "", set(), set(), False, False
+    think_limit, act_limit = (cfg or {}).get("bloated_plan_think_chars"), (cfg or {}).get("bloated_plan_max_action_chars", 0)
     gap = any(m["content"] == OMITTED for m in window)
     for m in window:
         calls = [c for c in m.get("tool_calls") or []]
         if m["role"] == "user":
-            blind = bool(USER_IMAGE_RE.search(m["content"]))
+            blind, sees = bool(USER_IMAGE_RE.search(m["content"])), False
         elif m["role"] == "tool":
-            blind |= m["tool_call_id"] in pictures or bool(PICTURE_RESULT_RE.search(m["content"]))
+            # With the picture itself in the example, the turn after it is what the set is to teach (#99)
+            blind |= not m.get("images") and (m["tool_call_id"] in pictures or PICTURE_CLEARED in m["content"]
+                                              or bool(PICTURE_RESULT_RE.search(m["content"])))
+            sees |= bool(m.get("images"))
         else:
             keys = {json.dumps(c["function"], sort_keys=True) for c in calls}
+            # A call of the last turn is repeated only until this turn changes something: a file read again after
+            # the turn wrote it anew (a second screenshot) shows something else (#99)
+            unchanged = list(itertools.takewhile(lambda c: _is_readonly_call(c) or json.dumps(c["function"], sort_keys=True) in last, calls))
+            repeated = any(json.dumps(c["function"], sort_keys=True) in last for c in unchanged)
             paths = [str(v) for c in calls if c["function"]["name"] in READ_TOOLS for v in c["function"]["arguments"].values()
                      if isinstance(v, str) and re.search(r"[\\/]", v) and not PICTURE_RE.search(v)]  # a script names its own screenshots (#72)
             guessed = any(re.split(r"[\\/]", p)[-1].lower() not in seen for p in paths)
@@ -418,22 +538,25 @@ def _mark_weak_turns(window: list[dict[str, Any]], protected: Callable[[dict[str
                 for c in calls
             )
             internal_path = any(CLAUDE_INTERNAL_PATH_RE.search(p) for c in calls for p in _strings(c["function"]["arguments"]))
-            visual_claim = bool(VISUAL_CLAIM_RE.search(m["content"] + "\n" + (m.get("reasoning_content") or "")))
+            visual_claim = not sees and bool(VISUAL_CLAIM_RE.search(m["content"] + "\n" + (m.get("reasoning_content") or "")))
             thinking = (m.get("reasoning_content") or "").strip()
             bloated_readonly = (
                 not protected(m) and not m["content"].strip() and bool(calls) and len(thinking) > BLOAT_THINK_CHARS
                 and all(_is_readonly_call(c) for c in calls)
             )
             restated_loop = _has_restated_paragraph(thinking)
+            acted = len(m["content"]) + sum(len(json.dumps(c["function"]["arguments"], ensure_ascii=False)) for c in calls)
+            bloated_plan = bool(think_limit) and len(thinking) > think_limit and acted < act_limit
             dumped = json.dumps(m, ensure_ascii=False)
             weak = {"blind_picture": blind, "guessed_path": guessed, "waiting": waits, "handback": handback, "polling": polling,
                     "internal_path": internal_path, "visual_claim": visual_claim, "bloated_readonly": bloated_readonly,
-                    "restated_loop": restated_loop, "repeated_call": keys & last,
-                    "masked": MASK_RE.search(dumped) or FERNET_RE.search(dumped)}
+                    "restated_loop": restated_loop, "repeated_call": repeated,
+                    "masked": MASK_RE.search(dumped) or FERNET_RE.search(dumped),
+                    "bloated_plan": bloated_plan}
             if any(weak.values()):
                 m.setdefault("failed", next(reason for reason, found in weak.items() if found))
             # Blind applies only to the turn immediately reacting to a cleared image, not permanently to all later code turns.
-            blind = False
+            blind = sees = False
             last = set() if m.get("failed") and not keys & last else keys  # to try a failed call again is not to repeat it
             pictures |= {c["id"] for c in calls if c["function"]["name"] == "view_image" or (
                 c["function"]["name"] in READ_TOOLS and any(PICTURE_RE.search(p) for p in _strings(c["function"]["arguments"]) if len(p) < 400))}
@@ -481,14 +604,18 @@ def _cut_middle(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit * 3 // 4] + CUT + text[-(limit // 4):]
 
 
-def _shortened(m: dict[str, Any], limit: int) -> dict[str, Any]:
-    """An old call without the middle of its long arguments, such as the file it wrote."""
+def _shortened(m: dict[str, Any], limit: int, quoted: Iterable[str] = (), room: int = 0) -> dict[str, Any]:
+    """An old call without the middle of its long arguments, such as the file it wrote.
+
+    The lines that an edit of this example quotes stay, up to `room` characters: the file that a later edit changes is
+    often one that an old call wrote, and without them the edit is not taught (`blind_edit`, #99).
+    """
     def cut(v: Any) -> Any:
         if isinstance(v, dict):
             return {k: cut(x) for k, x in v.items()}
         if isinstance(v, list):
             return [cut(x) for x in v]
-        return _cut_middle(v, limit) if isinstance(v, str) else v
+        return (_cut_around(v, quoted, limit, room=room) or _cut_middle(v, limit)) if isinstance(v, str) else v
 
     out = m
     if m.get("reasoning_content") and len(m["reasoning_content"]) > limit:
@@ -566,6 +693,19 @@ def _mark_blind_edits(window: list[dict[str, Any]]) -> None:
         shown += _shown(m)
 
 
+def _mark_unread_words(window: list[dict[str, Any]]) -> None:
+    """A turn that writes a word found only in the removed middle of the result it answers states what it has not read (#96)."""
+    shown, gone = "", set()
+    for m in window:
+        if m["role"] == "tool":
+            gone |= set(m.get("cut_words") or ())
+        else:
+            if m["role"] == "assistant" and any(w not in shown for w in gone):
+                m.setdefault("failed", "truncated_context")
+            gone = set()
+        shown += _shown(m)
+
+
 def _call_that_showed(old: str, messages: list[dict[str, Any]], shown: list[str]) -> tuple[int, list[dict[str, Any]]] | None:
     """The latest call whose arguments or result hold the text, with its result, and where it stands."""
     for k in range(len(shown) - 1, -1, -1):
@@ -630,7 +770,9 @@ def _mark_policy_breaks(messages: list[dict[str, Any]], source: str, rules: dict
             writer = m.get("model", model)
             # _clean() removes thinking that is not taught, so a leak in it does not cost the answer (#86)
             thinking = (m.get("reasoning_content") or "") if _teaches_thinking(writer, rules["examples"]) else ""
-            if norm.should_drop_thai_prose(source, text, rules, model=writer) or norm.has_cjk_leakage(f"{thinking}\n{text}", prompt, rules):
+            if _refused(source, writer, rules):  # per turn, as a session may change its model (#74, #77)
+                m = {"failed": "model_denied"} | m
+            elif norm.should_drop_thai_prose(source, text, rules, model=writer) or norm.has_cjk_leakage(f"{thinking}\n{text}", prompt, rules):
                 m = {"failed": "policy"} | m
         marked.append(m)
     return marked
@@ -639,6 +781,14 @@ def _mark_policy_breaks(messages: list[dict[str, Any]], source: str, rules: dict
 def _model_in(model: str | None, patterns: Iterable[str]) -> bool:
     name = (model or "").strip().lower()
     return any(fnmatch.fnmatch(name, str(p).lower()) for p in patterns)
+
+
+def _refused(source: str, model: str | None, rules: dict[str, Any]) -> str | None:
+    """Why nothing of this source or this model is taught, whichever way it comes in (#77); None when it may be."""
+    listed = rules.get("sources", {}).get(source)
+    if listed is not None and listed.get("enabled") is False:
+        return "source_disabled"
+    return "model_denied" if _model_in(model, rules.get("global_model_denylist") or []) else None
 
 
 def _teaches_thinking(model: str | None, cfg: dict[str, Any]) -> bool:
@@ -665,9 +815,13 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
     `taught` is counted before assemble() selects examples.
     """
     cfg, meta = rules["examples"], record["metadata"]
-    source_msgs = _with_known_results(_one_turn_each(_portable(record["messages"], meta["source"], rules)))
-    source_msgs = _mark_policy_breaks(source_msgs, meta["source"], rules, meta["model"])
     outcomes = Counter() if outcomes is None else outcomes
+    if _refused(meta["source"], None, rules):  # 02 drops such a session, but an older or a remote export may hold it (#77)
+        outcomes.update((m.get("model", meta["model"]), "source_disabled") for m in record["messages"] if m["role"] == "assistant")
+        return []
+    keep_images = cfg.get("keep_images") or 0
+    source_msgs = _with_known_results(_one_turn_each(_portable(_with_pictures(record["messages"], keep_images), meta["source"], rules)))
+    source_msgs = _mark_policy_breaks(source_msgs, meta["source"], rules, meta["model"])
     if not source_msgs or meta.get("training_use") == "language_only" and (
             len(_request(source_msgs[0]["content"])) < cfg["min_anchor_chars"] or any(FLATTERY_RE.search(m["content"]) for m in source_msgs[1:])):
         outcomes.update((m.get("model", meta["model"]), "not_a_task") for m in source_msgs if m["role"] == "assistant")
@@ -677,30 +831,54 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
     session = hashlib.sha256(source_msgs[0]["content"].encode()).hexdigest()[:16]
     use = meta.get("training_use", "full")
     rename = _pseudonyms(session, rules)
+    count_text = count
+
+    def count(messages: list[dict[str, Any]], tools: list | None = None, effort: str = "off") -> int:
+        """Tokens of the text, and of the pictures that an example of these messages keeps."""
+        return count_text(messages, tools, effort) + _picture_tokens(messages, keep_images)
 
     def hide(text: str) -> str:
         for pattern, mask in PERSONAL_RES:
             text = pattern.sub(mask, text)
         return rename(text)
 
-    quoted = [json.loads(hide(json.dumps(t, ensure_ascii=False))) for t in dict.fromkeys(t for m in source_msgs for t in _edited(m))]
+    edits: dict[str, list[int]] = {}  # the text that an edit replaces -> the turns that replace it
+    for k, m in enumerate(source_msgs):
+        for t in _edited(m):
+            edits.setdefault(t, []).append(k)
+    as_shown = {t: json.loads(hide(json.dumps(t, ensure_ascii=False))) for t in edits}
+    quoted = list(as_shown.values())
     shown = [_shown(m) for m in source_msgs] if quoted else []
 
-    clean_cache: dict[tuple[int, bool], dict[str, Any]] = {}
+    def quoted_after(k: int) -> list[str]:
+        """What the edits after `k` replace, the nearest edit first: one result has room for the lines of only some (#99)."""
+        later = [(next((at for at in turns if at > k), None), t) for t, turns in edits.items()]
+        return [as_shown[t] for at, t in sorted((x for x in later if x[0] is not None), key=lambda x: x[0])]
+
+    clean_cache: dict[tuple[int, bool, tuple[str, ...]], dict[str, Any]] = {}
 
     def clean(m: dict[str, Any]) -> dict[str, Any]:
         return _clean(m, meta["source"], rules, hide, quoted, meta["model"])
 
-    def clean_at(k: int, cleared: bool = False) -> dict[str, Any]:
-        key = (k, cleared)
+    def used_after(k: int) -> list[str]:
+        """The words of READ_WORD_RE in the turn that answers the tool result at `k`."""
+        turn = next((source_msgs[n] for n in range(k + 1, len(source_msgs)) if source_msgs[n]["role"] != "tool"), None)
+        if turn is None or turn["role"] != "assistant":
+            return []
+        return READ_WORD_RE.findall(hide("\n".join([turn.get("reasoning_content") or "", _shown(turn)])))
+
+    def clean_at(k: int, cleared: bool = False, first: tuple[str, ...] = ()) -> dict[str, Any]:
+        """The message at `k`. `first`: what the edits of the example that shows it replace; their lines come before others'."""
+        msg = {key: v for key, v in source_msgs[k].items() if key != "images"} | {"content": CLEARED} if cleared else source_msgs[k]
+        long = msg["role"] == "tool" and len(msg["content"]) > cfg["max_tool_result_chars"]
+        key = (k, cleared, first if long else ())
         cached = clean_cache.get(key)
         if cached is None:
-            msg = source_msgs[k] | {"content": CLEARED} if cleared else source_msgs[k]
-            cached = clean(msg)
-            clean_cache[key] = cached
+            lines = list(dict.fromkeys([*first, *quoted_after(k)])) if long else ()
+            cached = clean_cache[key] = _clean(msg, meta["source"], rules, hide, lines, meta["model"], used_after(k) if long else ())
         return dict(cached)
 
-    full = [k for k, m in enumerate(source_msgs) if m["role"] == "user" and not NOTICE_RE.match(m["content"])
+    full = [k for k, m in enumerate(source_msgs) if m["role"] == "user" and not _is_notice(m["content"])
             and (k == 0 or len(_request(m["content"])) >= cfg["min_anchor_chars"])]
     examples, i, anchor = [], 0, None
 
@@ -710,11 +888,15 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         if start is None:
             return None
         results = [k for k in range(start, end) if source_msgs[k]["role"] == "tool"]
-        needed = {t for m in source_msgs[end:end + 40] for t in _edited(m)}
-        old = {k for k in results[:-cfg["keep_results"]] if not any(t in (shown[k] if shown else _shown(source_msgs[k])) for t in needed)}
+        needed = list(dict.fromkeys(t for m in source_msgs[end:end + 40] for t in _edited(m)))
+        kept, kept_room = tuple(as_shown[t] for t in needed), cfg["max_tool_result_chars"]
+        # The results of the turn before `end` are what the turn at `end` answers, however many calls that turn made (#96)
+        answered = max((k for k in range(start, end) if source_msgs[k]["role"] == "assistant"), default=end)
+        old = {k for k in results[:-cfg["keep_results"]]
+               if k < answered and not any(t in (shown[k] if shown else _shown(source_msgs[k])) for t in needed)}
         recent = results[-cfg["keep_results"]] if len(results) > cfg["keep_results"] else start
-        past = [clean_at(k, k in old) for k in range(start, end)]
-        past = [_shortened(m, cfg["max_old_argument_chars"]) if start + n < recent - 1 else m for n, m in enumerate(past)]
+        past = [clean_at(k, k in old, kept) for k in range(start, end)]
+        past = [_shortened(m, cfg["max_old_argument_chars"], kept, kept_room) if start + n < recent - 1 else m for n, m in enumerate(past)]
         # What comes next may need more than half of the limit; one that needs all of it cannot be taught anyway
         left = cfg["max_tokens"] - count([clean_at(end)], _tools([clean_at(k) for k in range(start, end + 1)], known))
         room = min(cfg["max_tokens"] // 2, left) if left > 0 else cfg["max_tokens"] // 2
@@ -743,7 +925,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             if fitted is not None:
                 return fitted
             # Fallback: shorten ALL past tool arguments (including recent big Writes in context_only history) so long builds keep going.
-            short = [_shortened(m, cfg["max_old_argument_chars"]) for m in seq]
+            short = [_shortened(m, cfg["max_old_argument_chars"], kept, kept_room) for m in seq]
             return short if count(short) <= room else _fit_suffix(short, 1)
 
         fitted = _fitted(past)
@@ -767,7 +949,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
     while i < len(source_msgs):
         first = source_msgs[i]
         resumed = first["role"] == "assistant"
-        if not resumed and (first["role"] != "user" or NOTICE_RE.match(first["content"])):
+        if not resumed and (first["role"] != "user" or _is_notice(first["content"])):
             i += 1
             continue
         lead: list[dict[str, Any]] | None = []
@@ -785,12 +967,24 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             continue
         for m in lead:
             m["context_only"] = True
-        window, size, end, seen, back = [], count(lead) if lead else 0, i, "", {}
+        window, size, end, seen, back = [], count_text(lead) if lead else 0, i, "", {}
         stop = next((k for k in full if k > i), len(source_msgs)) if resumed else len(source_msgs)  # the next task starts its own
+        # The pictures that the first turn answers are the last things of the task so far, and must be among those kept
+        answered = next((n for n, m in enumerate(reversed(lead)) if m["role"] == "assistant"), len(lead))
+        pictures, sizes = sum(len(m.get("images") or ()) for m in lead[len(lead) - answered:]), _picture_sizes(lead)
+
+        def picture_cost() -> int:
+            return sum(sizes[max(len(sizes) - keep_images, 0):])
+
         while end < stop:
             m = clean_at(end)
-            size += count([m])
-            if size > cfg["max_tokens"]:
+            held = len(m.get("images") or ())
+            if held and pictures and pictures + held > keep_images:  # the turns after a picture that is cleared are not
+                break                                                # taught: a further example shows it and teaches them
+            pictures += held
+            sizes += _picture_sizes([m])
+            size += count_text([m])
+            if size + picture_cost() > cfg["max_tokens"]:
                 if end in outcome:
                     outcome[end] = "over_token_limit"
                 break
@@ -799,9 +993,9 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
                     continue
                 at, pair = _call_that_showed(old, source_msgs[:i], shown[:i]) or (0, [])
                 usable = [clean(m) for m in pair]
-                if usable and size + count(usable) <= cfg["max_tokens"] and any(k <= at for k in full):
+                if usable and size + count_text(usable) + picture_cost() <= cfg["max_tokens"] and any(k <= at for k in full):
                     back[pair[0]["tool_calls"][0]["id"]] = at, pair
-                    size += count(usable)
+                    size += count_text(usable)
             if quoted:
                 seen += shown[end]
             window.append(m)
@@ -820,8 +1014,10 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
                 m["context_only"] = True
         window = lead + window
         start, led = i, len(lead)
+        _keep_latest_pictures(window, keep_images)
         _mark_blind_edits(window)
-        _mark_weak_turns(window, protected)
+        _mark_unread_words(window)
+        _mark_weak_turns(window, protected, cfg)
 
         for k, m in enumerate(window[led:], start):
             if m["role"] == "assistant" and not trainable(m, "high"):
@@ -852,9 +1048,16 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             outcome.update(dict.fromkeys(taught, "too_few_turns"))
             continue  # too little to teach for this resumed window; keep scanning later windows (#37)
         model = Counter(map(writer, trained_turns)).most_common(1)[0][0]
+        gears = cfg.get("effort_gears")
+        if gears and effort != "off":  # the effort that the longest taught thought shows (#99); `high` when in between
+            longest = max(trained_turns, key=lambda m: len(m["reasoning_content"]))
+            if len(longest["reasoning_content"]) > gears["xhigh_above"] and _model_in(writer(longest), gears["xhigh_models"]):
+                effort = "xhigh"
+            elif len(longest["reasoning_content"]) < gears["low_below"]:
+                effort = "low"
         window = _with_known_results(window)
         for m in window:
-            for mark in ("context_only", "failed", "model"):
+            for mark in ("context_only", "failed", "model", "cut_words"):
                 m.pop(mark, None)
         tools = _tools(window, known)
         kind, tokens = _slice(window, use, rules, meta["source"]), count(window, tools, effort)
@@ -870,7 +1073,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             "metadata": {"source": meta["source"], "model": model, "session": session,
                          "weight": meta["model_weight"] if model == meta["model"] else norm.get_model_weight(meta["source"], model, rules),
                          "slice": kind,
-                         "tokens": tokens},
+                         "tokens": tokens} | ({"opening": True} if start == 0 else {}),  # the first steps of a session (#99)
         })
     outcomes.update((writer(source_msgs[k]), reason) for k, reason in outcome.items())
     return examples
@@ -977,14 +1180,18 @@ def _example_weight(e: dict[str, Any], cfg: dict[str, Any]) -> float:
     return max(base * (1.0 + bonus), 1e-6)
 
 
-def _taught_chars(e: dict[str, Any]) -> int:
+def _taught_chars(e: dict[str, Any], shell_limit: int | None = None) -> int:
     """How much an example teaches: the characters of the thinking, answer and calls of its taught turns.
 
     A call counts by its name and arguments; its id and the field names around them are not what the turn teaches.
+    With `shell_limit`, a call of a shell tool counts for at most that many characters of arguments.
     """
+    def size(c: dict[str, Any]) -> int:
+        chars = len(json.dumps(c["function"]["arguments"], ensure_ascii=False))
+        return min(chars, shell_limit) if shell_limit and c["function"]["name"] in (*SHELL_TOOLS, "PowerShell") else chars
+
     return sum(len(m.get("reasoning_content") or "") + len(m.get("content") or "")
-               + sum(len(c["function"]["name"]) + len(json.dumps(c["function"]["arguments"], ensure_ascii=False))
-                     for c in m.get("tool_calls") or [])
+               + sum(len(c["function"]["name"]) + size(c) for c in m.get("tool_calls") or [])
                for m in e["messages"] if m["role"] == "assistant" and m.get("train"))
 
 
@@ -995,6 +1202,13 @@ def _worth_their_size(pool: list[dict[str, Any]], cfg: dict[str, Any]) -> tuple[
     """The pool without the tool-use examples that the rules of #80 and #86 leave out, and how many each rule left out."""
     def per_token(e: dict[str, Any]) -> float:
         return _taught_chars(e) / max(e["metadata"]["tokens"], 1)
+
+    def order(e: dict[str, Any]) -> tuple[bool, float]:
+        """Sorts a session's examples: its opening one first, then by what each teaches for its size (#99).
+
+        A script written into a shell call counts for `max_density_call_chars` here: it is long, and teaches the one call.
+        """
+        return not e["metadata"].get("opening"), -_taught_chars(e, cfg.get("max_density_call_chars")) / max(e["metadata"]["tokens"], 1)
 
     left: dict[int, str] = {}  # id of an example that is left out -> the rule that left it out
     sessions: dict[str, list] = {}
@@ -1012,7 +1226,7 @@ def _worth_their_size(pool: list[dict[str, Any]], cfg: dict[str, Any]) -> tuple[
     limit = cfg.get("max_examples_per_session")
     if limit:
         for examples in sessions.values():
-            left.update((id(e), "over_session_limit") for e in sorted(examples, key=per_token, reverse=True)[limit:])
+            left.update((id(e), "over_session_limit") for e in sorted(examples, key=order)[limit:])
     return [e for e in pool if id(e) not in left], dict.fromkeys(LEFT_OUT, 0) | Counter(left.values())
 
 
@@ -1229,18 +1443,13 @@ def merge_examples(pool: list[dict[str, Any]], given: Iterable[dict[str, Any]], 
     merged = list(pool)
     counts = dict.fromkeys(("replaced", "added", "duplicate", "over_cap", "invalid", "template_tag", "thinking_not_taught"), 0)
     taken: set[bytes] = set()
-    denylist = [str(p).lower() for p in rules.get("global_model_denylist", [])]
     for e in given:
         if not _is_complete(e, rules):
             counts["invalid"] += 1
             continue
         meta = e["metadata"]
-        src_cfg = rules.get("sources", {}).get(meta["source"])
-        if src_cfg is not None and src_cfg.get("enabled") is False:
-            counts["invalid"] += 1
-            continue
         model = str(meta.get("model") or "").strip().lower()
-        if model and any(fnmatch.fnmatch(model, pat) for pat in denylist):
+        if _refused(meta["source"], model, rules):
             counts["invalid"] += 1
             continue
         text = json.dumps(e["messages"], ensure_ascii=False)
@@ -1277,6 +1486,20 @@ def describe_inputs(sessions: list[Path], examples: list[Path]) -> list[dict[str
         when = datetime.fromtimestamp(stat.st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         return {"path": str(path), "kind": kind, "bytes": stat.st_size, "modified_utc": when}
     return [one(p, "sessions") for p in sessions] + [one(p, "examples") for p in examples]
+
+
+CODE_FOLDERS = ("scripts", "configs", "train")  # what builds a set: the stages, their rules, and the trainer's count of a picture
+
+
+def describe_code(root: Path = ROOT) -> dict[str, Any]:
+    """The commit of the code that builds a set, and whether a tracked file of CODE_FOLDERS differed from it (#99); None where git cannot say."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False).stdout.strip()
+    try:
+        commit = git("rev-parse", "HEAD") or None
+        return {"code_commit": commit, "code_dirty": bool(git("status", "--porcelain", "--untracked-files=no", "--", *CODE_FOLDERS)) if commit else None}
+    except OSError:  # no git on this machine: the set is still built
+        return {"code_commit": None, "code_dirty": None}
 
 
 def qwen4_counter(folder: Path) -> Count:
@@ -1379,7 +1602,7 @@ def main() -> int:
         turn_outcomes[model][reason] = n
     manifest.update(turn_outcomes=turn_outcomes, available=available, trained_turns=sum(turns), untrained_turns=len(turns) - sum(turns),
                     effort=dict(Counter(e["reasoning_effort"] for e in train)),
-                    rules_sha256=hashlib.sha256(args.config.read_bytes()).hexdigest())
+                    rules_sha256=hashlib.sha256(args.config.read_bytes()).hexdigest(), **describe_code())
     args.out.mkdir(parents=True, exist_ok=True)
     for name, rows in (("train", train), ("val", val)):
         with (args.out / f"{name}.jsonl").open("w", encoding="utf-8", newline="\n") as f:

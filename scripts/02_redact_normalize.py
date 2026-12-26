@@ -16,6 +16,7 @@ Reads the local teacher sources that configs/filter_rules.yaml enables (antigrav
 from __future__ import annotations
 
 import argparse
+import base64
 from collections import Counter
 from datetime import datetime, timezone
 import fnmatch
@@ -44,9 +45,9 @@ DEFAULT_SELF_CHECK_PATTERNS = [
     r"\bwait a (?:second|moment)\b",
 ]
 
-# Token start: a word boundary, or right after a literal \n, \r, \t or \u003c in escaped text, or after the \b of a
-# regular expression in quoted source, where the `b` hides the boundary (#88)
-_ESCAPED = r"(?<=\\[bnrt])|(?<=\\u[0-9a-fA-F]{4})"
+# Token start: a word boundary, or right after a literal \n, \r, \t, \f, \v, \x.. or \u003c in escaped text, or after
+# the \b of a regular expression in quoted source, where the `b` hides the boundary (#88, #98)
+_ESCAPED = r"(?<=\\[bnrtfv])|(?<=\\u[0-9a-fA-F]{4})|(?<=\\x[0-9a-fA-F]{2})"
 _START = rf"(?:\b|{_ESCAPED})"
 _VALUE = r"[A-Za-z0-9_\-+/=]"
 _DOTTED = r"[A-Za-z0-9_\-+/=.:]"
@@ -133,19 +134,25 @@ SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 SECRET_NAME_RE = re.compile(_SECRET_NAME + r"$", re.IGNORECASE)
 OPAQUE_VALUE_RE = re.compile(rf"(?:Bearer\s+)?(?:{_OPAQUE_VALUE}|(?={_DOTTED}*[0-9])(?!\w{{2,10}}://){_DOTTED}{{20,}})")
 
-# Personal local paths -> normalized placeholders with forward slashes
+# Personal local paths -> normalized placeholders with forward slashes (Windows drive letters and Git-Bash /c/... MSYS mounts, #98)
 # Stop before escaped newline/tab sequences (\r, \n, \t) or quotes/whitespace so adjacent paths are never swallowed.
 _PATH_TAIL = r"(?:(?:\\+(?!(?:r\\n|[rnt](?![A-Za-z0-9_])|[\"']))|/)[^\s\"'`<>|\\]+)*"
 WIN_USER_PATH_RE = re.compile(
-    r"[A-Za-z]:(?:\\+|/)Users(?:\\+|/)[^\\/\s\"'`<>|]+(" + _PATH_TAIL + r")",
+    r"(?:[A-Za-z]:|(?<![A-Za-z0-9.])/[A-Za-z])[\\/]+Users[\\/]+[^\\/\s\"'`<>|:]+(" + _PATH_TAIL + r")",
     re.IGNORECASE,
 )
 POSIX_USER_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9.])/(?:Users|home)/[^/\s\"'`<>|\\]+((?:/[^\s\"'`<>|\\]+)*)"
+    r"(?<![A-Za-z0-9.])(?<!<WORKSPACE>)/(?:Users|home)/[^/\s\"'`<>|:\\]+((?:/[^\s\"'`<>|:\\]+)*)"  # not the rest of a masked path
 )
 GITHUB_REPO_PATH_RE = re.compile(
-    r"[A-Za-z]:(?:\\+|/)Github(" + _PATH_TAIL + r")",
+    r"(?:[A-Za-z]:|(?<![A-Za-z0-9.])/[A-Za-z])[\\/]+Github(" + _PATH_TAIL + r")",
     re.IGNORECASE,
+)
+VIRTUAL_LAN_IP_RE = re.compile(
+    r"(?<![A-Za-z0-9.\-])26\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![0-9.])"
+)
+VIET_DIACRITIC_RE = re.compile(
+    r"[\u0102\u0103\u0110\u0111\u0128\u0129\u0168\u0169\u01A0\u01A1\u01AF\u01B0\u1EA0-\u1EF9]"
 )
 USER_SLUG_RE = re.compile(r"\b[A-Za-z]--Users-[A-Za-z0-9._-]+", re.IGNORECASE)
 _LOCAL_USERNAME = Path.home().name
@@ -191,6 +198,8 @@ def new_manifest_stats() -> dict[str, Any]:
         "claude_deduped_chunks": 0,
         "dropped_noise_records": 0,
         "dropped_base64_blocks": 0,
+        "extracted_images": 0,
+        "skipped_excluded_files": 0,
         "dropped_thai_prose": Counter(),
         "dropped_cjk_leakage": 0,
         "untaught_cjk_leakage": 0,
@@ -206,7 +215,7 @@ def new_manifest_stats() -> dict[str, Any]:
 def _norm_slashes(tail: str) -> str:
     if not tail:
         return ""
-    return re.sub(r"\\+", "/", tail)
+    return re.sub(r"/*\\[\\/]*", "/", tail)  # also a separator escaped for sed: `\/`
 
 
 def redact_text(text: str) -> tuple[str, int]:
@@ -221,25 +230,17 @@ def redact_text(text: str) -> tuple[str, int]:
         out, n = pat.subn(repl, out)
         hits += n
 
-    def _repl_win_user(m: re.Match[str]) -> str:
-        return "<WORKSPACE>" + _norm_slashes(m.group(1))
-
-    out, n = WIN_USER_PATH_RE.subn(_repl_win_user, out)
-    hits += n
-
-    def _repl_posix_user(m: re.Match[str]) -> str:
-        return "<WORKSPACE>" + _norm_slashes(m.group(1))
-
-    out, n = POSIX_USER_PATH_RE.subn(_repl_posix_user, out)
-    hits += n
-
-    def _repl_github(m: re.Match[str]) -> str:
-        return "<REPO>" + _norm_slashes(m.group(1))
-
-    out, n = GITHUB_REPO_PATH_RE.subn(_repl_github, out)
-    hits += n
+    for pat, mask in ((WIN_USER_PATH_RE, "<WORKSPACE>"), (POSIX_USER_PATH_RE, "<WORKSPACE>"), (GITHUB_REPO_PATH_RE, "<REPO>")):
+        while True:  # in a list of paths (`a;b`, `a:b`, `s#a#b#`) the tail of a match holds the next path, so until none is left
+            out, n = pat.subn(lambda m: mask + _norm_slashes(m.group(1)), out)
+            if not n:
+                break
+            hits += n
 
     out, n = USER_SLUG_RE.subn("<WORKSPACE_SLUG>", out)
+    hits += n
+
+    out, n = VIRTUAL_LAN_IP_RE.subn("10.0.0.1", out)
     hits += n
 
     if LOCAL_USER_RE is not None:
@@ -399,12 +400,16 @@ def has_cjk_leakage(assistant_text: str | None, user_prompt: str | None, rules: 
     cjk_re = cjk_cfg.get("cjk_regex", r"[\u4E00-\u9FFF]")
     # Check Unified Ideographs + Extension A
     full_cjk_re = f"(?:{cjk_re}|[\\u3400-\\u4DBF])"
-    if not re.search(full_cjk_re, assistant_text):
-        return False
-    if cjk_cfg.get("reject_in_non_chinese_prompts", True):
-        if user_prompt and re.search(full_cjk_re, user_prompt):
+    if re.search(full_cjk_re, assistant_text):
+        if cjk_cfg.get("reject_in_non_chinese_prompts", True) and user_prompt and re.search(full_cjk_re, user_prompt):
             return False
-    return True
+        return True
+    # Also catch Vietnamese Latin-extended diacritics leaking inside Thai prose (#98)
+    if has_thai_text(assistant_text, rules) and VIET_DIACRITIC_RE.search(assistant_text):
+        if cjk_cfg.get("reject_in_non_chinese_prompts", True) and user_prompt and VIET_DIACRITIC_RE.search(user_prompt):
+            return False
+        return True
+    return False
 
 
 def should_drop_thai_prose(
@@ -491,6 +496,66 @@ def _serialize_args(args: Any) -> str:
         return json.dumps(args, sort_keys=True, ensure_ascii=False)
     except TypeError:
         return str(args)
+
+
+def is_excluded_project_file(fp: Path, rules: dict[str, Any]) -> bool:
+    """Whether a raw log path belongs to an excluded meta or system project folder (#98)."""
+    patterns = rules.get("safety", {}).get("excluded_project_patterns") or []
+    if not patterns:
+        return False
+    parts = [p.lower() for p in fp.parts]
+    pats = [str(pat).lower() for pat in patterns]
+    return any(fnmatch.fnmatch(part, pat) for part in parts for pat in pats)
+
+
+def _extract_base64_image(
+    block: Any,
+    images_dir: Path,
+    max_edge: int,
+    cache: dict[str, dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Decode a base64 image block, downscale to <= max_edge, write once by sha256, and return metadata (#98)."""
+    from PIL import Image
+
+    b64_data: str | None = None
+    if isinstance(block, dict):
+        src = block.get("source")
+        if isinstance(src, dict) and src.get("type") == "base64" and isinstance(src.get("data"), str):
+            b64_data = src["data"]
+    elif isinstance(block, str) and "data:image/" in block and ";base64," in block:
+        b64_data = block.split(";base64,", 1)[1]
+    if not b64_data:
+        return None
+    raw = base64.b64decode(b64_data)
+    digest = hashlib.sha256(raw).hexdigest()[:24]
+    if digest in cache:
+        return dict(cache[digest])
+
+    images_dir.mkdir(parents=True, exist_ok=True)
+    fname = f"{digest}.jpg"
+    dest = images_dir / fname
+    if dest.exists():  # written by an earlier run, perhaps with another `max_edge`: the file says what its size is
+        with Image.open(dest) as old:
+            w, h = old.size
+    else:
+        with Image.open(io.BytesIO(raw)) as im:
+            w, h = im.size
+            if max_edge > 0 and max(w, h) > max_edge:
+                scale = max_edge / float(max(w, h))
+                w = max(1, int(round(w * scale)))
+                h = max(1, int(round(h * scale)))
+                resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS")
+                im = im.resize((w, h), resample)
+            if "A" in im.getbands():  # JPEG has no transparency: over white
+                rgba = im.convert("RGBA")
+                im = Image.new("RGB", im.size, (255, 255, 255))
+                im.paste(rgba, mask=rgba.split()[3])
+            else:
+                im = im.convert("RGB")
+            im.save(dest, format="JPEG", quality=88, optimize=True)
+    meta = {"path": fname, "width": w, "height": h}
+    cache[digest] = meta
+    return dict(meta)
 
 
 def _is_base64_image_block(block: Any) -> bool:
@@ -701,9 +766,39 @@ def _emit_assistant_turn(
     return msg, new_sig
 
 
-def normalize_claude_file(fp: Path, rules: dict[str, Any], stats: dict[str, Any]) -> list[dict[str, Any]]:
+def normalize_claude_file(
+    fp: Path,
+    rules: dict[str, Any],
+    stats: dict[str, Any],
+    images_dir: Path | None = None,
+    max_image_edge: int = 1024,
+    image_cache: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """Normalize a Claude Code JSONL file with streaming message.id deduplication."""
+    if is_excluded_project_file(fp, rules):
+        stats["skipped_excluded_files"] += 1
+        return []
     stats["files_scanned"]["claude"] += 1
+    img_cache = image_cache if image_cache is not None else {}
+
+    image_tools = set(rules.get("safety", {}).get("image_tools") or [])
+    tool_names: dict[str, str] = {}  # tool call id -> tool
+
+    def picture(block: Any, call_id: str) -> dict[str, Any] | None:
+        """The picture that a tool of `safety.image_tools` returned, as a file of `images_dir`; None for any other.
+
+        Redaction reads text and cannot see what a picture shows. A picture file that the session read is what the
+        agent rendered; a screenshot of the user's browser or desktop shows their accounts (#98).
+        """
+        if images_dir is None or tool_names.get(call_id) not in image_tools:
+            return None
+        try:
+            meta = _extract_base64_image(block, images_dir, max_image_edge, img_cache)
+        except Exception:
+            return None
+        if meta is not None:
+            stats["extracted_images"] += 1
+        return meta
     drop_types = set(rules.get("truncation", {}).get("drop_record_types") or [])
 
     # First pass: group streaming assistant records by message.id in encounter order
@@ -777,7 +872,7 @@ def normalize_claude_file(fp: Path, rules: dict[str, Any], stats: dict[str, Any]
             elif isinstance(content, list):
                 user_texts: list[str] = []
                 for block in content:
-                    if _is_base64_image_block(block):
+                    if _is_base64_image_block(block):  # what the user pasted shows their screen: never extracted
                         stats["dropped_base64_blocks"] += 1
                         continue
                     if not isinstance(block, dict):
@@ -792,11 +887,16 @@ def normalize_claude_file(fp: Path, rules: dict[str, Any], stats: dict[str, Any]
                         if block.get("is_error") is True:
                             saw_error = True
                         raw_res = block.get("content")
+                        tool_images: list[dict[str, Any]] = []
                         if isinstance(raw_res, list):
                             parts = []
                             for sub in raw_res:
                                 if _is_base64_image_block(sub):
-                                    stats["dropped_base64_blocks"] += 1
+                                    meta = picture(sub, tid)
+                                    if meta is not None:
+                                        tool_images.append(meta)
+                                    else:
+                                        stats["dropped_base64_blocks"] += 1
                                     continue
                                 if isinstance(sub, dict):
                                     parts.append(str(sub.get("text") or sub.get("content") or ""))
@@ -810,13 +910,14 @@ def normalize_claude_file(fp: Path, rules: dict[str, Any], stats: dict[str, Any]
                         res_str, was_trunc = truncate_tool_result(res_str, rules)
                         if was_trunc:
                             stats["truncated_tool_results"] += 1
-                        messages.append(
-                            {
-                                "role": "tool",
-                                "tool_call_id": tid,
-                                "content": res_str,
-                            }
-                        )
+                        tool_msg: dict[str, Any] = {
+                            "role": "tool",
+                            "tool_call_id": tid,
+                            "content": res_str,
+                        }
+                        if tool_images:
+                            tool_msg["images"] = tool_images
+                        messages.append(tool_msg)
                     elif btype == "text":
                         txt = str(block.get("text") or "")
                         if txt.strip():
@@ -877,6 +978,7 @@ def normalize_claude_file(fp: Path, rules: dict[str, Any], stats: dict[str, Any]
                     has_recovery = True
                 for tc in msg_out.get("tool_calls") or []:
                     pending_tool_call_ids.add(str(tc["id"]))
+                    tool_names[str(tc["id"])] = tc["function"]["name"]
                 messages.append(msg_out)
 
     return _finalize_conversation("claude", primary_model, messages, has_recovery, rules, stats)
@@ -1337,12 +1439,16 @@ def run_pipeline(
     out_path: Path,
     manifest_path: Path,
     limit_per_source: int | None = None,
+    images_dir: Path | None = None,
+    max_image_edge: int | None = None,
 ) -> dict[str, Any]:
     rules_bytes = config_path.read_bytes()
     rules_sha256 = hashlib.sha256(rules_bytes).hexdigest()
     rules = yaml.safe_load(rules_bytes.decode("utf-8"))
     sources_cfg = rules.get("sources", {})
     stats = new_manifest_stats()
+    edge = int(max_image_edge if max_image_edge is not None else rules.get("truncation", {}).get("max_image_edge", 1024))
+    image_cache: dict[str, dict[str, Any]] = {}
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1376,7 +1482,9 @@ def run_pipeline(
                 for fp in cl_files:
                     if limit_per_source is not None and emitted >= limit_per_source:
                         break
-                    recs = normalize_claude_file(fp, rules, stats)
+                    recs = normalize_claude_file(
+                        fp, rules, stats, images_dir=images_dir, max_image_edge=edge, image_cache=image_cache
+                    )
                     if recs:
                         _write_records(recs)
                         emitted += len(recs)
@@ -1419,6 +1527,8 @@ def run_pipeline(
         "claude_deduped_chunks": stats["claude_deduped_chunks"],
         "dropped_noise_records": stats["dropped_noise_records"],
         "dropped_base64_blocks": stats["dropped_base64_blocks"],
+        "extracted_images": stats["extracted_images"],
+        "skipped_excluded_files": stats["skipped_excluded_files"],
         "dropped_thai_prose": dict(stats["dropped_thai_prose"]),
         "dropped_cjk_leakage": stats["dropped_cjk_leakage"],
         "untaught_cjk_leakage": stats["untaught_cjk_leakage"],
@@ -1479,6 +1589,18 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Cap emitted conversations per source (useful for bounded dry-runs)",
     )
+    parser.add_argument(
+        "--images-dir",
+        type=Path,
+        default=None,
+        help="Extract deduplicated downscaled screenshots into this folder instead of dropping base64 images (#98)",
+    )
+    parser.add_argument(
+        "--max-image-edge",
+        type=int,
+        default=None,
+        help="Maximum long-edge pixel size for extracted images (defaults to truncation.max_image_edge, 1024)",
+    )
     args = parser.parse_args(argv)
 
     if args.sanitize is not None:
@@ -1489,7 +1611,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     args.out = args.out or DEFAULT_OUT_PATH
-    manifest = run_pipeline(args.config, args.out, args.manifest, args.limit_per_source)
+    manifest = run_pipeline(
+        args.config,
+        args.out,
+        args.manifest,
+        args.limit_per_source,
+        images_dir=args.images_dir,
+        max_image_edge=args.max_image_edge,
+    )
     print(f"Wrote normalized JSONL to {args.out} and manifest to {args.manifest}")
     print(json.dumps(manifest["records_emitted"]))
     return 0

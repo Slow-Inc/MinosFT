@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+import subprocess
 from collections import Counter
 from pathlib import Path
 
@@ -22,7 +23,11 @@ def rules():
     # The rules of #80 are off here and have their own tests: the pools below hold tool-use examples without thinking,
     # many of one session, with token counts that are not those of a tokenizer
     # The rule of #86 is off too: the records here are written by a model named "m"
-    r["examples"].update(tool_slices_need_thinking=False, min_taught_chars_per_token=0, max_examples_per_session=None, thinking_models=None)
+    r["examples"].update(tool_slices_need_thinking=False, min_taught_chars_per_token=0, max_examples_per_session=None,
+                         thinking_models=None, effort_gears=None)
+    # #77 is off as well: the cleaning of a source is tested on its records, whether or not the source is enabled now
+    for listed in r["sources"].values():
+        listed["enabled"] = True
     return r
 
 
@@ -543,6 +548,24 @@ def test_the_tests_run_again_after_a_change_are_taught(rules):
     assert len(taught(build(record(*msgs), rules))) == 4
 
 
+def _reads_again_after(first):
+    """A turn that makes `first` and then reads the file its last turn read."""
+    read = {"name": "Read", "arguments": {"file_path": "C:/x/out/report.txt"}}
+    both = {"role": "assistant", "content": "", "reasoning_content": "again", "tool_calls": [
+        {"id": "c3", "type": "function", "function": first}, {"id": "c4", "type": "function", "function": read}]}
+    return [user("make out/report.txt and check it"), named(1, "Bash", command="python report.py"), result(1),
+            {**named(2, "Read"), "tool_calls": [{"id": "c2", "type": "function", "function": read}]}, result(2),
+            both, result(3), result(4), say("done", "ok")]
+
+
+def test_a_file_read_again_after_the_turn_wrote_it_anew_is_taught(rules):
+    """To take a screenshot again and look at the same file is not to repeat the last call (#99)."""
+    rules["examples"]["max_tokens"] = 400
+    written = build(record(*_reads_again_after({"name": "Bash", "arguments": {"command": "python report.py --wide"}})), rules)
+    only_read = build(record(*_reads_again_after({"name": "Grep", "arguments": {"pattern": "total", "path": "C:/x/out/report.txt"}})), rules)
+    assert [len(taught(written)), len(taught(only_read))] == [4, 3]
+
+
 def test_opening_a_file_that_nothing_mentioned_is_not_taught(rules):
     rules["examples"]["max_tokens"] = 200
     msgs = [user("please fix the test in app/main.py"), named(1, "Read", file_path="C:/x/app/main.py"), result(1, "import helper # helper.py"),
@@ -589,6 +612,20 @@ def test_claude_artifacts_mcp_glob_calls_disappear(rules):
     names = [c["function"]["name"] for m in ex["messages"] for c in m.get("tool_calls") or []]
     assert names == ["Write"]
     assert "mcp__claude-artifacts__" not in json.dumps(ex)
+
+
+@pytest.mark.parametrize("path", [
+    "C:/Users/alice/AppData/Local/Temp/claude/0a1b2c3d4e5f6a7b/a0f5d992-b9fa-4dde-9719-1b3252d6eceb/scratchpad/render.py",
+    "C:/Users/alice/AppData/Local/Temp/claude/<WORKSPACE_SLUG>/a0f5d992-b9fa-4dde-9719-1b3252d6eceb/scratchpad/render.py",
+    "$TEMP/claude/s/460805242791/scratchpad/render.py",
+    "$env:TEMP/claude/s/460805242791/scratchpad/render.py",
+])
+def test_a_scratchpad_of_an_older_harness_or_under_a_variable_is_normalized_too(rules, path):
+    """#99: 456 such paths are left in v3.1, 108 of them in taught turns; they name a folder that only Claude Code makes."""
+    rules["examples"]["max_tokens"] = 500
+    msgs = [user("render the frames and report"), named(1, "Bash", command=f"python {path}"), result(1, "rendered"), say("rendered", "ok")]
+    [ex] = build(record(*msgs, source="claude"), rules)
+    assert ex["messages"][1]["tool_calls"][0]["function"]["arguments"] == {"command": "python ./tmp_work/render.py"}
 
 
 def test_claude_scratchpad_paths_are_normalized(rules):
@@ -975,6 +1012,32 @@ def test_the_manifest_holds_the_outcomes_per_model(rules, tmp_path, monkeypatch)
     assert fr.main() == 0
     manifest = json.loads((tmp_path / "out" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["turn_outcomes"] == {"m": {"taught": 1}, "claude-fable-5-2": {"taught": 1}}
+    # #99: which code built the set, and whether that code was as committed
+    head = subprocess.run(["git", "-C", str(fr.ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    assert manifest["code_commit"] == head and len(head) == 40 and manifest["code_dirty"] in (True, False)
+
+
+def test_only_a_changed_file_of_the_code_that_builds_a_set_makes_it_dirty(tmp_path):
+    """A note of the memory vault that differs from its commit says nothing about the set (#99)."""
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.com", *args], check=True, capture_output=True)
+    for name in ("scripts/build.py", "docs/note.md"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text("one\n", encoding="utf-8")
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-q", "-m", "first")
+    (tmp_path / "docs/note.md").write_text("two\n", encoding="utf-8")
+    assert fr.describe_code(tmp_path)["code_dirty"] is False
+    (tmp_path / "scripts/build.py").write_text("two\n", encoding="utf-8")
+    assert fr.describe_code(tmp_path)["code_dirty"] is True
+
+
+def test_a_build_on_a_machine_without_git_still_writes_its_manifest(monkeypatch):
+    def no_git(*_args, **_kwargs):
+        raise FileNotFoundError("git")
+    monkeypatch.setattr(fr.subprocess, "run", no_git)
+    assert fr.describe_code() == {"code_commit": None, "code_dirty": None}
 
 
 def test_a_turn_before_any_request_was_not_reached(rules):
@@ -1998,3 +2061,324 @@ def test_cjk_in_thinking_that_is_not_taught_does_not_cost_the_answer(rules):
     [ex] = build(record(user("what is a cache?"), *by("gemini-4-neon-medium", answer), source="antigravity"), rules)
     assert [(m["reasoning_content"], m["train"]) for m in ex["messages"] if m["role"] == "assistant"] == [("", True)]
     assert build(record(user("what is a cache?"), *by("claude-opus-5-6", answer)), rules) == []
+
+
+# #95, #96, #77, #38, #99: v4 text fixes, blind_edit recovery, multimodal tool images, and Deepseek Harness alignment
+
+def test_image_notice_is_not_taken_as_a_request_anchor(rules):
+    """#95: Claude Code's `[Image: original ...]` notice is 107 chars, above min_anchor_chars, and must never start a task."""
+    rules["examples"].update(max_tokens=140, min_anchor_chars=40, min_resumed_turns=1)
+    notice = "[Image: original 1440x900, displayed at 1152x720. Multiply coordinates by 1.25 to map to original image.]"
+    req = "Build the complete architectural portfolio landing page and verify layout in headless browser."
+    msgs = [
+        user(req),
+        {"role": "assistant", "content": "", "reasoning_content": "capture and inspect",
+         "tool_calls": [{"id": "c_pic", "type": "function", "function": {"name": "Read", "arguments": '{"file_path": "shot.png"}'}}]},
+        {"role": "tool", "tool_call_id": "c_pic", "content": ""},
+        user(notice),
+        call(1, "looks slightly off", '{"path": "a.py"}'),
+        result(1, "line 1"),
+        *[m for i in range(2, 10) for m in (call(i, "next check", '{"path": "a.py"}'), result(i, "ok " * 8))],
+    ]
+    exs = build(record(*msgs), rules)
+    assert len(exs) >= 2
+    for ex in exs:
+        first_u = next(m["content"] for m in ex["messages"] if m["role"] == "user")
+        assert not str(first_u).startswith("[Image: original")
+        assert req in str(first_u)
+    # Without an attached image, the turn immediately after the notice stays blind_picture (train=False)
+    for ex in exs:
+        for idx, m in enumerate(ex["messages"]):
+            if m["role"] == "user" and str(m["content"]).startswith("[Image: original"):
+                nxt = next((x for x in ex["messages"][idx + 1:] if x["role"] == "assistant"), None)
+                if nxt is not None:
+                    assert nxt["train"] is False
+
+
+def _long_result(middle):
+    return "\n".join([*(f"line_{k} = {k}" for k in range(40)), middle, *(f"tail_{k} = {k}" for k in range(40))])
+
+
+def _runs(command, think="run the failing entry"):
+    return {"role": "assistant", "content": "", "reasoning_content": think,
+            "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "Bash", "arguments": json.dumps({"command": command})}}]}
+
+
+def test_a_line_of_a_cut_result_that_the_next_turn_uses_stays_in_the_example(rules):
+    """#96: the teacher read the whole result; cut down to its ends, the turn after it would use a name it never saw."""
+    rules["examples"].update(max_tokens=400, max_tool_result_chars=300)
+    middle = "target_entry = special_pipeline_module.run_verification_step(4829)"
+    msgs = [user("Inspect the runner output and call the failing entry point directly."),
+            call(0, "read the runner log", '{"path": "runner.py"}'), result(0, _long_result(middle)),
+            _runs("python -c 'import special_pipeline_module; special_pipeline_module.run_verification_step(4829)'"),
+            result(1), say("Verified.", "all green")]
+    [ex] = build(record(*msgs), rules)
+    shown = ex["messages"][2]["content"]
+    assert middle in shown and fr.CUT in shown and len(shown) < 400
+    assert "cut_words" not in ex["messages"][2]
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [True, True, True]
+
+
+def test_the_lines_that_the_next_turn_uses_may_take_as_much_room_as_the_ends(rules):
+    """#96: with a quarter of the limit for them, 118 turns of a sample were held back; with all of it, 48, for 1.3% more tokens."""
+    rules["examples"].update(max_tokens=600, max_tool_result_chars=300)
+    names = [f"special_pipeline_module_{k}.run_verification_step_{k}" for k in range(3)]
+    msgs = [user("Inspect the runner output and call the failing entry point directly."),
+            call(0, "read the runner log", '{"path": "runner.py"}'), result(0, _long_result("\n".join(f"entry = {n}()" for n in names))),
+            _runs("python -c '" + "; ".join(f"{n}()" for n in names) + "'"), result(1), say("Verified.", "all green")]
+    [ex] = build(record(*msgs), rules)
+    assert all(n in ex["messages"][2]["content"] for n in names)
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [True, True, True]
+
+
+def test_a_turn_that_uses_a_word_the_cut_result_cannot_keep_is_not_taught(rules):
+    """#96, for what does not fit: the line is longer than the room for kept lines, so the turn stays as context."""
+    rules["examples"].update(max_tokens=400, max_tool_result_chars=300)
+    middle = "target_entry = special_pipeline_module.run_verification_step(4829)  # " + "padding " * 40
+    msgs = [user("Inspect the runner output and call the failing entry point directly."),
+            call(0, "read the runner log", '{"path": "runner.py"}'), result(0, _long_result(middle)),
+            _runs("python -c 'import special_pipeline_module; special_pipeline_module.run_verification_step(4829)'"),
+            result(1), say("Verified.", "all green")]
+    out = Counter()
+    [ex] = fr.build_examples(record(*msgs), rules, count, outcomes=out)
+    assert "special_pipeline_module" not in ex["messages"][2]["content"]
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [True, False, True]
+    assert out[("m", "truncated_context")] == 1
+    # A turn that uses nothing of the removed part is taught as before
+    msgs[3] = _runs("python runner.py --verbose", "run it again")
+    [ex] = build(record(*msgs), rules)
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [True, True, True]
+    # An ordinary long word is no name that the turn must have read: 3 of 76 sampled turns were held back for one
+    msgs[2] = result(0, _long_result("everything synchronously  # " + "padding " * 40))
+    msgs[3] = _runs("python runner.py --verbose", "run everything synchronously this time")
+    [ex] = build(record(*msgs), rules)
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [True, True, True]
+
+
+def test_the_results_that_a_resumed_turn_answers_are_not_cleared(rules):
+    """#96: `keep_results` counted results, not turns, so after a turn with more parallel calls the first results were cleared.
+
+    All 7 taught turns of v3.1 that came right after a cleared result were of this kind (4 to 14 parallel calls).
+    """
+    rules["examples"].update(max_tokens=280, keep_results=2, min_resumed_turns=1)
+    reads = {"role": "assistant", "content": "", "reasoning_content": "read four files",
+             "tool_calls": [{"id": f"cp{k}", "type": "function", "function": {"name": "Read", "arguments": json.dumps({"file_path": f"f{k}.txt"})}}
+                            for k in range(4)]}
+    answers = [{"role": "tool", "tool_call_id": f"cp{k}", "content": f"port_{k}"} for k in range(4)]
+    steps = [m for i in range(2) for m in (call(i, "look", json.dumps({"path": f"log{i}.txt"})), result(i, "pad " * 80))]
+    exs = build(record(user("Check all four config files and summarize."), *steps, reads, *answers, say("All four configs match.", "summarize")), rules)
+    resumed = exs[-1]["messages"]
+    assert resumed[-1]["content"] == "All four configs match." and resumed[-1]["train"]
+    assert fr.CLEARED in [m["content"] for m in resumed]  # an older result was cleared, so this is a resumed example
+    assert [m["content"] for m in resumed if m["role"] == "tool" and m["tool_call_id"].startswith("cp")] == [f"port_{k}" for k in range(4)]
+
+
+def test_a_session_of_a_disabled_source_gives_no_example_and_a_turn_of_a_denied_model_is_not_taught(rules):
+    """#77: 02 drops both, but an export written before the source was disabled, or on another machine, still holds them."""
+    rules["examples"]["max_tokens"] = 200
+    rules["sources"]["codex"]["enabled"] = False
+    out = Counter()
+    session = record(user("Fix the bug in the app"), call(0, "check"), result(0), say("done", "ok"), source="codex")
+    assert fr.build_examples(session, rules, count, outcomes=out) == []
+    assert out == {("m", "source_disabled"): 2}
+
+    assert "gpt-*" in rules["global_model_denylist"]
+    mixed = record(user("Fix the bug in the app"), {**call(0, "check"), "model": "gpt-5.4-codex"}, result(0), say("done", "ok"))
+    out = Counter()
+    [ex] = fr.build_examples(mixed, rules, count, outcomes=out)
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [False, True]
+    assert out == {("gpt-5.4-codex", "model_denied"): 1, ("m", "taught"): 1}
+
+
+def test_a_harness_denial_a_harness_fault_a_failed_patch_and_a_powershell_error_record_are_failures():
+    """#38: none of these starts with `Error:`, and PowerShell exits 0 after an error record."""
+    for failure in (
+        "Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Unauthorized Access].",
+        "INVALID_ARGS: keepVisible expected boolean",
+        "Internal Error ()",
+        "apply_patch verification failed: Failed to find expected lines",
+        "Copy-Item : Cannot find path 'C:\\work\\a.txt' because it does not exist.\nAt line:1 char:1\n"
+        "    + CategoryInfo          : ObjectNotFound: (C:\\work\\a.txt:String) [Copy-Item], ItemNotFoundException\n"
+        "    + FullyQualifiedErrorId : PathNotFound,Microsoft.PowerShell.Commands.CopyItemCommand",
+    ):
+        assert fr._is_error(result(1, failure)), failure
+    for fine in (
+        "src/errors.py\nsrc/internal_error_page.html\ndocs/permission-denied.md",  # a file listing
+        "1\tif (!ok) throw new Error('the codec is not supported: invalid arguments');",  # a file that was read
+        # what PowerShell makes of a progress line that a program wrote to stderr
+        "build : > build - step 3 of 9\n    + CategoryInfo          : NotSpecified: (> build:String) [], RemoteException\n"
+        "    + FullyQualifiedErrorId : NativeCommandError\n\nbuilt in 4s",
+    ):
+        assert not fr._is_error(result(1, fine)), fine
+
+
+def test_an_old_write_that_is_shortened_keeps_the_lines_a_later_edit_quotes(rules):
+    """#99: 60 of the 83 untaught `Edit` turns of v3.1 quoted a file whose `Write` the task so far showed without its middle."""
+    rules["examples"].update(max_tokens=260, max_old_argument_chars=120, keep_results=2, min_resumed_turns=1)
+    code = "\n".join([*(f"const line_{k} = {k};" for k in range(30)), "const heroColor = '#112233';", *(f"const end_{k} = {k};" for k in range(30))])
+    write = {"role": "assistant", "content": "", "reasoning_content": "write the scene",
+             "tool_calls": [{"id": "cw", "type": "function", "function": {"name": "Write", "arguments": json.dumps({"file_path": "scene.ts", "content": code})}}]}
+    edit = {"role": "assistant", "content": "", "reasoning_content": "change the hero color",
+            "tool_calls": [{"id": "ce", "type": "function", "function": {"name": "Edit", "arguments": json.dumps(
+                {"file_path": "scene.ts", "old_string": "const heroColor = '#112233';", "new_string": "const heroColor = '#ffaa00';"})}}]}
+    checks = [m for i in range(1, 4) for m in (call(i, f"check {i}", json.dumps({"path": f"out{i}.log"})), result(i, "ok " * 20))]
+    msgs = [user("Create scene.ts, run the checks, and tune the hero color."), write, {"role": "tool", "tool_call_id": "cw", "content": "written"},
+            *checks, edit, {"role": "tool", "tool_call_id": "ce", "content": "edited"}, say("Updated the hero color.", "done")]
+    resumed = build(record(*msgs), rules)[-1]["messages"]
+    [written] = [c["function"]["arguments"]["content"] for m in resumed for c in m.get("tool_calls") or [] if c["function"]["name"] == "Write"]
+    assert "const heroColor = '#112233';" in written and fr.CUT in written and len(written) < len(code) // 3
+    assert [m["train"] for m in resumed if any(c["function"]["name"] == "Edit" for c in m.get("tool_calls") or [])] == [True]
+
+
+def test_a_very_long_plan_before_a_small_step_is_not_taught(rules):
+    """#99: 43 taught turns of v3.1 think for over 20,000 characters and then act in under 2,000; base Qwen4 does that already."""
+    rules["examples"].update(max_tokens=5000, bloated_plan_think_chars=500, bloated_plan_max_action_chars=100)
+    plan = "Plan every coordinate in detail. " * 20
+    out = Counter()
+    msgs = [user("Fix the layout and verify that the tests pass."), call(0, plan), result(0, "def f(): pass"),
+            say("Fixed and verified.", "it is clean")]
+    [ex] = fr.build_examples(record(*msgs), rules, count, outcomes=out)
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [False, True]
+    assert out[("m", "bloated_plan")] == 1
+    # As long a plan before a large step is what a hard task takes, and stays taught
+    msgs[1] = call(0, plan, json.dumps({"path": "a.py", "content": "x = 1\n" * 40}))
+    [ex] = build(record(*msgs), rules)
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [True, True]
+
+
+def test_the_opening_example_of_a_session_is_among_those_the_session_keeps(rules):
+    """#99: the first steps of a task (load the skill, read, plan) teach little for their size, and the limit left them out in 12 sessions."""
+    opening, *rest = [_pooled("long", i, tokens=tokens) for i, tokens in enumerate([400, 100, 300, 200])]
+    opening["metadata"]["opening"] = True
+    kept, left = fr._worth_their_size([opening, *rest], _dense_rules(rules, max_examples_per_session=2)["examples"])
+    assert sorted(e["metadata"]["tokens"] for e in kept) == [100, 400] and left["over_session_limit"] == 2
+
+
+def _pooled_call(session, name, arguments, tokens=1000):
+    e = _pooled(session, 0, tokens=tokens)
+    e["messages"][1]["tool_calls"][0]["function"].update(name=name, arguments=arguments)
+    return e
+
+
+def test_a_script_written_into_a_shell_call_does_not_put_its_example_before_others(rules):
+    """#99: 4,310 taught Bash calls of v3.1 are over 1,500 characters; a 30,000-character heredoc made its example the one a session kept."""
+    script = _pooled_call("long", "Bash", {"command": "cat <<'EOF' > x.js\n" + "x = 1;\n" * 900 + "EOF"})
+    written = _pooled_call("long", "Write", {"file_path": "app.js", "content": "init();\n" * 300})
+    cfg = _dense_rules(rules, max_examples_per_session=1, max_density_call_chars=1500, min_taught_chars_per_token=0.3)["examples"]
+    kept, left = fr._worth_their_size([script, written], cfg)
+    assert kept == [written] and left["over_session_limit"] == 1
+    # The limit is for the order within a session only: alone, the example still teaches enough for its size
+    assert fr._worth_their_size([_pooled_call("other", "Bash", {"command": "x = 1;\n" * 900}, tokens=6000)], cfg)[0]
+    cfg["max_density_call_chars"] = None
+    assert fr._worth_their_size([script, written], cfg)[0] == [script]
+
+
+IMAGE_NOTICE = "[Image: original 1600x900, displayed at 1024x576. Multiply coordinates by 1.56 to map to original image.]"
+
+
+def _screenshot(k, picture=True):
+    """A turn that reads a screenshot, the result (with the picture that 02 extracted, or without), the harness's notice, and the turn after."""
+    look = {"role": "assistant", "content": "", "reasoning_content": f"open shot {k}",
+            "tool_calls": [{"id": f"ci{k}", "type": "function", "function": {"name": "Read", "arguments": json.dumps({"file_path": f"shot{k}.png"})}}]}
+    seen = {"role": "tool", "tool_call_id": f"ci{k}", "content": ""} | ({"images": [{"path": f"hash{k}.jpg", "width": 1024, "height": 576}]} if picture else {})
+    fix = {"role": "assistant", "content": "", "reasoning_content": f"critique shot {k} and adjust the spacing",
+           "tool_calls": [{"id": f"cb{k}", "type": "function", "function": {"name": "Bash", "arguments": json.dumps({"command": f"echo fix {k}"})}}]}
+    return [look, seen, user(IMAGE_NOTICE), fix, {"role": "tool", "tool_call_id": f"cb{k}", "content": "ok"}]
+
+
+def _critiques(examples):
+    return {m["reasoning_content"]: m["train"] for e in examples for m in e["messages"] if m["role"] == "assistant" and m.get("train")
+            and m["reasoning_content"].startswith("critique")}
+
+
+def test_the_turn_after_a_picture_is_taught_when_the_example_holds_the_picture(rules):
+    """#99: 02 drops the pictures, so v3.1 teaches none of the 1,173 turns that look at one (`blind_picture`)."""
+    rules["examples"].update(max_tokens=5000, keep_images=3)
+    msgs = [user("Create the landing page and inspect the screenshots."), *_screenshot(0), *_screenshot(1, picture=False), say("Looks fine now.", "done")]
+    out = Counter()
+    [ex] = fr.build_examples(record(*msgs), rules, count, outcomes=out)
+    assert [m.get("images") for m in ex["messages"] if m["role"] == "tool"] == [[{"path": "hash0.jpg", "width": 1024, "height": 576}], None, None, None]
+    # The notice goes where the picture is there, and stays where it stands for a picture that the example cannot show
+    assert [m["content"] for m in ex["messages"] if m["role"] == "user"][1:] == [IMAGE_NOTICE]
+    assert _critiques([ex]) == {"critique shot 0 and adjust the spacing": True}
+    assert out[("m", "blind_picture")] == 1
+    # One token per 32x32 pixels and two around the picture
+    assert ex["metadata"]["tokens"] == count(ex["messages"]) + 32 * 18 + 2
+    # Without the rule, a session is text only as before
+    rules["examples"]["keep_images"] = 0
+    [ex] = build(record(*msgs), rules)
+    assert not any("images" in m for m in ex["messages"]) and _critiques([ex]) == {}
+
+
+def test_a_small_picture_costs_the_tokens_that_the_processor_enlarges_it_to(rules):
+    """A picture under 65,536 pixels is enlarged before it is cut into patches: 96 x 80 becomes 72 tokens, not 3 x 3 (#100)."""
+    rules["examples"].update(max_tokens=5000, keep_images=3)
+    shot = _screenshot(0)
+    shot[1]["images"] = [{"path": "icon.jpg", "width": 96, "height": 80}]
+    [ex] = fr.build_examples(record(user("Create the icon and inspect it."), *shot, say("Looks fine now.", "done")), rules, count)
+    assert ex["metadata"]["tokens"] == count(ex["messages"]) + 72 + 2
+
+
+def test_the_pictures_that_a_resumed_turn_answers_are_all_kept(rules):
+    """A turn often reads several screenshots at once: 152 turns that answer up to three pictures were held back by a later one."""
+    rules["examples"].update(max_tokens=5000, keep_images=2, min_resumed_turns=1)
+    look = {"role": "assistant", "content": "", "reasoning_content": "open both shots",
+            "tool_calls": [{"id": f"cp{k}", "type": "function", "function": {"name": "Read", "arguments": json.dumps({"file_path": f"pair{k}.png"})}}
+                           for k in range(2)]}
+    seen = [{"role": "tool", "tool_call_id": f"cp{k}", "content": "", "images": [{"path": f"pair{k}.jpg", "width": 1024, "height": 576}]} for k in range(2)]
+    both = {"role": "assistant", "content": "", "reasoning_content": "critique both shots side by side",
+            "tool_calls": [{"id": "cf", "type": "function", "function": {"name": "Bash", "arguments": json.dumps({"command": "echo fix both"})}}]}
+    msgs = [user("Create the landing page and inspect the screenshots."), *_screenshot(0), look, *seen, both,
+            {"role": "tool", "tool_call_id": "cf", "content": "ok"}, *_screenshot(3), say("Looks fine now.", "done")]
+    exs = build(record(*msgs), rules)
+    assert _critiques(exs) == {"critique shot 0 and adjust the spacing": True, "critique both shots side by side": True,
+                               "critique shot 3 and adjust the spacing": True}
+    assert all(sum(len(m.get("images") or ()) for m in e["messages"]) <= 2 for e in exs)
+
+
+def test_a_result_with_more_pictures_than_an_example_keeps_shows_its_latest(rules):
+    """One call can return several screenshots; the turn after it still sees the last ones."""
+    rules["examples"].update(max_tokens=5000, keep_images=2)
+    shot = _screenshot(0)
+    shot[1]["images"] = [{"path": f"hash{k}.jpg", "width": 1024, "height": 576} for k in range(3)]
+    [ex] = build(record(user("Create the landing page and inspect the screenshots."), *shot, say("Looks fine now.", "done")), rules)
+    [seen] = [m for m in ex["messages"] if m["role"] == "tool" and m.get("images")]
+    assert [p["path"] for p in seen["images"]] == ["hash1.jpg", "hash2.jpg"] and fr.PICTURE_CLEARED in seen["content"]
+    assert _critiques([ex]) == {"critique shot 0 and adjust the spacing": True}
+    assert ex["metadata"]["tokens"] == count(ex["messages"]) + 2 * (32 * 18 + 2)
+
+
+def test_an_example_keeps_only_its_latest_pictures_and_a_further_one_teaches_the_rest(rules):
+    """#99: a session shows up to 42 pictures, about 580 tokens each at 1024 pixels; every turn that looks at one is still taught once."""
+    rules["examples"].update(max_tokens=5000, keep_images=2, min_resumed_turns=1)
+    msgs = [user("Create the landing page and inspect the screenshots."), *(m for k in range(5) for m in _screenshot(k)), say("Looks fine now.", "done")]
+    exs = build(record(*msgs), rules)
+    assert len(exs) > 1
+    assert all(sum(len(m.get("images") or ()) for m in e["messages"]) <= 2 for e in exs)
+    assert _critiques(exs) == {f"critique shot {k} and adjust the spacing": True for k in range(5)}
+    # No turn is taught right after a picture that its example no longer holds
+    for e in exs:
+        for before, m in zip(e["messages"], e["messages"][1:]):
+            assert not (m.get("train") and before["role"] == "tool" and fr.PICTURE_CLEARED in before["content"])
+    assert not any(m["content"] == IMAGE_NOTICE for e in exs for m in e["messages"])
+
+
+def _efforts(rules, model, *thoughts):
+    msgs = [user("Design the storage layout and write the interfaces, then verify them."),
+            *(m for k, t in enumerate(thoughts) for m in (call(k, t, json.dumps({"path": f"f{k}.py"})), result(k, "ok"))), say("Ready.", "done")]
+    return [e["reasoning_effort"] for e in build(record(*by(model, *msgs)), rules)]
+
+
+def test_an_example_is_given_the_effort_that_its_longest_taught_thought_shows(rules):
+    """#99: the template has four efforts and v3.1 teaches two; 205 of its 596 thinking examples hold a thought over 4,000 characters."""
+    rules["examples"].update(max_tokens=5000, effort_gears={"low_below": 250, "xhigh_above": 4000, "xhigh_models": ["claude-opus-5-6"]})
+    deep = "Weigh the trade-offs across the modules. " * 100
+    assert _efforts(rules, "claude-opus-5-6", "read it first", deep) == ["xhigh"]
+    assert _efforts(rules, "claude-opus-5-6", "read it first", "then write it") == ["low"]
+    assert _efforts(rules, "claude-opus-5-6", "read it first", "Compare the two layouts before writing. " * 10) == ["high"]
+    # A long thought of a model that is not named is a summary or a translation, not deep planning
+    assert _efforts(rules, "claude-opus-5-5", "read it first", deep) == ["high"]
+    rules["examples"]["effort_gears"] = None
+    assert _efforts(rules, "claude-opus-5-6", "read it first", deep) == ["high"]
+
+
