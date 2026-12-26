@@ -1900,7 +1900,7 @@ def test_thinking_of_a_model_outside_thinking_models_is_not_taught(rules):
     assert [e["reasoning_effort"] for e in examples] == ["off"]
 
 
-def test_a_prose_answer_of_such_a_model_is_still_taught_without_its_thinking(rules):
+def test_a_prose_answer_of_a_model_outside_thinking_models_is_still_taught_without_its_thinking(rules):
     """Gemini 4 is language data: the answer stays, as one written without thinking."""
     rules["examples"]["thinking_models"] = ["claude-*"]
     msgs = [user("what is a cache?")] + by("gemini-4-neon-medium", say("A cache keeps answers that were costly to make.", "explain simply"))
@@ -1927,16 +1927,24 @@ def test_a_turn_left_out_for_its_model_says_so_in_the_outcomes(rules):
     assert outcomes_of(record(*msgs), rules) == {("claude-opus-5-6", "taught"): 2, ("gemini-4-neon-medium", "thinking_not_taught"): 1}
 
 
-def test_a_tool_use_example_of_such_a_model_is_counted_under_its_own_reason(rules):
-    """Acting without a thought is not taught either, so the example leaves the set; the manifest says which rule did it."""
+def test_a_tool_use_example_of_a_model_whose_thinking_is_not_taught_stays_out_under_its_own_reason(rules):
+    """The model is language data, so its tool use is not taught. This rule keeps it out, not the one of #80 for thinking."""
     pool = [_pooled("claude", 1), _pooled("gemini", 2, effort="off", model="gemini-4-neon-medium"),
             _pooled("old claude log", 3, effort="off")]
     train, val, manifest = fr.assemble(pool, _dense_rules(rules, tool_slices_need_thinking=True, thinking_models=["claude-*"]))
     assert _sessions(train, val) == ["claude"]
     assert (manifest["left_out"]["thinking_not_taught"], manifest["left_out"]["tool_without_thinking"]) == (1, 1)
+    train, val, manifest = fr.assemble(pool, _dense_rules(rules, tool_slices_need_thinking=False))
+    assert _sessions(train, val) == ["claude", "old claude log"]
+    assert (manifest["left_out"]["thinking_not_taught"], manifest["left_out"]["tool_without_thinking"]) == (1, 0)
 
 
-def test_a_given_example_with_thinking_of_such_a_model_is_refused(rules):
+def test_the_rules_file_teaches_thinking_from_claude_models_only():
+    """#86: the developer's rule of 2026-12-26."""
+    assert RULES["examples"]["thinking_models"] == ["claude-*"]
+
+
+def test_a_given_example_with_thinking_of_a_model_outside_thinking_models_is_refused(rules):
     """A given example skips _clean(), so the rule is applied to it here; the pool example with the same prompt is kept."""
     rules["examples"]["thinking_models"] = ["claude-*"]
     gemini, claude = built(think="a long plan", effort="high"), built(think="read it first", effort="high", prompt="another task entirely")
@@ -1944,15 +1952,6 @@ def test_a_given_example_with_thinking_of_such_a_model_is_refused(rules):
     merged, counts = fr.merge_examples([built()], [gemini, claude], rules, count)
     assert [e["reasoning_effort"] for e in merged] == ["off", "high"]
     assert (counts["thinking_not_taught"], counts["replaced"], counts["added"]) == (1, 0, 1)
-
-
-def test_a_tool_use_example_of_such_a_model_stays_out_when_examples_without_thinking_are_allowed(rules):
-    """Such a model is language data. What keeps its tool use out is this rule, not the one of #80 for thinking."""
-    pool = [_pooled("claude", 1), _pooled("gemini", 2, effort="off", model="gemini-4-neon-medium"),
-            _pooled("old claude log", 3, effort="off")]
-    train, val, manifest = fr.assemble(pool, _dense_rules(rules, tool_slices_need_thinking=False, thinking_models=["claude-*"]))
-    assert _sessions(train, val) == ["claude", "old claude log"]
-    assert manifest["left_out"]["thinking_not_taught"] == 1
 
 
 def test_cjk_in_thinking_that_is_not_taught_does_not_cost_the_answer(rules):
