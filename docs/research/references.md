@@ -124,3 +124,19 @@ Question: how much tool-use data, how concentrated, and mixed with how much othe
   - Read: HTML through section 5.3 verbatim; table 3 through a summary.
 
 - **What we did:** measured `data/processed_r2g_v2` (built 2026-12-26) in the same units. 1,762 tool-use examples of about 24,900 tokens each, from 321 sessions; 7 sessions hold 45% of the tokens and 93 sessions with more than 3 examples hold 1,414 of the 1,762. 40% of the examples are prose or short answers (1.2% of the tokens). 14.2% of the taught turns have no thinking. The count is on the rising part of every curve above; the concentration is what the papers warn against. **After #80 (same day):** 774 tool-use examples of about 23,400 tokens each from 273 sessions, at most 10 per session; the seven largest sessions hold 11% of the tokens; every taught turn of a tool-use example has thinking. 1,939 examples and 18.6M tokens in all.
+
+## Choosing the card for the Round 2g run (2026-12-27)
+
+### Is this fine-tuning bound by compute or by memory bandwidth
+- **Yuchen Xia, Jiho Kim, et al., "Understanding the Performance and Estimating the Cost of LLM Fine-Tuning", 2024.** [arXiv:2408.04693](https://arxiv.org/abs/2408.04693)
+  - Found: QLoRA of Mixtral-8x7B (a mixture of experts) on one A40 of 48 GB, at 128 tokens a sequence. The MoE layer takes 85% of the time and matrix multiplication is the largest part of it. The memory-bandwidth use of the matmul kernels falls as the batch grows, because the weights are loaded once for the whole batch, while that of de-quantization does not depend on the batch; "As the batch size increases, LLM fine-tuning transitions from being memory-bound to compute-bound" (Takeaway 5). Table IV, from the paper's model and not measured end to end: A40 48 GB, batch 4, 1.01 queries a second; A100 80 GB, batch 17, 2.74; H100 80 GB, batch 17, 4.90.
+  - Read: the PDF's text, sections III to V-C, verbatim for the lines above. The figures were not read.
+- **Max Shad, Yasin Mazloumi, "Which Kempner Partition Should Your Job Run On?", Kempner Institute handbook, 2026.** [page](https://handbook.eng.kempnerinstitute.harvard.edu/technical_blog/choosing_gpu_partition.html)
+  - Found (measured, one GPU, PyTorch 2.8, a 0.94B decoder in bf16, 12 sequences of 1,024 tokens): training at 30,191 tokens a second on an A100 40 GB and 73,899 on an H100 80 GB, 2.45 times. BF16 matmul 267 and 710 TFLOPS; a device copy 1,384 and 3,042 GB/s. The page calls the training step "partly memory bound".
+  - Read: through a summary of the whole page. No A40, RTX A6000, L40 or L40S is on it.
+- **Lambda, "RTX A6000 Deep Learning Benchmarks", 2021.** [page](https://lambda.ai/blog/nvidia-rtx-a6000-benchmarks)
+  - Found: an A100 trains convolutional networks 58 to 92% faster than an RTX A6000, the workstation card of the A40's chip. TF32, an old software stack.
+  - Read: a search summary only.
+- **NVIDIA datasheets, memory bandwidth:** A40 696 GB/s, A100 80 GB 2,039 (PCIe 1,935), H100 SXM 3,350, H100 PCIe 2,000, H100 NVL 3,900 (one older datasheet defines that figure for a pair of cards). Read: search summaries of the datasheets and product pages.
+
+- **What we did:** measured our own run on an A40 (0.00272 s a token at 32,768 tokens a sequence, `docs/reports/2026-12-26-probe-stack-and-collator.md`). One sequence of ours holds more tokens than a whole batch of either source, so by Takeaway 5 the matmuls are on the compute-bound side; that is a reading of the paper and was not profiled here. The ratios above put an A100 80 GB at 1.6 to 2.7 times the A40 and an H100 at 3 to 4.9 times: a range from other models and shorter sequences, and no measurement of ours on either card.
