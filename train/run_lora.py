@@ -80,9 +80,11 @@ kinds, outside = adapters([n for n, p in model.named_parameters() if p.requires_
 for n, p in model.named_parameters():
     if n in outside:
         p.requires_grad_(False)
-table = Counter(str(t.dtype) for n, t in [*model.named_parameters(), *model.named_buffers()] if "ngram_embedding" in n)
+# The n-gram table belongs in host RAM: the model lists it in `_no_placement_params` and looks its rows up where it is,
+# and unsloth keeps such a tensor off the device map (`loader_utils.exclude_no_placement_params`). Read here, not assumed.
+table = Counter(f"{t.dtype} on {t.device.type}" for n, t in [*model.named_parameters(), *model.named_buffers()] if "ngram_embedding" in n)
 save(vram_after_load_gb=round(torch.cuda.memory_allocated() / 2**30, 2), lora_modules=kinds, frozen_outside_text=outside[:8], frozen_outside_text_count=len(outside),
-     ngram_table_dtype=dict(table) or "no tensor is named ngram_embedding",
+     ngram_table=dict(table) or "no tensor is named ngram_embedding",
      host_ram_gb=round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30, 1))
 assert kinds == ADAPTER_MODULES, f"adapters by kind of module: {kinds}, wanted {ADAPTER_MODULES}"
 text_tok = getattr(tok, "tokenizer", tok)
