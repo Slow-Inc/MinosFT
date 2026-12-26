@@ -77,3 +77,45 @@ Every paper or article that a MinosFT decision relies on is listed here, in the 
   - Found: going from 500 to 1,000 examples cut the cross-entropy loss by about 12.7%, while quality filtering changed it by less than 1% at that size and by 3.6% at 2,000.
   - Read: abstract only.
 - **What we did:** round 1 uses a few hundred examples. More examples are the next step if behaviour moves in the right direction but not far enough.
+
+## Read for the Round 2g v2 proportions (2026-12-26)
+
+Question: how much tool-use data, how concentrated, and mixed with how much other data. None of these papers trains a 35B mixture-of-experts model with a rank-16 QLoRA; all but three use full fine-tuning. They bound the answer; they do not give it.
+
+### How many trajectories
+- **John Yang, Kilian Lieret, et al., "SWE-smith: Scaling Data for Software Engineering Agents", 2025.** [arXiv:2504.21798](https://arxiv.org/abs/2504.21798)
+  - Found: 5,016 resolved trajectories (about 58 turns each, context 32,768) take Qwen2.5-Coder-32B to 40.2% on SWE-bench Verified; 500 give 28.2%. Full fine-tuning, learning rate 5e-5, at most 3 epochs. At 700 trajectories the score grows about logarithmically with the number of repositories (4, 25, 50, 100). No task instance is used more than 3 times, because easy tasks that are solved again and again lower the result. Task difficulty did not predict usefulness for training.
+  - Read: HTML v2, sections 4 and 4.1 verbatim; appendix F through a summary. The per-point values of the scaling figures were not readable.
+- **Ethan Shen, Daniel Tormoen, et al., "SERA: Soft-Verified Efficient Repository Agents", ICML 2026.** [arXiv:2601.20789](https://arxiv.org/abs/2601.20789)
+  - Found: resolve rate by number of training samples: 400 → 33.5%, 750 → 36.4%, 1,500 → 38.9%, 3,000 → 39.7%, 4,200 → 41.8%, 7,400 → 44.0%, 16,000 → 46.6%. The authors fit a power law and name no size where the gain stops. 8,000 trajectories of one repository match the teacher on that repository. Full fine-tuning, 3 epochs, learning rate 1e-5, context 32,768. About a quarter of trajectories exceed 32K; cutting them in order (43.0%) beats using only those that fit (40.6%) and random cutting (37.5%).
+  - Read: HTML v2, section 3.2 and figure captions verbatim; the tables through a summary.
+- **Jiayi Pan, Xingyao Wang, et al., "Training Software Engineering Agents and Verifiers with SWE-Gym", ICML 2025.** [arXiv:2412.21139](https://arxiv.org/abs/2412.21139) (also above)
+  - Found: "no signs of saturation at 491 trajectories". A successful trajectory is about 19 turns and 19,000 tokens. At most 2 trajectories per task instance: on the 7B model, cap 1 gives 9.0%, cap 2 9.7%, cap 3 7.7%, no cap 9.3% (zero-shot 7.0%).
+  - Read: HTML, sections 4.2 and 4.3 verbatim; the cap table through a summary.
+- **Chunting Zhou, Pengfei Liu, et al., "LIMA: Less Is More for Alignment", NeurIPS 2023.** [arXiv:2305.11206](https://arxiv.org/abs/2305.11206)
+  - Found: 1,000 curated examples align a 65B model; more examples without more diversity of prompts give sharply diminishing returns, better quality gives large gains.
+  - Read: search summary of the abstract and ablations only.
+- **Dan Biderman, Jacob Portes, et al., "LoRA Learns Less and Forgets Less", 2024.** [arXiv:2405.09673](https://arxiv.org/abs/2405.09673)
+  - Found: on code, LoRA learns clearly less than full fine-tuning and keeps more of what the base model could do; it is more sensitive to learning rate, target modules and rank.
+  - Read: search summary only.
+
+### How much other data beside the trajectories
+- **Aohan Zeng, Mingdao Liu, et al., "AgentTuning: Enabling Generalized Agent Abilities for LLMs", 2023.** [arXiv:2310.12823](https://arxiv.org/abs/2310.12823)
+  - Found: 1,866 trajectories mixed with general chat data. The share of agent data was scanned from 0 to 1 in steps of 0.1 on the 7B model; 0.2 was best on held-out tasks. At 0.2: held-in 0.19 → 1.96, held-out 0.38 → 0.67, general 0.63 → 0.62. The scores of the other shares are not given.
+  - Read: HTML, sections 2.1.3 and 2.2.2 and table 4 verbatim.
+- **Yifan Song, Weimin Xiong, et al., "AgentBank: Towards Generalized LLM Agents via Fine-Tuning on 50000+ Interaction Trajectories", 2024.** [arXiv:2410.07706](https://arxiv.org/abs/2410.07706)
+  - Found: trained on 80% trajectories, 10% general chat, 10% code. Without the general data MMLU falls from 47.7 to 23.1; with a growing general share the held-out agent score falls.
+  - Read: HTML, the training setup verbatim; the ablations through a summary.
+- **Zehui Chen, Kuikun Liu, et al., "Agent-FLAN: Designing Data and Methods of Effective Agent Tuning for Large Language Models", 2024.** [arXiv:2403.12881](https://arxiv.org/abs/2403.12881)
+  - Found: agent data and chat data at 1:1. With 25 / 50 / 75 / 100% of the data the gain is largest at 25% and slower after it. General scores stay level.
+  - Read: HTML v1, section 5 verbatim; the appendix through a summary.
+
+### How many examples without thinking
+- **"Demystifying Hybrid Thinking: Can LLMs Truly Switch Between Think and No-Think?", 2025.** [arXiv:2510.12680](https://arxiv.org/abs/2510.12680)
+  - Found: on Qwen2.5-7B with 80k samples, thinking accuracy on MATH500 is 85.9 at one thinking sample per no-think sample, 84.7 at 1:2 and 83.1 at 1:4 (AIME24: 27.7, 25.0, 20.6). More no-think data lowers the thinking mode.
+  - Read: HTML v1 through section 4.2, verbatim.
+- **"Reasoning-Trace Collapse: Evaluating the Loss of Explicit Reasoning During Fine-Tuning", 2026.** [arXiv:2605.21127](https://arxiv.org/abs/2605.21127)
+  - Found: a LoRA (3 epochs, learning rate 1e-5) on examples that all lack thinking takes Qwen3-8B to 0% valid reasoning on the evaluation task. Taking the empty thinking block out of the loss keeps most of it. The share of examples without thinking is never varied.
+  - Read: HTML through section 5.3 verbatim; table 3 through a summary.
+
+- **What we did:** measured `data/processed_r2g_v2` (built 2026-12-26) in the same units. 1,762 tool-use examples of about 24,900 tokens each, from 321 sessions; 7 sessions hold 45% of the tokens and 93 sessions with more than 3 examples hold 1,414 of the 1,762. 40% of the examples are prose or short answers (1.2% of the tokens). 14.2% of the taught turns have no thinking. The count is on the rising part of every curve above; the concentration is what the papers warn against. The proportions are not changed yet.

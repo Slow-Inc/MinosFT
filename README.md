@@ -143,7 +143,7 @@ MinosFT/
 │   ├── 01_audit_logs.py                 # สแกน read-only 4 แหล่ง -> docs/audit_report.md
 │   ├── 02_redact_normalize.py           # ล้าง secret/path, กรอง CJK/Hangul/Kana + แปลง Qwen4 template (+ clink subagent runs)
 │   ├── 03_filter_rebalance.py           # หั่น session, truncate 20k, multi-step/verify boost, --examples replacement & train/val split (#40)
-│   ├── 05_translate_claude_thinking.py  # export/ingest คำแปล Claude Thai <think> เป็นอังกฤษกระชับแบบ strict validation
+│   ├── 05_translate_claude_thinking.py  # export/apply คำแปล Claude Thai <think> (apply ก่อน 03, #78) เป็นอังกฤษกระชับแบบ strict validation
 │   ├── ge_batch_runner.py               # multi-slot zero-LLM-token batch collector สำหรับ Gemini Enterprise ผ่าน browse CLI
 │   └── bench_runner/                    # interactive pure-claude autonomous runner (`run-interactive.ps1`, `launch-session.ps1`, `watch-session.ps1`, #59)
 ├── tests/                               # unit tests ครบทั้ง pipeline, training mask/merge, eval และ batch runner (`362 passed, 1 skipped` บน `main`)

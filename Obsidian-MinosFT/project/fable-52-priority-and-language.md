@@ -21,6 +21,8 @@ description: Revised teacher & language hierarchy (2026-12-25): Fable 5.2 is #1 
 | **Tier 3** | **`Gemini 4 Helium`** > **`Gemini 4 Hydrogen`** | Secondary Gemini 4 language coverage. |
 | **Excluded from Thai prose** | **`Opus 5.5`**, **`Sonnet 5.6`**, older Claude, `codex`, `opencode` | Keep for `<think>`, tool calling, and error recovery only; keep Thai prose excluded. |
 
+**Thai in `<think>` (developer, 2026-12-26):** thinking of `Fable 5.2` and `Opus 5.6` that holds Thai passes in full and is taught as written (#72). A stored English translation for such a turn is not applied (`05_translate_claude_thinking.py apply`, #78). `Opus 5.5` / `Sonnet` Thai thinking is still blanked by `03` and replaced by its translation before `03`. The old audit gate "Thai in `<think>` = 0" no longer holds: in the 2026-12-26 build, 858 of 6,632 taught turns with thinking hold Thai, 443 of them mostly Thai. No document gives a separate reason for the rule on thinking; it came from `_clean()` reusing the Thai-prose rule of ADR 0001.
+
 ### 2. Adaptive Reasoning 3-Tier Teacher Role Mapping
 
 | Tier | Role | Primary Teachers | Why (measured on disk) |
