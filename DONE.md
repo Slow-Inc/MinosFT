@@ -20,7 +20,7 @@
 
 **Reviews before the PR:** `/simplify`, `/code-review` (standards and spec), `/security-review` and `/scrutinize` ran. The spec review found three defects of the first version, all fixed before the PR: turns of two models were joined, a fitting request was cut, and a turn behind a too large one was skipped in one case.
 
-**Still not taught:** 6 turns of the new logs are larger than `max_tokens` (32,768) by themselves. `max_off_share` keeps most Opus 5.5 turns out of the selection, because its old logs hold almost no thinking (see the ledger).
+**Still not taught:** 6 turns of the new logs are larger than `max_tokens` (32,768) by themselves. Most Opus 5.5 turns without thinking are not selected either, because examples with thinking already fill the slices (see the ledger).
 
 ---
 
