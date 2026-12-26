@@ -942,9 +942,13 @@ def _example_weight(e: dict[str, Any], cfg: dict[str, Any]) -> float:
 
 
 def _taught_chars(e: dict[str, Any]) -> int:
-    """How much an example teaches: the characters of the thinking, answer and calls of its taught turns."""
+    """How much an example teaches: the characters of the thinking, answer and calls of its taught turns.
+
+    A call counts by its name and arguments; its id and the field names around them are not what the turn teaches.
+    """
     return sum(len(m.get("reasoning_content") or "") + len(m.get("content") or "")
-               + sum(len(json.dumps(c, ensure_ascii=False)) for c in m.get("tool_calls") or [])
+               + sum(len(c["function"]["name"]) + len(json.dumps(c["function"]["arguments"], ensure_ascii=False))
+                     for c in m.get("tool_calls") or [])
                for m in e["messages"] if m["role"] == "assistant" and m.get("train"))
 
 
@@ -956,21 +960,22 @@ def _worth_their_size(pool: list[dict[str, Any]], cfg: dict[str, Any]) -> tuple[
     def per_token(e: dict[str, Any]) -> float:
         return _taught_chars(e) / max(e["metadata"]["tokens"], 1)
 
-    out: dict[int, str] = {}  # id of an example that is left out -> the rule that left it out
+    left: dict[int, str] = {}  # id of an example that is left out -> the rule that left it out
     sessions: dict[str, list] = {}
     for e in pool:
         if e["metadata"]["slice"] not in TOOL_SLICES:
             continue
         if cfg.get("tool_slices_need_thinking") and e["reasoning_effort"] == "off":
-            out[id(e)] = "tool_without_thinking"
+            left[id(e)] = "tool_without_thinking"
         elif per_token(e) < (cfg.get("min_taught_chars_per_token") or 0):
-            out[id(e)] = "teaches_too_little"
+            left[id(e)] = "teaches_too_little"
         else:
             sessions.setdefault(e["metadata"]["session"], []).append(e)
-    if limit := cfg.get("max_examples_per_session"):
+    limit = cfg.get("max_examples_per_session")
+    if limit:
         for examples in sessions.values():
-            out.update((id(e), "over_session_limit") for e in sorted(examples, key=per_token, reverse=True)[limit:])
-    return [e for e in pool if id(e) not in out], dict.fromkeys(LEFT_OUT, 0) | Counter(out.values())
+            left.update((id(e), "over_session_limit") for e in sorted(examples, key=per_token, reverse=True)[limit:])
+    return [e for e in pool if id(e) not in left], dict.fromkeys(LEFT_OUT, 0) | Counter(left.values())
 
 
 def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, list, dict[str, Any]]:

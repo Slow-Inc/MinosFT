@@ -1610,7 +1610,8 @@ def test_slice_min_examples_recalibration_in_config_and_manifest():
     assert abs(sum(cfg["slice_shares"].values()) - 1.0) < 1e-6
 
     r = json.loads(json.dumps(RULES))
-    r["examples"].update(target_tokens=1000, max_off_share=0.5, max_session_share=1.0, max_overlap=1.0, validation_share=0.0)
+    r["examples"].update(target_tokens=1000, max_off_share=0.5, max_session_share=1.0, max_overlap=1.0, validation_share=0.0,
+                         min_taught_chars_per_token=0)  # the token counts below are made up
     r["examples"]["slice_min_examples"] = {"trivial": 3, "language": 2}
     pool = [
         {"messages": [user("high think anchor"), _tool_call(1, "Edit", {"file_path": "a.py"})],
@@ -1802,9 +1803,10 @@ def test_a_tool_use_example_that_teaches_little_for_its_size_stays_out(rules):
     """#80: a long context around one short taught turn costs training time and teaches almost nothing."""
     dense, thin = _pooled("dense", 1, tokens=100), _pooled("thin", 2, tokens=10000)
     prose = _pooled("prose", 3, slice_="language", effort="off", tokens=10000)
-    assert fr._taught_chars(dense) == 33 + 99  # the thinking and the call, as written
     thai = _pooled("thai", 4)
-    thai["messages"][1]["tool_calls"][0]["function"]["arguments"] = '{"path": "ก.py"}'
+    thai["messages"][1]["tool_calls"][0]["function"]["arguments"] = {"path": "ก.py"}
+    dense["messages"][1]["tool_calls"][0]["function"]["arguments"] = {"path": "a.py"}
+    assert fr._taught_chars(dense) == 33 + 4 + 16  # the thinking, then "read" and {"path": "a.py"}
     assert fr._taught_chars(thai) == fr._taught_chars(dense)  # one character of Thai counts as one
     # max_off_share: the long prose example needs room, and it shows that the floor is for tool-use examples
     train, val, manifest = fr.assemble([dense, thin, prose], _dense_rules(rules, min_taught_chars_per_token=0.3, max_off_share=0.999))
@@ -1853,3 +1855,22 @@ def test_two_requests_that_share_only_a_preamble_are_not_one_prompt(rules):
     train, _, manifest = fr.assemble(pool, _dense_rules(rules, max_examples_per_prompt=1))
     assert len(train) == 4
     assert manifest["selected"]["largest_same_prompt"] == 1
+
+
+def test_requests_that_share_only_a_preamble_are_split_like_any_others(rules):
+    """#80: the split keeps one request on one side; a shared preamble does not make twelve requests one."""
+    preamble = "the harness puts this same paragraph in front of whatever the developer asks for, and it is longer than any short key " * 2
+    pool = [_pooled(f"s{i}", i) for i in range(12)]
+    for i, e in enumerate(pool):
+        e["messages"][0]["content"] = f"{preamble} request number {i}"
+    train, val, _ = fr.assemble(pool, _dense_rules(rules, validation_share=0.5))
+    assert train and val
+
+
+def test_one_request_in_several_sessions_stays_on_one_side_of_the_split(rules):
+    """#40, for tool-use examples: the per-prompt cap no longer covers them (#80), the split still does."""
+    pool = [_pooled(f"s{i}", i) for i in range(12)]
+    for e in pool:
+        e["messages"][0]["content"] = "run the same benchmark task again"
+    train, val, _ = fr.assemble(pool, _dense_rules(rules, validation_share=0.5))
+    assert len(train + val) == 12 and (not train or not val)
