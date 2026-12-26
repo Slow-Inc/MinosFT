@@ -800,6 +800,58 @@ def test_thai_prose_inside_handback_from_a_dropped_source_is_rejected(rules):
     assert build(record(*msgs, source="claude"), rules) == []
 
 
+def test_one_message_against_the_policy_does_not_discard_the_other_turns(rules):
+    """137 windows were lost because of one Thai report each, most of them only shown as context (#73)."""
+    rules["examples"]["max_tokens"] = 400
+    msgs = [user("Finish the check and call SubagentHandback with the report."), call(1), result(1),
+            named(2, "SubagentHandback", message="รีวิวเสร็จแล้ว ผ่านทุกข้อ"), result(2, "sent"),
+            user("now run the full build and report"), named(3, "Bash", command="make all"), result(3), say("The build passed.", "ok")]
+    got = [m for m in taught(build(record(*msgs), rules))]
+    assert "รีวิว" not in json.dumps(got, ensure_ascii=False)
+    assert [c["function"]["name"] for m in got for c in m.get("tool_calls") or []] == ["read", "Bash"]
+    assert got[-1]["content"] == "The build passed."
+
+
+@pytest.mark.parametrize("words", [400, 900])  # over half of the limit, and over the whole limit
+def test_a_task_with_a_long_request_goes_on_to_its_last_turn(rules, words):
+    """The request alone filled the room for the history, and the rest of the task was skipped (#73)."""
+    rules["examples"].update(max_tokens=700, keep_results=2)
+    rec = record(user("start " + "word " * words + "finish"), *steps(30, text="word " * 60))
+    rec["metadata"]["model"] = "claude-opus-5-5"
+    examples = build(rec, rules)
+    commands = [c["function"]["arguments"]["command"] for m in taught(examples) for c in m["tool_calls"]]
+    assert commands == [f"step{i}" for i in range(30)]
+    assert all(count(e["messages"]) <= 700 for e in examples)
+    asked = examples[-1]["messages"][0]["content"]
+    assert asked.startswith("start word") and asked.endswith("finish") and fr.CUT in asked
+
+
+def test_a_large_turn_gets_the_room_its_history_would_take(rules):
+    """Two complete turns were lost for a few tokens, because the history may fill half of the limit (#73)."""
+    rules["examples"].update(max_tokens=700, keep_results=2)
+    big = named(90, "Write", file_path="page.html", content="w " * 480)
+    rec = record(user(), *steps(12, text="word " * 50), big, result(90), *steps(2, start=20))
+    rec["metadata"]["model"] = "claude-opus-5-5"
+
+    def shown(messages, tools=None, effort="high"):  # the template does not show the marks of the builder
+        return count([{k: v for k, v in m.items() if k not in ("context_only", "failed", "train")} for m in messages])
+
+    examples = fr.build_examples(rec, rules, shown)
+    assert any(c["function"]["name"] == "Write" for m in taught(examples) for c in m.get("tool_calls") or [])
+    assert all(shown(e["messages"]) <= 700 for e in examples)
+
+
+def test_opus_5_5_is_a_protected_teacher_without_the_right_to_write_thai(rules):
+    """Developer, 2026-12-26: all of a long task of Fable 5.2, Opus 5.6 and Opus 5.5 is used, however long it is (#73)."""
+    rules["examples"].update(max_tokens=700, max_session_share=0.0001, target_tokens=100000, max_examples_per_prompt=1, max_overlap=1.0)
+    rec = record(user(), *steps(40, text="word " * 90))
+    rec["metadata"]["model"] = "claude-opus-5-5"
+    pool = build(rec, rules)
+    train, val, _ = fr.assemble(pool, rules)
+    assert len(pool) > 2 and len(train + val) == len(pool)
+    assert fr.norm.should_drop_thai_prose("claude", "เสร็จแล้ว", rules, model="claude-opus-5-5")
+
+
 def test_teacher_model_signatures_are_stripped(rules):
     rules["examples"]["max_tokens"] = 300
     cmd = (
@@ -1486,7 +1538,7 @@ def test_assemble_caps_duplicate_opening_prompts_and_keeps_out_of_both_splits(ru
                 {**call(i, f"unique step {i} reasoning"), "train": True},
             ],
             "tools": [], "reasoning_effort": "high",
-            "metadata": {"source": "claude", "model": "claude-opus-5-5", "session": f"s{i}", "slice": "tool", "tokens": 50, "weight": 1.0},
+            "metadata": {"source": "claude", "model": "claude-sonnet-5-6", "session": f"s{i}", "slice": "tool", "tokens": 50, "weight": 1.0},
         }
         for i in range(10)
     ]

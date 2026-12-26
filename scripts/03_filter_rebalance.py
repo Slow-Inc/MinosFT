@@ -149,6 +149,7 @@ OMITTED = "[Earlier steps of this task were removed to save space.]"
 MIN_LATEST_STEPS = 5  # fewer than these do not show what the work is about
 FILE_NAME_RE = re.compile(r"[\w-]+\.(?:py|pyi|ipynb|tsx?|jsx?|mjs|cjs|json|jsonl|md|ya?ml|toml|cpp|cc|c|h|hpp|cu|css|html|sh|ps1|bat|sql|txt|log)\b", re.IGNORECASE)
 CUT = "\n...[TRUNCATED]...\n"
+MIN_REQUEST_CHARS = 400  # a request is not cut below this
 OLD_TEXT_KEYS = ("old_string", "old_str", "Target", "TargetContent")
 
 
@@ -474,6 +475,16 @@ def _shortened(m: dict[str, Any], limit: int) -> dict[str, Any]:
     return out | {"tool_calls": [c | {"function": c["function"] | {"arguments": cut(c["function"]["arguments"])}} for c in out["tool_calls"]]}
 
 
+def _short_request(messages: list[dict[str, Any]], limit: int, count: Count) -> list[dict[str, Any]]:
+    """The request of a long task with its middle cut out, so that the steps after it still fit (#73)."""
+    size, cut = max((len(m["content"]) for m in messages), default=0), messages
+    while count(cut) > limit and size > MIN_REQUEST_CHARS:
+        size = size * 3 // 4
+        cut = [m | {"content": m["content"][:size * 3 // 4] + CUT + m["content"][-(size // 4):]} if len(m["content"]) > size else m
+               for m in messages]
+    return cut
+
+
 def _one_turn_each(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Join an announcement with the call that follows it: trained apart, the first would teach to announce and stop."""
     joined: list[dict[str, Any]] = []
@@ -581,8 +592,9 @@ def _slice(messages: list[dict[str, Any]], use: str, rules: dict[str, Any], sour
     return "planning" if max(map(len, thinking)) > rules["examples"]["planning_min_chars"] else "tool"
 
 
-def _breaks_policy(messages: list[dict[str, Any]], source: str, rules: dict[str, Any], model: str | None = None) -> bool:
-    prompt = ""
+def _mark_policy_breaks(messages: list[dict[str, Any]], source: str, rules: dict[str, Any], model: str | None = None) -> list[dict[str, Any]]:
+    """A turn in a language its source must not teach stays as context; the turns around it are still taught (#73)."""
+    prompt, marked = "", []
     for m in messages:
         if m["role"] == "user":
             prompt = m["content"]
@@ -590,16 +602,17 @@ def _breaks_policy(messages: list[dict[str, Any]], source: str, rules: dict[str,
             reports = [c["function"]["arguments"].get("message", "") for c in m.get("tool_calls") or []
                        if c["function"]["name"] == "SubagentHandback" and isinstance(c["function"]["arguments"], dict)]
             text = "\n".join(t for t in (m["content"], *reports) if isinstance(t, str) and t)
-            if norm.should_drop_thai_prose(source, text, rules, model=model):
-                return True
-            if norm.has_cjk_leakage(f"{m.get('reasoning_content') or ''}\n{text}", prompt, rules):
-                return True
-    return False
+            if (norm.should_drop_thai_prose(source, text, rules, model=model)
+                    or norm.has_cjk_leakage(f"{m.get('reasoning_content') or ''}\n{text}", prompt, rules)):
+                m = m | {"failed": True}
+        marked.append(m)
+    return marked
 
 
 def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, catalog: Catalog | None = None) -> list[dict[str, Any]]:
     cfg, meta = rules["examples"], record["metadata"]
     source_msgs = _with_known_results(_one_turn_each(_portable(record["messages"], meta["source"], rules)))
+    source_msgs = _mark_policy_breaks(source_msgs, meta["source"], rules, meta.get("model"))
     if not source_msgs or meta.get("training_use") == "language_only" and (
             len(_request(source_msgs[0]["content"])) < cfg["min_anchor_chars"] or any(FLATTERY_RE.search(m["content"]) for m in source_msgs[1:])):
         return []
@@ -645,9 +658,16 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         recent = results[-cfg["keep_results"]] if len(results) > cfg["keep_results"] else start
         past = [clean_at(k, k in old) for k in range(start, end)]
         past = [_shortened(m, cfg["max_old_argument_chars"]) if start + n < recent - 1 else m for n, m in enumerate(past)]
-        room = cfg["max_tokens"] // 2
+        # What comes next may need more than half of the limit; one that needs all of it cannot be taught anyway
+        left = cfg["max_tokens"] - count([clean_at(end)], _tools([clean_at(k) for k in range(start, end + 1)], known))
+        room = min(cfg["max_tokens"] // 2, left) if left > 0 else cfg["max_tokens"] // 2
         if count(past) <= room:
             return past
+        first_step = next((n for n, m in enumerate(past) if m["role"] == "assistant"), len(past))
+        past = _short_request(past[:first_step], room // 2, count) + past[first_step:]
+        if count(past) <= room:
+            return past
+
         def _fit_suffix(seq: list[dict[str, Any]], min_steps: int) -> list[dict[str, Any]] | None:
             t_idx = [n for n, m in enumerate(seq) if m["role"] == "assistant"]
             if len(t_idx) < min_steps:
@@ -689,8 +709,9 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         lead: list[dict[str, Any]] | None = []
         if resumed:
             lead = history(i)
-            if lead is None:  # the task only grows from here, so look for the next one
-                i = next((k for k in range(i, len(source_msgs)) if source_msgs[k]["role"] == "user"), len(source_msgs))
+            if lead is None:  # nothing was asked yet, or the latest step is too long to show: a later turn may still fit (#73)
+                i = i + 1 if any(k < i for k in full) else next(
+                    (k for k in range(i, len(source_msgs)) if source_msgs[k]["role"] == "user"), len(source_msgs))
                 continue
         elif i == 0 or len(_request(first["content"])) >= cfg["min_anchor_chars"]:
             anchor = i
@@ -749,7 +770,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             window.pop()
         found = len(window) - led
         i = start + found if found > 0 else max(end, start + 1)
-        if found <= 0 or _breaks_policy(window, meta["source"], rules, model=meta.get("model")):
+        if found <= 0:
             continue
         for m in window:
             if m["role"] == "assistant":
