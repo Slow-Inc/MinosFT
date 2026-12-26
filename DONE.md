@@ -28,7 +28,9 @@
 
 **Decisions the developer delegated (2026-12-26):** #31 closed with its measurement (English answers accepted as built); #39 closed as not planned; #46 closed as covered by #80; Colab rule 2 reworded; the anchors stay in `trivial`; Carbon's prose stays as language data; `scripts/notify.ps1` is not written now.
 
-**Open before training:** #89 (the Thai `language` answers are close to one length and one layout: the developer's choice); the probe of memory and speed at 32,768 tokens, now on a rented card (the developer moved from Colab to RunPod on 2026-12-26 and rents nothing before the set is final).
+**Settled the same day:** #89 — the Thai `language` answers are close to one length and one layout (80% between 844 and 1,269 characters, 384 of 387 with a list). The developer judged this to be the intended shape, so the set stays as built and v3 is final.
+
+**Open before training:** the probe of memory and speed at 32,768 tokens, now on a rented card (the developer moved from Colab to RunPod on 2026-12-26 and rents nothing before the set is final).
 
 ---
 
