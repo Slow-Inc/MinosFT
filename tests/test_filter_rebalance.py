@@ -892,6 +892,20 @@ def test_a_record_that_gives_no_example_still_has_its_outcomes(rules):
     assert outcomes_of(rec, rules) == {("m", "not_a_task"): 1}
 
 
+def test_a_turn_cut_from_a_full_window_starts_the_next_one(rules):
+    """A teachable turn behind a large untaught one was skipped with it when the tool list did not fit any more (#73)."""
+    rules["examples"]["max_tokens"] = 700
+    masked = named(1, "Write", file_path="page.html", content="[REDACTED_KEY] " + "w " * 600)
+    rec = record(user(), masked, result(1), named(2, "Bash", command="make"), result(2))
+    rec["metadata"]["model"] = "claude-opus-5-6"
+    examples = fr.build_examples(rec, rules, lambda messages, tools=None, effort="high": count(messages) + (80 if tools else 0))
+    assert [c["function"]["name"] for m in taught(examples) for c in m["tool_calls"]] == ["Bash"]
+
+
+def test_a_turn_before_any_request_was_not_reached(rules):
+    assert outcomes_of(record(call(0), result(0), user(), say("done", "ok")), rules) == {("m", "not_reached"): 1, ("m", "taught"): 1}
+
+
 def test_opus_5_5_is_a_protected_teacher_without_the_right_to_write_thai(rules):
     """Developer, 2026-12-26: all of a long task of Fable 5.2, Opus 5.6 and Opus 5.5 is used, however long it is (#73)."""
     rules["examples"].update(max_tokens=700, max_session_share=0.0001, target_tokens=100000, max_examples_per_prompt=1, max_overlap=1.0)

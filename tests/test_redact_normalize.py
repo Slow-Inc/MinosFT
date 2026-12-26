@@ -686,7 +686,7 @@ def test_antigravity_model_selection_line_recovers_gemini4_but_unlabelled_stays_
     assert unlabelled == []
 
 
-def test_cjk_leakage_filter_drops_stray_cjk_on_non_chinese_prompt(tmp_path: Path):
+def test_a_turn_with_stray_cjk_on_a_non_chinese_prompt_is_context_only(tmp_path: Path):
     mod = load_norm_module()
     rules = load_rules()
 

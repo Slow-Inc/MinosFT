@@ -788,6 +788,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         for k, m in enumerate(window[led:], start):
             if m["role"] == "assistant" and not trainable(m, "high"):
                 outcome[k] = m.get("failed") or ("policy" if m.get("context_only") else "no_thinking")
+        cut = 0
         while window:
             effort = "high" if any(trainable(m, "high") for m in window) else "off"
             while len(window) > led and not trainable(window[-1], effort):  # an untrained tail is dead weight
@@ -795,9 +796,11 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             if len(window) <= led or count(window, _tools(window, known), effort) <= cfg["max_tokens"]:
                 break
             window.pop()
-            outcome[start + len(window) - led] = "over_token_limit"
+            cut = start + len(window) - led
+            outcome[cut] = "over_token_limit"
         found = len(window) - led
-        i = start + found if found > 0 else max(end, start + 1)
+        # With nothing to teach before it, a turn that was cut off may still fit with less in front of it (#73)
+        i = start + found if found > 0 else cut if cut > start else max(end, start + 1)
         if found <= 0:
             continue
         for m in window:
