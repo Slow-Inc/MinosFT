@@ -6,6 +6,22 @@
 
 ---
 
+## The picture loader trains, evaluates and exports on a rented card (2026-12-26, #100)
+
+**Why:** `train/run_lora.py` and `train/setup_vm.sh` had never run on a GPU, and the one paid run of Round 2g must not be the first.
+
+**What was done:**
+
+- PR #104: four faults found on a PC before any machine was rented (the transformers pin, the processor call, `mm_token_type_ids`, a local tokenizer that is not the model's) and six from an independent review of the machine procedure.
+- A RunPod A40 for 41 minutes, 0.39 USD: `setup_vm.sh` and two runs of `run_lora.py --max-tokens 32768 --max-steps 2 --verify-export` on Round 2g v4.
+- `--offload-layers` in `run_lora.py`, and `PIP_BREAK_SYSTEM_PACKAGES` set by `setup_vm.sh`, from what those runs showed.
+
+**Validation:** both runs matched both hashes, held the 130 adapter modules in the text model only, trained two steps with equal losses (0.4869, 1.4396) and evaluated. With unsloth's own offload plan the peak was 26.7 GiB and a token took 0.00417 s; with every layer on the card 43.81 GiB and 0.00272 s, and that run exported the adapter as GGUF and ended with exit 0. `python -m pytest tests/ -q`: 489 passed, 1 skipped.
+
+**Known limits:** two steps only. The evaluation loss differs between the two offload modes and is not explained. One epoch is about 12.4 hours and 7.6 USD on this card, so two do not fit the credit that is left (9.61 USD). Record: `docs/reports/2026-12-26-probe-stack-and-collator.md`.
+
+---
+
 ## Round 2g v4 is in the private dataset repository, and the older sets are out of it (2026-12-26, #97)
 
 **Why:** a rented machine reads the set from the private Hugging Face dataset repository, and the sets that were there (v2, v3, v3.1) hold 55 to 59 real repository folder names in `cd /d/Github/...` commands, the gap that #98 closed.

@@ -46,11 +46,36 @@ All on a PC, transformers 5.27.1, torch 2.14.0 and torchvision 0.29.2 on a CPU, 
 - The whole of `train/run_lora.py` in probe mode (`--max-steps 2 --accumulate 2 --verify-export`) on a CPU, with a stand-in for `unsloth` that returns the tiny model and wraps it with PEFT 0.22.0 through the expression that `unsloth_zoo.peft_utils.get_peft_regex` builds, on 11 short examples of v4 (5 with pictures): 130 modules matched, all `nn.Linear`, `lora_modules` equal to `ADAPTER_MODULES`, two steps, `eval_probe` 12.43, `done`. The reviewer ran the full mode the same way: evaluation before, during and after, and two saved states.
 - transformers 5.27.0 against 5.27.1: 17 files differ, none under `qwen*`, image processing, `processing_utils` or `training_args` (the reviewer's comparison of the two wheels).
 
-Not validated: `setup_vm.sh` on any machine; `FastVisionModel.from_pretrained`, `get_peft_model`, a training step and the export on a GPU; the GGUF export of the adapter, which clones llama.cpp and runs its converter; unsloth from GitHub, of which only the release 2026.12.16 was read. Unsloth's notebook for these weights trains text with `FastLanguageModel`; `FastVisionModel` with pictures on this model is shown nowhere by Unsloth.
+## On a rented card (2026-12-26)
+
+RunPod, one A40 (46,068 MiB), a memory limit of 50 GB, image `runpod/pytorch:3.1.1-cu1320-torch280-ubuntu2404` (Python 3.12.3, torch 2.8.0+cu129, torchvision 0.23.0+cu129), unsloth at `b5447607` and unsloth_zoo at `09854845` (`freeze.txt`). The pod ran 41 minutes and cost 0.39 USD.
+
+- `setup_vm.sh` ended with exit 0 in 8 minutes. The token read the set, the import check passed, and the 42 GiB of weights came in 30 seconds.
+- `run_lora.py --max-tokens 32768 --max-steps 2 --verify-export` with both hashes, twice. Both runs: the hashes matched, `first_picture_batch` held the five tensors (32,718 ids, 1,024 patches), `lora_modules` was `ADAPTER_MODULES`, `frozen_outside_text` was empty, two steps with the losses 0.4869 and 1.4396, and an evaluation of two validation examples.
+
+| | `offload_layers="auto"` | `offload_layers=0` |
+|---|---|---|
+| unsloth's plan | the input embedding and 20 of 40 decoder layers (10.1 GiB) in host RAM, "so 27.10 GiB stays free for training" | every layer on the card |
+| on the card after the load | 13.03 GiB | 21.64 GiB |
+| peak on the card | 26.7 GiB | 43.81 GiB |
+| seconds for a token (second step) | 0.00417 | 0.00272 |
+| first step, four examples of about 32,700 tokens | 544 s | about 364 s |
+| evaluation of two examples | 57.6 s, loss 1.1326 | 27.2 s, loss 1.0939 |
+| largest resident memory of the process seen | 38 GB | 25 GB |
+
+- With every layer on the card unsloth ran out of memory once in the first step ("Out of memory while gradient checkpointing kept some decoder layers' activations"), went on by recomputing every layer, and `nvidia-smi` then showed about 37 GiB. The speed above is of that mode.
+- The n-gram table is on neither the card nor the parameter list: with all 40 layers on the card 21.64 GiB are in use, and the 19.4 GiB of the table would not fit beside them. unsloth reads it as a frozen table from the weight files (`frozen_tables.json` of the exported adapter names `...ple.ple_embedding.ngram_embedding` and its shards, with a `bfloat16` decode scale). So `ngram_table` in `report.json` says "no tensor is named ngram_embedding", and that field no longer shows where the table is.
+- The export of the first run failed: unsloth installs `gguf` with pip, and pip refuses the system Python of Ubuntu 24.04 in an SSH shell, which has none of the container's variables (`PIP_BREAK_SYSTEM_PACKAGES`). With the variable the second run exported `Qwen4-35B-A3B-lora-f16.gguf` (40 MB) and ended with exit 0. `setup_vm.sh` now sets it and prints it for the shell of the run.
+- `run_lora.py` takes `--offload-layers` (`chat_mask.offload_layers`); the default stays "auto".
+
+Not explained: the evaluation loss of the same two examples differs between the two modes (1.1326 and 1.0939) while the training losses are equal to sixteen digits. Not measured: any value between 0 and 20 layers in host RAM; a second card model; the full evaluation of 81 examples; whether the peak of 43.81 GiB returns later in a run.
+
+What a full run costs on this card, from these numbers: 13,525,125 tokens at 0.00272 s are 10.2 hours an epoch; an evaluation of the 81 validation examples (about a third of 2.89M tokens at the 0.82 ms of the probe) is about 13 minutes, and one epoch has ten of them (before, every 50 of 418 steps, after), 2.2 hours. So about 12.4 hours and 7.6 USD an epoch at 0.61 USD an hour.
 
 ## Action items
 
-- The probe of #100 (`--max-steps 2 --verify-export`) is the test of what is not validated. Owner: the agent, after the developer allows a machine.
+- The probe of #100 ran on 2026-12-26 (section above). The full run is the developer's decision: one epoch fits the credit, two do not. Ledger, row of the Round 2g run.
+- `git log` in a background job of a terminal stops the job (its pager reads the terminal): `git --no-pager` on a machine.
 - `unsloth install-kernels` reports nothing when it skips a kernel, so a slow `seconds_per_token` in the probe is the only sign of one that is missing.
 - unsloth and unsloth_zoo come from the head of their repositories, so two installs can differ. `freeze.txt` records the commits; the full run uses the machine of the probe or those commits. Ledger, row of #100.
 - Sets are built and checked with `data/interim/qwen4_tokenizer_compat` from now on, and whether the GGUF of evaluation splits Thai text as the model does is open. Ledger, untracked row.

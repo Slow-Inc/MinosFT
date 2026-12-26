@@ -183,3 +183,16 @@ def test_an_adapter_outside_the_text_model_is_named_and_not_counted():
     assert adapters(names + head) == ({"in_proj_qkv": 2, "q_proj": 2}, head)
     assert sum(ADAPTER_MODULES.values()) == 130  # the weight index of the 4-bit repository, read 2026-12-26
 
+
+def test_the_layers_kept_in_host_ram_are_a_count_or_left_to_unsloth():
+    from train.chat_mask import offload_layers
+    assert offload_layers("auto") == "auto"
+    assert offload_layers("0") == 0  # every layer on the card: 2.7 ms a token on an A40, against 4.2 with "auto" (#100)
+    assert offload_layers("12") == 12
+
+
+@pytest.mark.parametrize("text", ["-1", "half", "", "1.5"])
+def test_a_value_that_is_no_layer_count_is_refused_before_the_weights_are_loaded(text):
+    from train.chat_mask import offload_layers
+    with pytest.raises(ValueError, match="offload"):
+        offload_layers(text)
