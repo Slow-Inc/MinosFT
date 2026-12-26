@@ -1745,3 +1745,16 @@ def test_merge_examples_rejects_disabled_sources_and_denied_models(rules):
     assert counts["invalid"] == 2
     assert counts["added"] == 1
     assert [e["metadata"]["source"] for e in merged] == ["gemini_enterprise"]
+
+
+def test_declared_tools_do_not_make_a_short_answer_too_long_to_be_trivial(rules):
+    """The 12 tools declared for claude took 1,450 of the 1,500 tokens, which left out every Opus 5.6 anchor (#79)."""
+    rules["examples"].update(max_tokens=500, trivial_max_tokens=50)
+    catalog = {"claude": {"read": {"path": {"type": "string"}}}}
+
+    def with_tools(messages, tools=None, effort="high"):
+        return count(messages) + 100 * len(tools or [])
+
+    [ex] = fr.build_examples(record(user(), say("4")), rules, with_tools, catalog)
+    assert ex["metadata"]["slice"] == "trivial"
+    assert ex["metadata"]["tokens"] == with_tools(ex["messages"], ex["tools"])

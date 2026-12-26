@@ -823,7 +823,8 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         tools = _tools(window, known)
         kind, tokens = _slice(window, use, rules, meta["source"]), count(window, tools, effort)
         first_user = next((m["content"] for m in window if m["role"] == "user"), "")
-        if (kind == "trivial" and tokens > cfg["trivial_max_tokens"] or SKIP_PROMPT_RE.search(first_user)
+        # The limit is for the answer: the tools declared for its source alone can exceed it (#79)
+        if (kind == "trivial" and count(window, None, effort) > cfg["trivial_max_tokens"] or SKIP_PROMPT_RE.search(first_user)
                 or meta["source"] == "qwen4-self" and TANK_PROMPT_RE.search(first_user)):
             outcome.update(dict.fromkeys(taught, "not_a_task"))
             continue
