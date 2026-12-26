@@ -1874,3 +1874,12 @@ def test_one_request_in_several_sessions_stays_on_one_side_of_the_split(rules):
         e["messages"][0]["content"] = "run the same benchmark task again"
     train, val, _ = fr.assemble(pool, _dense_rules(rules, validation_share=0.5))
     assert len(train + val) == 12 and (not train or not val)
+
+
+def test_a_short_private_name_inside_a_pattern_is_replaced(rules):
+    """#81: a session that wrote a leak scanner put the user name in a regular expression, after a word boundary."""
+    rules["examples"]["private_names"] = ["somch"]
+    mask = fr._pseudonyms("s1", rules)
+    masked = mask(r"re.compile(r'\bsomch\b', re.I), 'raw_somch': 1, 'sessions/wd_somch_148f.jsonl'")
+    assert "somch" not in masked
+    assert mask("ribsomch and absomch") == "ribsomch and absomch"  # part of a longer word: not the name

@@ -154,7 +154,10 @@ OLD_TEXT_KEYS = ("old_string", "old_str", "Target", "TargetContent")
 
 
 def _pseudonyms(session: str, rules: dict[str, Any]) -> Callable[[str], str]:
-    """Replace path masks and people's names, the same way throughout one session."""
+    """Replace path masks and people's names, the same way throughout one session.
+
+    A short name counts after an escape as well: `\\nname` in quoted output, `\\bname` in a pattern (#81).
+    """
     rng = random.Random(session)
     user, people = rng.choice(("dev", "sam", "alex", "kim")), rng.sample(PEOPLE, len(PEOPLE))
     names = sorted(rules["examples"].get("private_names", ()), key=len, reverse=True)
@@ -162,7 +165,7 @@ def _pseudonyms(session: str, rules: dict[str, Any]) -> Callable[[str], str]:
     lookup |= {"<repo>": rng.choice(ROOTS), "<workspace>": f"C:/Users/{user}", "<user>": user}
     pattern = re.compile("|".join(["<REPO>", "<WORKSPACE>", "<USER>"]
                                   + [re.escape(n) if len(n) >= UNIQUE_NAME_CHARS else
-                                     rf"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])){re.escape(n)}(?![A-Za-z0-9])" for n in names]), re.IGNORECASE)
+                                     rf"(?:(?<![A-Za-z0-9])|(?<=\\[bnrt])){re.escape(n)}(?![A-Za-z0-9])" for n in names]), re.IGNORECASE)
     return lambda text: pattern.sub(lambda m: lookup[m[0].lower()], text)
 
 
