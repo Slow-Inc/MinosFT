@@ -30,10 +30,11 @@ _Avoid_: synthetic transcripts, scraped chat dumps
 The two sections below were written on 2026-12-22, before the pipeline was built. They stay as the design record. What differs today:
 
 - **Teacher logs** are Claude Code sessions (Fable 5.2, Opus 5.6, Opus 5.5, some Sonnet), Antigravity sessions (Gemini 4, all of them real work) and generated Gemini Enterprise prose. GPT sources (`codex`, `opencode`) are disabled.
+- **Thinking is taught from Claude only (#86, developer 2026-12-26).** `examples.thinking_models` is `claude-*`. Gemini 4 is language data: a prose answer without tools is taught without its thinking, and its tool-use examples are left out of the set. The stored English translations of the Thai thinking of Opus 5.5 / Sonnet were written by Gemini Neon; the developer confirmed on 2026-12-26 that they stay, because the reasoning in them is Claude's.
 - **The pipeline is built** and runs as `01_audit_logs` → `02_redact_normalize` → `05_translate_claude_thinking apply` → `03_filter_rebalance`. `apply` swaps the Thai thinking of Opus 5.5 / Sonnet for its stored English translation; Thai thinking of Fable 5.2 and Opus 5.6 is taught as written. In `03`, a Claude turn that calls an `mcp__*` tool is kept as context and never taught (#68); calls of `mcp__claude-artifacts__*` are removed.
 - **Selection (#80):** a tool-use example (slices `tool`, `recovery`, `planning`) is kept only if it has thinking, teaches at least 0.3 characters per token, and is among the 10 of its session that teach most for their size. This holds for every model. Project weights and multi-step boosts now decide the order of candidates, not the proportions.
-- **Output:** `data/processed_r2g_v2/` (1,939 examples, 18.6M tokens, built 2026-12-26). `data/processed_r2g/` (2026-12-24) is superseded.
-- **Training** runs on a Colab A100 80 GB (or G4 96 GB): QLoRA rank 16 on the `UD-Q4_K_XL` GGUF with `--max-tokens 32768`. The local GPUs serve the model. Peak memory and speed at 32,768 tokens on that card are the open measurement.
+- **Output:** `data/processed_r2g_v3/` (1,812 examples, 14.5M tokens, built 2026-12-26 with #86): 3,942 taught turns, 2,726 with thinking, all of them written by Claude; 1,108 Gemini prose examples without thinking. `data/processed_r2g_v2/` (1,939 examples, 18.6M tokens) and `data/processed_r2g/` (2026-12-24) are superseded.
+- **Training** runs on a rented GPU: QLoRA rank 16 on the `UD-Q4_K_XL` GGUF with `--max-tokens 32768`. The developer moved from Colab to RunPod on 2026-12-26, after Colab gave no A100 80 GB or G4 on any of four accounts that day. The local GPUs serve the model. Peak memory and speed at 32,768 tokens are the open measurement: the only reading is 29.3 GB at 16,384 tokens, so a card of 48 GB is the least that may fit, and nothing is rented before the set to train on is final.
 
 ---
 
@@ -149,11 +150,12 @@ _หลีกเลี่ยง_: synthetic transcripts, scraped chat dumps
 
 สองหัวข้อด้านล่างเขียนเมื่อ 2026-12-22 ก่อนสร้าง pipeline จึงเก็บไว้เป็นบันทึกการออกแบบ สิ่งที่ต่างไปในวันนี้:
 
+- **Thinking สอนจาก Claude เท่านั้น (#86, developer 2026-12-26)** `examples.thinking_models` คือ `claude-*` ส่วน Gemini 4 เป็นข้อมูลภาษา: คำตอบร้อยแก้วที่ไม่มี tool ถูกสอนโดยไม่มี thinking ของมัน และตัวอย่างที่ใช้ tool ของมันถูกตัดออกจากชุด คำแปลอังกฤษที่เก็บไว้ของ thinking ภาษาไทยจาก Opus 5.5 / Sonnet เขียนโดย Gemini Neon โดย developer ยืนยันเมื่อ 2026-12-26 ว่าให้เก็บไว้ เพราะเหตุผลในนั้นเป็นของ Claude
 - **Teacher logs** คือ session ของ Claude Code (Fable 5.2, Opus 5.6, Opus 5.5 และ Sonnet บางส่วน), session ของ Antigravity (Gemini 4 ซึ่งเป็นงานจริงทั้งหมด) และร้อยแก้วที่สร้างจาก Gemini Enterprise ส่วน source ของ GPT (`codex`, `opencode`) ถูกปิด
 - **pipeline สร้างเสร็จแล้ว** และรันตามลำดับ `01_audit_logs` → `02_redact_normalize` → `05_translate_claude_thinking apply` → `03_filter_rebalance` โดย `apply` แทน thinking ภาษาไทยของ Opus 5.5 / Sonnet ด้วยคำแปลอังกฤษที่เก็บไว้ ส่วน thinking ภาษาไทยของ Fable 5.2 และ Opus 5.6 ถูกสอนตามที่เขียน ใน `03` เทิร์นของ Claude ที่เรียก tool `mcp__*` ถูกเก็บเป็นบริบทและไม่ถูกสอน (#68) ส่วนคำสั่ง `mcp__claude-artifacts__*` ถูกลบออก
 - **การคัดเลือก (#80):** ตัวอย่างที่ใช้ tool (slice `tool`, `recovery`, `planning`) ถูกเก็บก็ต่อเมื่อมี thinking, สอนอย่างน้อย 0.3 ตัวอักษรต่อ token และอยู่ใน 10 ตัวของ session ที่สอนได้มากที่สุดเมื่อเทียบกับขนาด กฎนี้ใช้กับทุกโมเดล น้ำหนักของโปรเจกต์และ multi-step boost ตอนนี้กำหนดลำดับของผู้สมัคร ไม่ได้กำหนดสัดส่วน
-- **ผลลัพธ์:** `data/processed_r2g_v2/` (1,939 examples, 18.6M tokens, สร้าง 2026-12-26) ส่วน `data/processed_r2g/` (2026-12-24) ถูกแทนที่แล้ว
-- **การเทรน** รันบน Colab A100 80 GB (หรือ G4 96 GB): QLoRA rank 16 บน GGUF `UD-Q4_K_XL` ด้วย `--max-tokens 32768` ส่วน GPU ในเครื่องใช้รันโมเดล หน่วยความจำสูงสุดและความเร็วที่ 32,768 tokens บนการ์ดนั้นคือค่าที่ยังต้องวัด
+- **ผลลัพธ์:** `data/processed_r2g_v3/` (1,812 examples, 14.5M tokens, สร้าง 2026-12-26 พร้อม #86): 3,942 เทิร์นที่ถูกสอน มี thinking 2,726 เทิร์น ทั้งหมดเขียนโดย Claude และมีตัวอย่างร้อยแก้วของ Gemini 1,108 ตัวที่ไม่มี thinking ส่วน `data/processed_r2g_v2/` (1,939 examples, 18.6M tokens) และ `data/processed_r2g/` (2026-12-24) ถูกแทนที่แล้ว
+- **การเทรน** รันบน GPU ที่เช่า: QLoRA rank 16 บน GGUF `UD-Q4_K_XL` ด้วย `--max-tokens 32768` developer ย้ายจาก Colab ไป RunPod เมื่อ 2026-12-26 หลังจาก Colab ไม่ให้ A100 80 GB หรือ G4 เลยในทั้งสี่บัญชีในวันนั้น ส่วน GPU ในเครื่องใช้รันโมเดล หน่วยความจำสูงสุดและความเร็วที่ 32,768 tokens คือค่าที่ยังต้องวัด: ค่าที่อ่านได้มีค่าเดียวคือ 29.3 GB ที่ 16,384 tokens ดังนั้นการ์ด 48 GB คือขั้นต่ำที่อาจใส่ลง และจะไม่เช่าอะไรก่อนที่ชุดที่จะเทรนจะเสร็จสมบูรณ์
 
 ---
 

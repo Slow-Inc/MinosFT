@@ -44,8 +44,9 @@ DEFAULT_SELF_CHECK_PATTERNS = [
     r"\bwait a (?:second|moment)\b",
 ]
 
-# Token start: a word boundary, or right after a literal \n, \r, \t or \u003c in escaped text
-_ESCAPED = r"(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4})"
+# Token start: a word boundary, or right after a literal \n, \r, \t or \u003c in escaped text, or after the \b of a
+# regular expression in quoted source, where the `b` hides the boundary (#88)
+_ESCAPED = r"(?<=\\[bnrt])|(?<=\\u[0-9a-fA-F]{4})"
 _START = rf"(?:\b|{_ESCAPED})"
 _VALUE = r"[A-Za-z0-9_\-+/=]"
 _DOTTED = r"[A-Za-z0-9_\-+/=.:]"

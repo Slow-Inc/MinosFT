@@ -1,6 +1,11 @@
 # Dataset & raw session logs — NEVER commit (secrets, credentials, private paths)
 data/
 *.jsonl
+# The same logs in other forms: compressed exports and copied agent databases (#87)
+*.zst
+*.db
+*.sqlite
+*.sqlite3
 
 # Model checkpoints & adapters (local artifacts)
 outputs/

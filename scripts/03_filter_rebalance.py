@@ -13,6 +13,8 @@ the log did not record its thinking, so that a gap in the log is not taught as a
 A tool-use example (slices tool, recovery, planning) is selected only when it has thinking, teaches at least
 `min_taught_chars_per_token`, and is among the `max_examples_per_session` of its session that teach most for their size (#80).
 Thai thinking of Opus 5.5 / Sonnet must already be translated: run `05_translate_claude_thinking.py apply` first (#78).
+Thinking is taught only from the models in `thinking_models` (#86). Any other model is language data: its prose answers
+without tools are taught without thinking, and its tool-use examples are left out.
 
 `--examples FILE` (repeatable) adds examples built elsewhere, such as a thinking backfill. One whose prompt and tool
 results match a pool example replaces it, so the pool holds one version of each; the counts go to the manifest.
@@ -253,7 +255,9 @@ def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable
         if trimmed.strip():
             m["content"] = trimmed
     thinking = m.get("reasoning_content") or ""
-    if m["role"] == "assistant" and (HEADLINES_RE.fullmatch(thinking) or norm.should_drop_thai_prose(source, thinking, rules, model=m.get("model", model))):
+    writer = m.get("model", model)
+    if m["role"] == "assistant" and (not _teaches_thinking(writer, rules["examples"]) or HEADLINES_RE.fullmatch(thinking)
+                                     or norm.should_drop_thai_prose(source, thinking, rules, model=writer)):
         m["reasoning_content"] = ""
     if m["role"] == "tool":
         m["content"] = _tool_text(m["content"])
@@ -617,11 +621,27 @@ def _mark_policy_breaks(messages: list[dict[str, Any]], source: str, rules: dict
             reports = [c["function"]["arguments"].get("message", "") for c in m.get("tool_calls") or []
                        if c["function"]["name"] == "SubagentHandback" and isinstance(c["function"]["arguments"], dict)]
             text = "\n".join(t for t in (m["content"], *reports) if isinstance(t, str) and t)
-            if (norm.should_drop_thai_prose(source, text, rules, model=m.get("model", model))
-                    or norm.has_cjk_leakage(f"{m.get('reasoning_content') or ''}\n{text}", prompt, rules)):
+            writer = m.get("model", model)
+            # _clean() removes thinking that is not taught, so a leak in it does not cost the answer (#86)
+            thinking = (m.get("reasoning_content") or "") if _teaches_thinking(writer, rules["examples"]) else ""
+            if norm.should_drop_thai_prose(source, text, rules, model=writer) or norm.has_cjk_leakage(f"{thinking}\n{text}", prompt, rules):
                 m = {"failed": "policy"} | m
         marked.append(m)
     return marked
+
+
+def _model_in(model: str | None, patterns: Iterable[str]) -> bool:
+    name = (model or "").strip().lower()
+    return any(fnmatch.fnmatch(name, str(p).lower()) for p in patterns)
+
+
+def _teaches_thinking(model: str | None, cfg: dict[str, Any]) -> bool:
+    """Whether the thinking of this model is taught (examples.thinking_models, #86). Without the rule, every model's is.
+
+    Any other model is language data: its prose answers are taught without thinking, its tool use is not taught.
+    """
+    allowed = cfg.get("thinking_models")
+    return allowed is None or _model_in(model, allowed)
 
 
 def _is_protected_model(model: str | None, cfg: dict[str, Any]) -> bool:
@@ -629,8 +649,7 @@ def _is_protected_model(model: str | None, cfg: dict[str, Any]) -> bool:
 
     Since #80 it is under `max_examples_per_session` like every model, so its sessions are no longer kept whole.
     """
-    name = (model or "").strip().lower()
-    return any(fnmatch.fnmatch(name, str(p).lower()) for p in cfg.get("protected_models") or [])
+    return _model_in(model, cfg.get("protected_models") or [])
 
 
 def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, catalog: Catalog | None = None,
@@ -800,7 +819,8 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
 
         for k, m in enumerate(window[led:], start):
             if m["role"] == "assistant" and not trainable(m, "high"):
-                outcome[k] = m.get("failed") or ("policy" if m.get("context_only") else "no_thinking")
+                missing = "no_thinking" if _teaches_thinking(writer(m), cfg) else "thinking_not_taught"
+                outcome[k] = m.get("failed") or ("policy" if m.get("context_only") else missing)
         cut = 0
         while window:
             effort = "high" if any(trainable(m, "high") for m in window) else "off"
@@ -962,11 +982,11 @@ def _taught_chars(e: dict[str, Any]) -> int:
                for m in e["messages"] if m["role"] == "assistant" and m.get("train"))
 
 
-LEFT_OUT = ("tool_without_thinking", "teaches_too_little", "over_session_limit")
+LEFT_OUT = ("thinking_not_taught", "tool_without_thinking", "teaches_too_little", "over_session_limit")
 
 
 def _worth_their_size(pool: list[dict[str, Any]], cfg: dict[str, Any]) -> tuple[list, dict[str, int]]:
-    """The pool without the tool-use examples that the rules of #80 leave out, and how many each rule left out."""
+    """The pool without the tool-use examples that the rules of #80 and #86 leave out, and how many each rule left out."""
     def per_token(e: dict[str, Any]) -> float:
         return _taught_chars(e) / max(e["metadata"]["tokens"], 1)
 
@@ -975,7 +995,9 @@ def _worth_their_size(pool: list[dict[str, Any]], cfg: dict[str, Any]) -> tuple[
     for e in pool:
         if e["metadata"]["slice"] not in TOOL_SLICES:
             continue
-        if cfg.get("tool_slices_need_thinking") and e["reasoning_effort"] == "off":
+        if not _teaches_thinking(e["metadata"].get("model"), cfg):
+            left[id(e)] = "thinking_not_taught"  # #86: such a model is language data, so its tool use is not taught either
+        elif cfg.get("tool_slices_need_thinking") and e["reasoning_effort"] == "off":
             left[id(e)] = "tool_without_thinking"
         elif per_token(e) < (cfg.get("min_taught_chars_per_token") or 0):
             left[id(e)] = "teaches_too_little"
@@ -1199,7 +1221,7 @@ def merge_examples(pool: list[dict[str, Any]], given: Iterable[dict[str, Any]], 
     """
     at = {_prompt_key(e): i for i, e in enumerate(pool)}
     merged = list(pool)
-    counts = dict.fromkeys(("replaced", "added", "duplicate", "over_cap", "invalid", "template_tag"), 0)
+    counts = dict.fromkeys(("replaced", "added", "duplicate", "over_cap", "invalid", "template_tag", "thinking_not_taught"), 0)
     taken: set[bytes] = set()
     denylist = [str(p).lower() for p in rules.get("global_model_denylist", [])]
     for e in given:
@@ -1218,6 +1240,10 @@ def merge_examples(pool: list[dict[str, Any]], given: Iterable[dict[str, Any]], 
         text = json.dumps(e["messages"], ensure_ascii=False)
         if CONTROL_RE.search(text) or TEMPLATE_TAG_RE.search(text):  # _clean() escapes these, but a given example skips it (#32)
             counts["template_tag"] += 1
+            continue
+        # _clean() removes this thinking, but a given example skips it (#86)
+        if any(m.get("reasoning_content") and not _teaches_thinking(m.get("model", model), rules["examples"]) for m in e["messages"]):
+            counts["thinking_not_taught"] += 1
             continue
         key = _prompt_key(e)
         if key in taken:

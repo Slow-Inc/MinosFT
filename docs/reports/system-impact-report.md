@@ -5,6 +5,15 @@
 > section per significant batch; keep entries terse + linkable. Write "not measured" / "N/A"
 > honestly — never fabricate numbers.
 
+## 2026-12-26 — Round 2g v3: thinking from Claude only, two redaction and ignore fixes (#86, #87, #88)
+
+- **The dataset to train on changed again.** `data/processed_r2g_v3`: 1,812 examples, 14,489,408 tokens, 3,942 taught turns (2,726 with thinking, all written by Claude). It replaces `data/processed_r2g_v2`.
+- **Thinking is taught from Claude only (#86, `6495c19`).** `examples.thinking_models` is `claude-*`. Gemini 4 is language data: 1,108 prose examples without tools and without thinking, 2.1% of the tokens. Its 477 tool-use examples of the pool are left out, so the real work recorded on Antigravity (22.1% of the tokens of v2) is no longer taught.
+- **The translations of Opus 5.5 / Sonnet thinking stay** (developer, 2026-12-26): 365 taught turns whose wording Gemini Neon wrote from Claude's Thai thinking.
+- **`02` redacts after a literal `\b` (#88, `6d38db1`)** and **`.gitignore` covers compressed exports and databases (#87, `8278a01`).** The normalized files under `data/interim/` were not rebuilt; the built set was scanned instead (user name 0, no token of a known format).
+- **Training moves off Colab.** No A100 80 GB or G4 was given on 2026-12-26; the developer chose RunPod and rents nothing before the set is final. Peak memory and speed at 32,768 tokens: **not measured**. Cost of a full run: **not known** until `seconds_per_token` is read.
+- **Tech debt:** the known limits of the rule of #86 and the Thai answer lengths (#89) are rows in `docs/OPEN-WORK-LEDGER.md`.
+
 ## 2026-12-26 — Round 2g v2: translation before the filter, selection by taught text, a name leak closed (#78–#81)
 
 - **The dataset to train on changed.** `data/processed_r2g_v2`: 1,939 examples, 18,598,310 tokens, 5,070 taught turns (3,974 with thinking). It replaces `data/processed_r2g`. Built from the branch `feat/80-dense-selection`; its code is on `main` since 2026-12-26 (PRs #76, #82, #83, `173c505`).

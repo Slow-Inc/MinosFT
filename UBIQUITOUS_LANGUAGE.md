@@ -39,9 +39,11 @@ as written — in code identifiers, PR descriptions, issue titles, and team conv
 | **Taught text per token** | Characters of the thinking, answer and calls (name and arguments) of an **Example**'s **Taught turns**, divided by its tokens (`min_taught_chars_per_token`, #80). | density |
 | **Session limit** | At most `max_examples_per_session` **Tool-use examples** of one session, the ones with the most **Taught text per token** (#80). Not the older share of tokens per session (`max_session_share`). | session cap, 6% cap |
 | **Protected model** | A model in `protected_models` (Fable 5.2, Opus 5.6, Opus 5.5): exempt from the per-prompt limit, the session share and the single-step cap, but under the **Session limit**. "Keep-All" in older notes means this, and no longer "every example is kept". | Keep-All |
-| **Reasoning anchor** | A short reasoning problem answered by Opus 5.6 without tools, kept so that base reasoning does not regress. `_slice()` counts it in the `trivial` slice (an answer without tools and without thinking), not in `reasoning`: 109 of the 144 are in `processed_r2g_v2`. | qwen4-self |
+| **Reasoning anchor** | A short reasoning problem answered by Opus 5.6 without tools, kept so that base reasoning does not regress. `_slice()` counts it in the `trivial` slice (an answer without tools and without thinking), not in `reasoning`: 108 of the 144 are in `processed_r2g_v3`. | qwen4-self |
 | **Collection** | A named group of teacher sessions by how they were produced: Underspecified, Awwwards, Frontend, Creativity, SWE-Bench-Real, the Fable benchmark, or real work (Claude and Antigravity). | benchmark (for real work) |
-| **Pool** | Every **Example** that `build_examples()` produced, before `assemble()` selects. The manifest's `left_out` counts what the #80 rules removed from it. | candidate set |
+| **Pool** | Every **Example** that `build_examples()` produced, before `assemble()` selects. The manifest's `left_out` counts what the rules of #80 and #86 removed from it. | candidate set |
+| **Thinking model** | A model in `thinking_models` (`claude-*`): the only models whose thinking is taught (#86). | reasoning teacher |
+| **Language data** | What a model outside `thinking_models` (Gemini 4) contributes: prose answers without tools, taught without thinking. Its **Tool-use examples** are left out of the set. | Gemini trajectories |
 
 ## Relationships
 
@@ -97,9 +99,11 @@ as written — in code identifiers, PR descriptions, issue titles, and team conv
 | **Taught text per token** | จำนวนตัวอักษรของ thinking, คำตอบ และคำสั่ง (ชื่อและ arguments) ใน **Taught turns** ของ **Example** หารด้วยจำนวน tokens ของมัน (`min_taught_chars_per_token`, #80) | density |
 | **Session limit** | **Tool-use examples** ของหนึ่ง session ไม่เกิน `max_examples_per_session` ตัว โดยเก็บตัวที่มี **Taught text per token** มากที่สุด (#80) ไม่ใช่สัดส่วน tokens ต่อ session แบบเดิม (`max_session_share`) | session cap, 6% cap |
 | **Protected model** | โมเดลใน `protected_models` (Fable 5.2, Opus 5.6, Opus 5.5): ได้รับยกเว้นจากเพดานต่อ prompt, สัดส่วนต่อ session และ single-step cap แต่อยู่ใต้ **Session limit** คำว่า "Keep-All" ในบันทึกเก่าหมายถึงสิ่งนี้ และไม่ได้หมายถึง "เก็บทุกตัวอย่าง" อีกแล้ว | Keep-All |
-| **Reasoning anchor** | โจทย์ reasoning สั้น ๆ ที่ Opus 5.6 ตอบโดยไม่ใช้ tool เก็บไว้เพื่อไม่ให้ reasoning พื้นฐานเสื่อม `_slice()` นับมันใน slice `trivial` (คำตอบที่ไม่มี tool และไม่มี thinking) ไม่ใช่ `reasoning`: 109 จาก 144 ข้ออยู่ใน `processed_r2g_v2` | qwen4-self |
+| **Reasoning anchor** | โจทย์ reasoning สั้น ๆ ที่ Opus 5.6 ตอบโดยไม่ใช้ tool เก็บไว้เพื่อไม่ให้ reasoning พื้นฐานเสื่อม `_slice()` นับมันใน slice `trivial` (คำตอบที่ไม่มี tool และไม่มี thinking) ไม่ใช่ `reasoning`: 108 จาก 144 ข้ออยู่ใน `processed_r2g_v3` | qwen4-self |
 | **Collection** | กลุ่มของ session ครูที่ตั้งชื่อตามวิธีที่มันถูกสร้าง: Underspecified, Awwwards, Frontend, Creativity, SWE-Bench-Real, Fable benchmark หรืองานจริง (Claude และ Antigravity) | benchmark (สำหรับงานจริง) |
-| **Pool** | **Example** ทุกตัวที่ `build_examples()` สร้าง ก่อนที่ `assemble()` จะคัดเลือก ค่า `left_out` ใน manifest นับสิ่งที่กฎของ #80 เอาออกจากมัน | candidate set |
+| **Pool** | **Example** ทุกตัวที่ `build_examples()` สร้าง ก่อนที่ `assemble()` จะคัดเลือก ค่า `left_out` ใน manifest นับสิ่งที่กฎของ #80 และ #86 เอาออกจากมัน | candidate set |
+| **Thinking model** | โมเดลใน `thinking_models` (`claude-*`): โมเดลกลุ่มเดียวที่ thinking ถูกสอน (#86) | reasoning teacher |
+| **Language data** | สิ่งที่โมเดลนอก `thinking_models` (Gemini 4) ให้กับชุด: คำตอบร้อยแก้วที่ไม่มี tool ซึ่งถูกสอนโดยไม่มี thinking ส่วน **Tool-use example** ของมันถูกตัดออกจากชุด | Gemini trajectories |
 
 ## ความสัมพันธ์
 
