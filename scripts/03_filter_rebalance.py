@@ -238,7 +238,7 @@ def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable
         text = SWARM_UI_LINK_RE.sub("", text)
     m = json.loads(text)
     if tokens + tags and m["role"] == "assistant":
-        m["failed"] = True  # its text is no longer what the teacher wrote
+        m.setdefault("failed", "template_tag")  # its text is no longer what the teacher wrote
     if m["role"] == "user":
         m["content"] = _request(m["content"])
     if m["role"] == "assistant" and isinstance(m.get("content"), str) and m["content"].lstrip().startswith("กำลัง"):
@@ -316,7 +316,7 @@ def _portable(messages: list[dict[str, Any]], source: str, rules: dict[str, Any]
                 calls.append(c)
             if not calls and not m["content"]:
                 continue
-            m = {k: v for k, v in m.items() if k != "tool_calls"} | ({"tool_calls": calls} if calls else {}) | ({"failed": True} if program else {})
+            m = {k: v for k, v in m.items() if k != "tool_calls"} | ({"tool_calls": calls} if calls else {}) | ({"failed": "harness_tool"} if program else {})
         kept.append(m)
     return kept
 
@@ -409,10 +409,12 @@ def _mark_weak_turns(window: list[dict[str, Any]], protected: Callable[[dict[str
             )
             restated_loop = _has_restated_paragraph(thinking)
             dumped = json.dumps(m, ensure_ascii=False)
-            if (blind or guessed or waits or handback or polling or internal_path or visual_claim
-                    or bloated_readonly or restated_loop
-                    or keys & last or MASK_RE.search(dumped) or FERNET_RE.search(dumped)):
-                m["failed"] = True
+            weak = {"blind_picture": blind, "guessed_path": guessed, "waiting": waits, "handback": handback, "polling": polling,
+                    "internal_path": internal_path, "visual_claim": visual_claim, "bloated_readonly": bloated_readonly,
+                    "restated_loop": restated_loop, "repeated_call": keys & last,
+                    "masked": MASK_RE.search(dumped) or FERNET_RE.search(dumped)}
+            if any(weak.values()):
+                m.setdefault("failed", next(reason for reason, found in weak.items() if found))
             # Blind applies only to the turn immediately reacting to a cleared image, not permanently to all later code turns.
             blind = False
             last = set() if m.get("failed") and not keys & last else keys  # to try a failed call again is not to repeat it
@@ -444,7 +446,7 @@ def _with_known_results(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         called.update(c["id"] for c in m.get("tool_calls") or [])
         if m["role"] != "tool" or m["tool_call_id"] in called:
             failed = any(c["id"] in broken for c in m.get("tool_calls") or [])
-            kept.append(m | {"failed": True} if failed else m)
+            kept.append({"failed": "bad_call"} | m if failed else m)
     return kept
 
 
@@ -537,7 +539,7 @@ def _mark_blind_edits(window: list[dict[str, Any]]) -> None:
     shown = ""
     for m in window:
         if any(old not in shown for old in _edited(m)):
-            m["failed"] = True
+            m.setdefault("failed", "blind_edit")
         shown += _shown(m)
 
 
@@ -604,18 +606,23 @@ def _mark_policy_breaks(messages: list[dict[str, Any]], source: str, rules: dict
             text = "\n".join(t for t in (m["content"], *reports) if isinstance(t, str) and t)
             if (norm.should_drop_thai_prose(source, text, rules, model=m.get("model", model))
                     or norm.has_cjk_leakage(f"{m.get('reasoning_content') or ''}\n{text}", prompt, rules)):
-                m = m | {"failed": True}
+                m = {"failed": "policy"} | m
         marked.append(m)
     return marked
 
 
-def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, catalog: Catalog | None = None) -> list[dict[str, Any]]:
+def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, catalog: Catalog | None = None,
+                   outcomes: Counter | None = None) -> list[dict[str, Any]]:
+    """The examples of one session. `outcomes` counts, by model, `taught` or the reason why not for each assistant turn (#75)."""
     cfg, meta = rules["examples"], record["metadata"]
     source_msgs = _with_known_results(_one_turn_each(_portable(record["messages"], meta["source"], rules)))
     source_msgs = _mark_policy_breaks(source_msgs, meta["source"], rules, meta["model"])
+    outcomes = Counter() if outcomes is None else outcomes
     if not source_msgs or meta.get("training_use") == "language_only" and (
             len(_request(source_msgs[0]["content"])) < cfg["min_anchor_chars"] or any(FLATTERY_RE.search(m["content"]) for m in source_msgs[1:])):
+        outcomes.update((m.get("model", meta["model"]), "not_a_task") for m in source_msgs if m["role"] == "assistant")
         return []
+    outcome = {k: "over_token_limit" for k, m in enumerate(source_msgs) if m["role"] == "assistant"}  # until a window shows it
     known = (catalog or {}).get(meta["source"]) if meta.get("training_use", "full") == "full" else None
     session = hashlib.sha256(source_msgs[0]["content"].encode()).hexdigest()[:16]
     use = meta.get("training_use", "full")
@@ -763,6 +770,9 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         _mark_blind_edits(window)
         _mark_weak_turns(window, protected)
 
+        for k, m in enumerate(window[led:], start):
+            if m["role"] == "assistant" and outcome[k] != "taught" and not trainable(m, "high"):
+                outcome[k] = m.get("failed") or ("policy" if m.get("context_only") else "no_thinking")
         while window:
             effort = "high" if any(trainable(m, "high") for m in window) else "off"
             while len(window) > led and not trainable(window[-1], effort):  # an untrained tail is dead weight
@@ -779,7 +789,9 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
                 m["train"] = trainable(m, effort)
         trained_turns = [m for m in window if m.get("train", False)]
         substantial = sum(len(json.dumps(m, ensure_ascii=False)) for m in trained_turns) >= 2000
+        here = {k: m["train"] for k, m in enumerate(window[led:], start) if m["role"] == "assistant"}
         if resumed and len(trained_turns) < cfg["min_resumed_turns"] and not any(map(protected, trained_turns)) and not substantial:
+            outcome.update((k, "too_few_turns") for k, train in here.items() if train)
             continue  # too little to teach for this resumed window; keep scanning later windows (#37)
         writers = Counter(m.get("model", meta["model"]) for m in trained_turns)
         model = writers.most_common(1)[0][0] if writers else meta["model"]
@@ -789,11 +801,12 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
                 m.pop(mark, None)
         tools = _tools(window, known)
         kind, tokens = _slice(window, use, rules, meta["source"]), count(window, tools, effort)
-        if kind == "trivial" and tokens > cfg["trivial_max_tokens"]:
-            continue
         first_user = next((m["content"] for m in window if m["role"] == "user"), "")
-        if SKIP_PROMPT_RE.search(first_user) or (meta["source"] == "qwen4-self" and TANK_PROMPT_RE.search(first_user)):
+        if (kind == "trivial" and tokens > cfg["trivial_max_tokens"] or SKIP_PROMPT_RE.search(first_user)
+                or meta["source"] == "qwen4-self" and TANK_PROMPT_RE.search(first_user)):
+            outcome.update((k, "not_a_task") for k, train in here.items() if train)
             continue
+        outcome.update((k, "taught") for k, train in here.items() if train)
         examples.append({
             "messages": window, "tools": tools, "reasoning_effort": effort,
             "metadata": {"source": meta["source"], "model": model, "session": session,
@@ -801,6 +814,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
                          "slice": kind,
                          "tokens": tokens},
         })
+    outcomes.update((source_msgs[k].get("model", meta["model"]), reason) for k, reason in outcome.items())
     return examples
 
 
@@ -1212,8 +1226,9 @@ def _start_worker(config: Path, tokenizer: Path, catalog: Catalog) -> None:
     _worker.update(rules=_rules(config), count=qwen4_counter(tokenizer), catalog=catalog)
 
 
-def _build_line(line: str) -> list[dict[str, Any]]:
-    return build_examples(json.loads(line), _worker["rules"], _worker["count"], _worker["catalog"])
+def _build_line(line: str) -> tuple[list[dict[str, Any]], Counter]:
+    outcomes: Counter = Counter()
+    return build_examples(json.loads(line), _worker["rules"], _worker["count"], _worker["catalog"], outcomes), outcomes
 
 
 def main() -> int:
@@ -1230,11 +1245,12 @@ def main() -> int:
     rules = load_rules(args.config)
 
     catalog = _catalog(args.inputs, rules["examples"]["declared_tools"], rules)
-    pool, seen = [], set()
+    pool, seen, outcomes = [], set(), Counter()
     with ProcessPoolExecutor(args.workers, initializer=_start_worker, initargs=(args.config, args.tokenizer, catalog)) as workers:
         for path in args.inputs:
             with path.open(encoding="utf-8") as f:
-                for examples in workers.map(_build_line, f, chunksize=1):
+                for examples, counted in workers.map(_build_line, f, chunksize=1):
+                    outcomes.update(counted)
                     for e in examples:
                         key = hashlib.sha256(json.dumps(e["messages"], sort_keys=True).encode()).digest()
                         if key not in seen:
@@ -1255,7 +1271,10 @@ def main() -> int:
     if example_counts is not None:
         manifest["examples_input"] = example_counts
     manifest["inputs"] = describe_inputs(args.inputs, args.examples)
-    manifest.update(available=available, trained_turns=sum(turns), untrained_turns=len(turns) - sum(turns),
+    turn_outcomes: dict[str, dict[str, int]] = defaultdict(dict)
+    for (model, reason), n in outcomes.most_common():
+        turn_outcomes[model][reason] = n
+    manifest.update(turn_outcomes=turn_outcomes, available=available, trained_turns=sum(turns), untrained_turns=len(turns) - sum(turns),
                     effort=dict(Counter(e["reasoning_effort"] for e in train)),
                     rules_sha256=hashlib.sha256(args.config.read_bytes()).hexdigest())
     args.out.mkdir(parents=True, exist_ok=True)

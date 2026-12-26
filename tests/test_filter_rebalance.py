@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -861,6 +862,34 @@ def test_a_context_only_turn_of_the_log_is_shown_and_not_taught(rules):
     [ex] = build(record(*msgs), rules)
     assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [False, True, True]
     assert ex["messages"][2]["content"] == "made it" and not any("context_only" in m for m in ex["messages"])
+
+
+def outcomes_of(rec, rules):
+    outcomes = Counter()
+    fr.build_examples(rec, rules, count, outcomes=outcomes)
+    return outcomes
+
+
+def test_every_turn_of_a_record_has_one_outcome(rules):
+    """Each leak of #72-#74 stayed unseen because no count said which turns are left out, or why (#75)."""
+    rules["examples"]["max_tokens"] = 600
+    rec = record(user(), call(0), result(0), named(1, "Read", file_path="src/never_named.py"), result(1), named(2, "Bash", think="", command="make"), result(2),
+                 say("สวัสดีครับ", "greet"), user("now please list all the files here"), named(3, "Bash", command="ls") | {"model": "claude-fable-5-2"}, result(3),
+                 say("w " * 700, "long"))
+    assert outcomes_of(rec, rules) == {("m", "taught"): 1, ("m", "guessed_path"): 1, ("m", "no_thinking"): 1, ("m", "policy"): 1,
+                                       ("claude-fable-5-2", "taught"): 1, ("m", "over_token_limit"): 1}
+
+
+def test_a_turn_shown_in_two_examples_is_counted_once(rules):
+    rules["examples"].update(max_tokens=700, keep_results=2)
+    rec = record(user(), *steps(40, text="word " * 90))
+    assert len(build(rec, rules)) > 1
+    assert sum(outcomes_of(rec, rules).values()) == 40
+
+
+def test_a_record_that_gives_no_example_still_has_its_outcomes(rules):
+    rec = record(user("why so?"), say("because of the plan"), use="language_only", source="antigravity")
+    assert outcomes_of(rec, rules) == {("m", "not_a_task"): 1}
 
 
 def test_opus_5_5_is_a_protected_teacher_without_the_right_to_write_thai(rules):
