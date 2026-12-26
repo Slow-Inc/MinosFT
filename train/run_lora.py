@@ -34,7 +34,7 @@ from transformers import AutoImageProcessor, Trainer, TrainerCallback, TrainingA
 from transformers.trainer_utils import get_last_checkpoint
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from chat_mask import ADAPTER_MODULES, IGNORE, adapters, encode, epochs_that_fit, load_tokenizer, picture_faults, picture_types  # noqa: E402
+from chat_mask import ADAPTER_MODULES, IGNORE, adapters, encode, epochs_that_fit, load_tokenizer, offload_layers, picture_faults, picture_types  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--data", type=Path, required=True)
@@ -58,6 +58,8 @@ ap.add_argument("--label-head", type=int, help="teach only this many tokens at t
 ap.add_argument("--shell-head", type=int, default=384, help="that limit for the calls of shell tools only; a Write or an Edit is taught whole")
 ap.add_argument("--verify-export", action="store_true", help="export the adapter after a --max-steps run too, so that a failure costs minutes")
 ap.add_argument("--context-thinking", nargs="*", default=[], help="sources whose thinking is context and is not taught")
+ap.add_argument("--offload-layers", type=offload_layers, default="auto",
+                help="decoder layers kept in host RAM and swapped onto the card; 0 on a 48 GB card (2.7 ms a token, against 4.2 with auto)")
 ap.add_argument("--resume", action="store_true")
 args = ap.parse_args()
 args.out.mkdir(parents=True, exist_ok=True)
@@ -126,7 +128,7 @@ save(examples=len(train), tokens=sum(len(r["input_ids"]) for r in train),
      first_picture_batch=with_pictures and {k: list(v.shape) for k, v in collate([with_pictures]).items()})
 
 assert torch.cuda.is_bf16_supported(including_emulation=False), "fp16 skipped every step at 1,024 tokens on the T4"
-model, tok = FastVisionModel.from_pretrained(model_name=args.model, load_in_4bit=True, offload_layers="auto", max_seq_length=args.max_tokens)
+model, tok = FastVisionModel.from_pretrained(model_name=args.model, load_in_4bit=True, offload_layers=args.offload_layers, max_seq_length=args.max_tokens)
 model = FastVisionModel.get_peft_model(
     model, r=args.rank, lora_alpha=args.rank, lora_dropout=0, bias="none", random_state=3407, target_modules=list(ADAPTER_MODULES),
     finetune_vision_layers=False, finetune_language_layers=True, finetune_attention_modules=True, finetune_mlp_modules=True,

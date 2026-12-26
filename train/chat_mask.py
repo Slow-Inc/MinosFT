@@ -92,6 +92,15 @@ def epochs_that_fit(minutes: float, seconds_per_token: float, tokens: int, most:
     return min(most, round(60 * minutes / (seconds_per_token * tokens), 2))
 
 
+def offload_layers(text: str) -> int | str:
+    """`--offload-layers`: how many decoder layers unsloth keeps in host RAM and swaps onto the card, or "auto" for its own plan."""
+    if text == "auto":
+        return text
+    if not text.isdecimal():
+        raise ValueError(f"--offload-layers is a layer count or auto, not {text!r}")
+    return int(text)
+
+
 SHELL_TOOLS = ("Bash", "bash", "PowerShell", "pwsh", "exec_command", "shell_command", "run_command")
 
 

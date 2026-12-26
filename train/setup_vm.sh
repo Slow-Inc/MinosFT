@@ -7,6 +7,8 @@
 set -euo pipefail
 WORK=${WORK:-/workspace}; OUT=${OUT:-$WORK/setup_out}; MODEL=${MODEL:-unsloth/Qwen4-35B-A3B-unsloth-bnb-4bit}
 export HF_HOME=${HF_HOME:-$WORK/hf}  # 42 GiB of weights: not on the small system disk
+# An SSH shell has none of the container's variables, and pip refuses the system Python of Ubuntu 24.04 without this one.
+export PIP_BREAK_SYSTEM_PACKAGES=1
 mkdir -p "$OUT"
 python -c "import sys; assert sys.version_info >= (3, 11), 'transformers 5.27 needs Python 3.11 or newer: ' + sys.version"
 if [ -n "${DATA_REPO:-}" ]; then  # in the first second: a token that cannot read the set must not cost an install and a download
@@ -32,4 +34,5 @@ if os.environ.get("DATA_REPO"):
     snapshot_download(os.environ["DATA_REPO"], repo_type="dataset", allow_patterns="v4/*", local_dir="$WORK/data")
 t=time.time(); snapshot_download("$MODEL"); print("download_s", round(time.time()-t))
 PY
-echo "Before train/run_lora.py, in the shell that runs it:  export HF_HOME=$HF_HOME"
+# The export of the adapter installs gguf with pip, so the run needs the second variable too.
+echo "Before train/run_lora.py, in the shell that runs it:  export HF_HOME=$HF_HOME PIP_BREAK_SYSTEM_PACKAGES=1"
