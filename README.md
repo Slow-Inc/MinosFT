@@ -26,7 +26,7 @@ LoRA SFT / Post-Training (และ conditional Stage 2 DPO/ORPO) pipeline ส�
    - ข้อความตอบกลับและ `<think>` ในงานภาษาไทยและภาษาอังกฤษต้องไม่มีตัวอักษรจีน/เกาหลี/ญี่ปุ่น (CJK + Hangul + Kana) หลุดปนเข้ามา
    - **นโยบายแหล่งภาษา (Prose Source Policy — ไทย + อังกฤษ):** จัดลำดับคุณภาพภาษาเป็น **Tier 1 (อันดับ 1 — เหนือกว่า Gemini 4):** **`Fable 5.2`** (ตอบเคลียร์ ตรงประเด็น ไม่ติดอวยและไม่แข็ง) → **Tier 2 (เทียบเท่ากัน):** **`Opus 5.6`** ≈ **`Gemini 4 Neon` / `Gemini 4 Carbon`** *(Carbon เฉพาะ prose/trivial; Carbon thinking สงวนไว้สำหรับ complex planning เท่านั้น)* → **Tier 3:** `Gemini 4 Helium` > `Hydrogen` และยังคงคัด Thai prose จาก `Opus 5.5`, `Sonnet 5.6`, Claude รุ่นเก่าออก (`<think>` ที่มีภาษาไทยของ `Fable 5.2` / `Opus 5.6` ถูกสอนตามที่เขียน ส่วนของ `Opus 5.5` / Sonnet ถูกแทนด้วยคำแปลอังกฤษกระชับจาก `scripts/05_translate_claude_thinking.py` `apply` ก่อนเข้า `03`, `#78`)
 5. **No Regression on Base Reasoning**
-   - คงความสามารถ reasoning พื้นฐานของ `Qwen4-35B-A3B` ด้วย **conservative LoRA** + **Pure Reasoning Anchor (`144` ข้อที่ `Opus 5.6` เขียนใหม่แทน `qwen4-self`; ถูกเลือกเข้า `processed_r2g_v2` `109` ข้อ โดยนับอยู่ใน slice `trivial` เพราะเป็นคำตอบสั้นไม่มี tool)** + **Stochastic Q8_0 GGUF merge**
+   - คงความสามารถ reasoning พื้นฐานของ `Qwen4-35B-A3B` ด้วย **conservative LoRA** + **Pure Reasoning Anchor (`144` ข้อที่ `Opus 5.6` เขียนใหม่แทน `qwen4-self`; ถูกเลือกเข้า `processed_r2g_v2` `109` ข้อ โดยนับอยู่ใน slice `trivial` เพราะเป็นคำตอบที่ไม่มี tool และไม่มี `<think>`)** + **Stochastic Q8_0 GGUF merge**
 
 ---
 
@@ -182,12 +182,12 @@ MinosFT/
 ## 6. สถานะและ Roadmap (อัปเดต 2026-12-26)
 
 - [x] กำหนด 5 Core Goals และ 12 นิสัยเสียของ Open-Weight Model ที่แก้ด้วย Post-Training (`Qwen4-35B-A3B`)
-- [x] สร้าง `configs/filter_rules.yaml`, `scripts/01_audit_logs.py`, `scripts/02_redact_normalize.py`, `scripts/03_filter_rebalance.py`, `scripts/05_translate_claude_thinking.py`, `scripts/ge_batch_runner.py` และ `scripts/bench_runner/` (PR `#3`–`#71` merge แล้ว; `#76`, `#82`, `#83` เปิดอยู่ — **`417 passed, 1 skipped`** บนปลาย stack)
+- [x] สร้าง `configs/filter_rules.yaml`, `scripts/01_audit_logs.py`, `scripts/02_redact_normalize.py`, `scripts/03_filter_rebalance.py`, `scripts/05_translate_claude_thinking.py`, `scripts/ge_batch_runner.py` และ `scripts/bench_runner/` (PR `#3`–`#83` merge แล้ว — **`417 passed, 1 skipped`** บน `main` ที่ `173c505`)
 - [x] ตัด GPT (`codex`, `opencode`, `gpt-*`) 100%, ดัน `Opus 5.6` = `Fable 5.2` (Co-Tier 1 `2.0`, Keep-All), เปิด Thai prose ระดับโมเดล, แก้ `_has_restated_paragraph` สำหรับ `showThinkingSummaries` ยาว, และแก้ `#40` per-prompt cap + split isolation (PR `#58`)
 - [x] แปล Claude Thai `<think>` ครบ `2,211/2,211`, เก็บ `Gemini 4 Neon` EN prose v2 (`265` ข้อ), เก็บ `Fable 5.2` High (`42+` งาน), และเขียน `Opus 5.6` Pure Reasoning Anchor ครบ `144/144` ข้อ (0 rejected)
 - [x] สร้าง Q4 GGUF Colab probe + stochastic Q8_0 merge (`#12` / PR `#17`) และ 8-criteria eval + `build` tasks (`#16`, `#51`)
 - [x] ปิดคิวเก็บ `Opus 5.6` `xHigh` (`u01`–`u20`, `a01`–`a14`, `o06`–`o35`, `c01`–`c30`) และ build `data/processed_r2g_v2` (2026-12-26, `#78`–`#81`: `1,939` examples, `18.6M` tokens)
-- [ ] วัดหน่วยความจำและความเร็วที่ `--max-tokens 32768` บน Colab A100 80 GB (`--max-steps`) และ merge PR `#76`, `#82`, `#83`
+- [ ] วัดหน่วยความจำและความเร็วที่ `--max-tokens 32768` บน Colab A100 80 GB (`--max-steps`)
 - [ ] เทรน Round 2g LoRA บน Colab A100 80 GB (`data/processed_r2g_v2`, `--max-tokens 32768`) และประเมิน A/B เทียบ Base `Qwen4-35B-A3B` บน `eval/harness_eval.py` (8 เกณฑ์) + Holdout Eval (`01-VOID`, `07-NOCTURNE`, `Bug Hunt Benchmark`)
 - [ ] พิจารณา Stage 2 DPO/ORPO เฉพาะกรณีผลประเมินหลัง Round 2g ยังพบ overthinking loop หรือ failure mode เฉพาะจุด
 

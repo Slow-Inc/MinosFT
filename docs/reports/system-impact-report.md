@@ -7,7 +7,7 @@
 
 ## 2026-12-26 — Round 2g v2: translation before the filter, selection by taught text, a name leak closed (#78–#81)
 
-- **The dataset to train on changed.** `data/processed_r2g_v2`: 1,939 examples, 18,598,310 tokens, 5,070 taught turns (3,974 with thinking). It replaces `data/processed_r2g`. Built from the branch `feat/80-dense-selection`, not yet on `main` (PRs #76, #82, #83).
+- **The dataset to train on changed.** `data/processed_r2g_v2`: 1,939 examples, 18,598,310 tokens, 5,070 taught turns (3,974 with thinking). It replaces `data/processed_r2g`. Built from the branch `feat/80-dense-selection`; its code is on `main` since 2026-12-26 (PRs #76, #82, #83, `173c505`).
 - **Stored translations are applied before `03` judges a session (#78, `8e1a99a`).** `05_translate_claude_thinking.py apply` replaces only the Thai thinking that `03` would blank (Opus 5.5 / Sonnet). Thai thinking of Fable 5.2 / Opus 5.6 is taught as written.
 - **A short answer is judged without its tool declarations (#79, `14e6489`).** The 144 Opus 5.6 anchors reach the pool again; 109 are selected, in the `trivial` slice.
 - **A tool-use example is selected by what it teaches for its size (#80, `7d338c0`, `44a0062`).** Thinking required, at least 0.3 taught characters per token, the best 10 per session, for every model. The first build of the day was 44.3M tokens with 45% in seven sessions; now the largest session is 1.6% and the seven largest 11%.

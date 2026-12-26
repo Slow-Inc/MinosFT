@@ -7,7 +7,7 @@ description: Revised teacher & language hierarchy (2026-12-25): Fable 5.2 is #1 
 # Revised Teacher & Language Priority Hierarchy (2026-12-25)
 
 > **Current state (2026-12-26, after the Round 2g v2 build).** This note is the record of 2026-12-25; where it and the lines below differ, the lines below are current.
-> - **"Keep-All" no longer means every example is kept.** Since #80 a tool-use example needs thinking and 0.3 taught characters per token, and a session keeps its best 10, for every model. Fable 5.2, Opus 5.6 and Opus 5.5 stay exempt from the per-prompt limit, the session share and the single-step cap only.
+> - **"Keep-All" no longer means every example is kept.** Since #80 a tool-use example needs thinking and 0.3 taught characters per token, and a session keeps its best 10, for every model. Fable 5.2, Opus 5.6 and Opus 5.5 stay exempt from the per-prompt limit, the session share, the single-step cap, the length cap on thinking before a read-only call and `min_resumed_turns`.
 > - **`examples.max_tokens` is 32,768** (PR #65), so the checks "verify … survive `max_tokens: 16,384`" below are done.
 > - **The paraphrase-loop worry about `showThinkingSummaries` is settled** by #72 (a short thought counts as 1,000 characters).
 > - **Thai in thinking:** in `data/processed_r2g_v2`, 352 of the 3,974 taught turns with thinking hold Thai (Fable 5.2 34, Opus 5.6 318). The figure "858 of 6,632" below is the first build of the day, before #80.
