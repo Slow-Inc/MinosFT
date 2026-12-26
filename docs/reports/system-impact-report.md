@@ -8,6 +8,7 @@
 ## 2026-12-26 — Round 2g v3: thinking from Claude only, two redaction and ignore fixes (#86, #87, #88)
 
 - **The dataset to train on changed again.** `data/processed_r2g_v3`: 1,812 examples, 14,489,408 tokens, 3,942 taught turns (2,726 with thinking, all written by Claude). It replaces `data/processed_r2g_v2`.
+- **And once more the same day (#93).** `data/processed_r2g_v3_1` is v3 without the progress lines of thinking summaries: 14,482,740 tokens, the same example and turn counts. `03` now removes such lines from the thinking of every assistant turn, taught or context. The comparison with v2 (#91) is dropped.
 - **Thinking is taught from Claude only (#86, `6495c19`).** `examples.thinking_models` is `claude-*`. Gemini 4 is language data: 1,108 prose examples without tools and without thinking, 2.1% of the tokens. Its 477 tool-use examples of the pool are left out, so the real work recorded on Antigravity (22.1% of the tokens of v2) is no longer taught.
 - **The translations of Opus 5.5 / Sonnet thinking stay** (developer, 2026-12-26): 365 taught turns whose wording Gemini Neon wrote from Claude's Thai thinking.
 - **`02` redacts after a literal `\b` (#88, `6d38db1`)** and **`.gitignore` covers compressed exports and databases (#87, `8278a01`).** The normalized files under `data/interim/` were not rebuilt; the built set was scanned instead (user name 0, no token of a known format).

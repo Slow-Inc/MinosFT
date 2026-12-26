@@ -287,6 +287,29 @@ def test_headline_only_thinking_counts_as_missing(rules):
     assert ex["reasoning_effort"] == "off" and ex["messages"][1]["reasoning_content"] == ""
 
 
+def test_progress_lines_of_a_thinking_summary_are_removed_and_the_thoughts_kept(rules):
+    """Claude Code's thinking summaries put such lines between the thoughts of a long write; they are not reasoning (#93)."""
+    think = ("The parser drops the last row, so read it first.\n\nStill writing the code...\n\nWriting the test file\u2026\n\n"
+             "Still working on the layout section...\n\nStill writing index.html...\n\nThen run the suite.")
+    [ex] = build(record(user(), call(0, think=think), result(0), say("done")), rules)
+    assert ex["messages"][1]["reasoning_content"] == "The parser drops the last row, so read it first.\n\nThen run the suite."
+
+
+def test_a_thought_that_starts_like_a_progress_line_is_kept(rules):
+    think = ("Still failing after the fix, so the cause is elsewhere.\n\nStill need to check the parser...\n\n"
+             "Writing to a.py first. Then the test...\n\nStill writing the code. Almost done...\n\nStill writing this by hand is slow; use the helper.")
+    [ex] = build(record(user(), call(0, think=think), result(0), say("done")), rules)
+    assert ex["messages"][1]["reasoning_content"] == think
+
+
+@pytest.mark.parametrize("think", ["Still writing the code...\n\nStill writing the styles...",
+                                   "**Building the page**\n\nStill writing the code..."])
+def test_thinking_of_progress_lines_only_counts_as_missing(rules, think):
+    """Also under a headline, which by itself counts as missing."""
+    [ex] = build(record(user(), call(0, think=think), result(0), say("done")), rules)
+    assert ex["reasoning_effort"] == "off" and ex["messages"][1]["reasoning_content"] == ""
+
+
 def test_long_answer_without_tools_or_thinking_is_not_trivial(rules):
     rules["examples"].update(max_tokens=500, trivial_max_tokens=50)
     assert build(record(user(), say("word " * 100)), rules) == []

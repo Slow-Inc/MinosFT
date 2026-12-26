@@ -6,7 +6,7 @@ type: project
 
 # Thinking from Claude only — Gemini 4 is language data
 
-Decided by the developer, 2026-12-26. Implemented in #86; the set built with it is `data/processed_r2g_v3`.
+Decided by the developer, 2026-12-26. Implemented in #86; the set built with it is `data/processed_r2g_v3`. The set to train on is `data/processed_r2g_v3_1`: the same set without the progress lines of thinking summaries (#93).
 
 ## The rule
 - **No reasoning from any teacher but Claude.** `examples.thinking_models` in `configs/filter_rules.yaml` is `claude-*`.

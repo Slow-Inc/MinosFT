@@ -63,6 +63,10 @@ PERSONAL_RES = ((re.compile(r"(?:(?<=\\n)|(?<=\\r)|(?<=\\t)|(?<![\\\w.+-]))(?!(?
                 (re.compile(r"(?<![A-Za-z0-9])(?:(?-i:DESKTOP-[A-Z0-9]{7})|DESKTOP-(?=[A-Z]*[0-9])[A-Z0-9]{7})(?![A-Za-z0-9])",
                             re.IGNORECASE), "<HOST>"))  # in lower case only with a digit: `desktop-contact` is a file name (#72)
 HEADLINES_RE = re.compile(r"(?:\s*\*\*[^*\n]+\*\*\s*)+")  # Codex logs only the titles of its thinking
+# A progress line that Claude Code's thinking summaries put between the thoughts of a long write: one sentence,
+# "Still <verb>ing ..." or "Writing ...", that ends in an ellipsis. All 849 such lines of the pool had this form (#93).
+# The blank lines after it go with it
+PROGRESS_LINE_RE = re.compile(r"^(?:Still \w+ing|Writing)\b(?:(?![.!?][ \t])[^\n])*(?:\.\.\.|\u2026)[ \t]*(?:\n+|\Z)", re.MULTILINE)
 STAMP_RE = re.compile(r"(?:(?:Created|Completed) At: \S+\s*\n)+")  # Antigravity puts it above every tool result
 BLOCK_JOIN_RE = re.compile(r"""['"]\}, \{'type': 'input_text', 'text': ['"]""")
 # The redactor's path masks are not something a model should learn to type, so they become ordinary paths
@@ -255,6 +259,8 @@ def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable
         if trimmed.strip():
             m["content"] = trimmed
     thinking = m.get("reasoning_content") or ""
+    if m["role"] == "assistant" and PROGRESS_LINE_RE.search(thinking):
+        thinking = m["reasoning_content"] = PROGRESS_LINE_RE.sub("", thinking).rstrip()
     writer = m.get("model", model)
     if m["role"] == "assistant" and (not _teaches_thinking(writer, rules["examples"]) or HEADLINES_RE.fullmatch(thinking)
                                      or norm.should_drop_thai_prose(source, thinking, rules, model=writer)):

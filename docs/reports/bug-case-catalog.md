@@ -10,6 +10,7 @@
 | 1 | [Claude dedup dropped thinking and parallel calls (#6)](#1-claude-dedup-dropped-thinking-and-parallel-calls-6) | A fixture that models an assumed log format cannot catch a bug in that assumption |
 | 2 | [Nearest-step Q8_0 merge dropped the first trained adapter (#12)](#2-nearest-step-q8_0-merge-dropped-the-first-trained-adapter-12) | A test whose input is larger than the quantization step cannot see a step-sized update disappear |
 | 3 | [A private name survived inside a leak scanner's own pattern (#81)](#3-a-private-name-survived-inside-a-leak-scanners-own-pattern-81) | A word-boundary rule on escaped text reads the escape letter as part of the word |
+| 4 | [The same redaction gap stayed open in the stage before (#88)](#4-the-same-redaction-gap-stayed-open-in-the-stage-before-88) | A fix made where the bug was seen leaves every other copy of the same list as it was |
 
 ## 1. Claude dedup dropped thinking and parallel calls (#6)
 
@@ -34,3 +35,11 @@
 - **Fix:** `c9e7570` adds `b` to the escapes the rule accepts before a short name, and the name was added to the local names file.
 - **Validation:** `test_a_short_private_name_inside_a_pattern_is_replaced` failed before the fix (the name was still in the output) and passes after it; with the character class changed back the test fails again. After a rebuild, a scan of the set for every listed name without word boundaries gives 0 hits.
 - **Lesson:** scan the built set for each private name as a plain substring, not with the rule that did the replacing: a check that shares the rule's blind spot cannot see what the rule missed. The residual gaps (a name glued to a letter or digit, other escapes) are a row in `docs/OPEN-WORK-LEDGER.md`.
+
+## 4. The same redaction gap stayed open in the stage before (#88)
+
+- **Symptom:** none in a run. A fact check of a document found that `scripts/02_redact_normalize.py` did not replace the OS user name, a token or an email right after the `\b` of a quoted regular expression, although the document said it did.
+- **Root cause:** the start shared by five rules of `02` accepted the escapes `\n`, `\r`, `\t` and `\uXXXX` before a value and not `\b`. Case 3 had fixed this in `03` two commits of work earlier; `02` keeps its own copy of the list of escapes, and that copy was not changed.
+- **Fix:** `6d38db1` adds `b` to the list in `02` (pull request #90).
+- **Validation:** `test_a_name_or_a_token_right_after_a_literal_backslash_b_is_redacted` failed first with the name in place and 0 hits. The built set `data/processed_r2g_v3` holds the user name 0 times and no token of a known format. The normalized files were not rebuilt.
+- **Lesson:** after fixing a list in one place, search for the same list in the others (`rg 'nrt' scripts/` shows both). Full record: `2026-12-26-redaction-after-word-boundary-escape.md`.
