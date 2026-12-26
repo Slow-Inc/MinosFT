@@ -70,11 +70,11 @@ RunPod, one A40 (46,068 MiB), a memory limit of 50 GB, image `runpod/pytorch:3.1
 
 Not explained: the evaluation loss of the same two examples differs between the two modes (1.1326 and 1.0939) while the training losses are equal to sixteen digits. Not measured: any value between 0 and 20 layers in host RAM; a second card model; the full evaluation of 81 examples; whether the peak of 43.81 GiB returns later in a run.
 
-What a full run costs on this card, from these numbers: 13,525,125 tokens at 0.00272 s are 10.2 hours an epoch; an evaluation of the 81 validation examples (about a third of 2.89M tokens at the 0.82 ms of the probe) is about 13 minutes, and one epoch has ten of them (before, every 50 of 418 steps, after), 2.2 hours. So about 12.4 hours and 7.6 USD an epoch at 0.61 USD an hour.
+**Withdrawn on 2026-12-27:** the second step of a probe still compiles, so 0.00272 and 0.00417 in the table are compile times and no speeds, and the estimate of this paragraph does not hold. An H100 NVL gave 0.00278 for the same step and then trained at 0.00037 s a token (`docs/reports/2026-12-27-round-2g-run-h100-nvl.md`, #106). The speed of the A40 was never measured. As written on 2026-12-26: what a full run costs on this card, from these numbers: 13,525,125 tokens at 0.00272 s are 10.2 hours an epoch; an evaluation of the 81 validation examples (about a third of 2.89M tokens at the 0.82 ms of the probe) is about 13 minutes, and one epoch has ten of them (before, every 50 of 418 steps, after), 2.2 hours. So about 12.4 hours and 7.6 USD an epoch at 0.61 USD an hour.
 
 ## Action items
 
-- The probe of #100 ran on 2026-12-26 (section above). The full run is the developer's decision: one epoch fits the credit, two do not. Ledger, row of the Round 2g run.
+- The probe of #100 ran on 2026-12-26 (section above). The full run was done on 2026-12-26 on an H100 NVL: `docs/reports/2026-12-27-round-2g-run-h100-nvl.md`.
 - `git log` in a background job of a terminal stops the job (its pager reads the terminal): `git --no-pager` on a machine.
 - `unsloth install-kernels` reports nothing when it skips a kernel, so a slow `seconds_per_token` in the probe is the only sign of one that is missing.
 - unsloth and unsloth_zoo come from the head of their repositories, so two installs can differ. `freeze.txt` records the commits; the full run uses the machine of the probe or those commits. Ledger, row of #100.
