@@ -1488,13 +1488,16 @@ def describe_inputs(sessions: list[Path], examples: list[Path]) -> list[dict[str
     return [one(p, "sessions") for p in sessions] + [one(p, "examples") for p in examples]
 
 
-def describe_code() -> dict[str, Any]:
-    """The commit of the code that builds a set, and whether a tracked file differed from it (#99); None where git cannot say."""
+CODE_FOLDERS = ("scripts", "configs", "train")  # what builds a set: the stages, their rules, and the trainer's count of a picture
+
+
+def describe_code(root: Path = ROOT) -> dict[str, Any]:
+    """The commit of the code that builds a set, and whether a tracked file of CODE_FOLDERS differed from it (#99); None where git cannot say."""
     def git(*args: str) -> str:
-        return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, check=False).stdout.strip()
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False).stdout.strip()
     try:
         commit = git("rev-parse", "HEAD") or None
-        return {"code_commit": commit, "code_dirty": bool(git("status", "--porcelain", "--untracked-files=no")) if commit else None}
+        return {"code_commit": commit, "code_dirty": bool(git("status", "--porcelain", "--untracked-files=no", "--", *CODE_FOLDERS)) if commit else None}
     except OSError:  # no git on this machine: the set is still built
         return {"code_commit": None, "code_dirty": None}
 

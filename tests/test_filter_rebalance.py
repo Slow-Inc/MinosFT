@@ -1017,6 +1017,22 @@ def test_the_manifest_holds_the_outcomes_per_model(rules, tmp_path, monkeypatch)
     assert manifest["code_commit"] == head and len(head) == 40 and manifest["code_dirty"] in (True, False)
 
 
+def test_only_a_changed_file_of_the_code_that_builds_a_set_makes_it_dirty(tmp_path):
+    """A note of the memory vault that differs from its commit says nothing about the set (#99)."""
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.com", *args], check=True, capture_output=True)
+    for name in ("scripts/build.py", "docs/note.md"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text("one\n", encoding="utf-8")
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-q", "-m", "first")
+    (tmp_path / "docs/note.md").write_text("two\n", encoding="utf-8")
+    assert fr.describe_code(tmp_path)["code_dirty"] is False
+    (tmp_path / "scripts/build.py").write_text("two\n", encoding="utf-8")
+    assert fr.describe_code(tmp_path)["code_dirty"] is True
+
+
 def test_a_build_on_a_machine_without_git_still_writes_its_manifest(monkeypatch):
     def no_git(*_args, **_kwargs):
         raise FileNotFoundError("git")
