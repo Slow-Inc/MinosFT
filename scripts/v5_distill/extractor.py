@@ -129,6 +129,11 @@ def _extract_opus55_long_horizon(
     max_session_turns: int = 70,
     max_bash_ratio: float = 0.70,
     max_cuda_share: float = 0.55,
+    exclude_sessions: set[str] | None = None,
+    min_edits: int = 0,
+    rank_by_roi: bool = False,
+    source_batch: str = "v5_1_star_backfill",
+    scope_label: str = "opus55_long_horizon",
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Whole-session structured-Edit selector for zero-thinking Opus 5.5 coding sessions.
 
@@ -175,6 +180,8 @@ def _extract_opus55_long_horizon(
                 continue
 
             sid = compute_session_id(msgs)
+            if exclude_sessions and sid in exclude_sessions:
+                continue
             if sid in val_s:
                 sessions_held_out_val += 1
                 continue
@@ -202,10 +209,13 @@ def _extract_opus55_long_horizon(
             is_underspec = 0 < len(first_user) < 300
 
             ew_calls = 0
+            edit_calls = 0
+            grep_calls = 0
             bash_calls = 0
             bash_file_hacks = 0
             tot_tool_calls = 0
             edited_files: set[str] = set()
+            repo_counts: dict[str, int] = {}
             for m in assts:
                 for tc in m.get("tool_calls") or []:
                     if not isinstance(tc, dict):
@@ -214,23 +224,31 @@ def _extract_opus55_long_horizon(
                     tot_tool_calls += 1
                     args = (tc.get("function") or {}).get("arguments")
                     arg_str = json.dumps(args, ensure_ascii=False) if isinstance(args, dict) else str(args or "")
+                    for repo_name in re.findall(r"<REPO>/([^/\\\"\s;]+)", arg_str):
+                        repo_counts[repo_name] = repo_counts.get(repo_name, 0) + 1
                     if fn in WRITE_TOOLS:
                         ew_calls += 1
+                        if fn in EDIT_ONLY_TOOLS:
+                            edit_calls += 1
                         for fp in _extract_target_file_paths([tc], WRITE_TOOLS):
                             edited_files.add(fp)
+                    elif fn in ("Grep", "Glob", "grep", "glob"):
+                        grep_calls += 1
                     elif fn in ("Bash", "PowerShell", "bash"):
                         bash_calls += 1
                         if BASH_FILE_HACK_RE.search(arg_str):
                             bash_file_hacks += 1
 
             # Filter 2: Structured Edit discipline (no bash-heavy or sed/python-c file-hack sessions)
-            if ew_calls < 2:
+            if ew_calls < 2 or edit_calls < min_edits:
                 continue
             if bash_file_hacks >= ew_calls:
                 continue
             bash_ratio = bash_calls / max(1, tot_tool_calls)
             if bash_ratio > max_bash_ratio:
                 continue
+            dominant_repo = max(repo_counts.items(), key=lambda kv: kv[1])[0] if repo_counts else "unknown"
+            is_mip_repo = dominant_repo.lower().startswith("mip-research")
 
             # Collect ALL working turns from Turn 1 -> End of this whole session (0 empty prefix gaps!)
             whole_turns: list[dict[str, Any]] = []
@@ -307,7 +325,7 @@ def _extract_opus55_long_horizon(
                         "is_cuda_domain": is_cuda_domain,
                         "prompt_thai": prompt_thai,
                         "backfill_mode": "star_action_grounded",
-                        "source_batch": "v5_1_star_backfill",
+                        "source_batch": source_batch,
                     }
                 )
 
@@ -321,17 +339,22 @@ def _extract_opus55_long_horizon(
                 if recs >= 2
                 else ("multi_file" if len(edited_files) >= 3 else ("thai_prompt_swe" if prompt_thai else ("underspec_swe" if is_underspec else "general_swe")))
             )
-            # Favor compact, rich, edit-heavy, error-recovery whole sessions
-            score = (
-                (1 if not is_cuda_domain else 0),
-                min(recs, 10) * 3 + min(edits, 15) * 2 + min(len(edited_files), 8) * 2 + (3 if prompt_thai else 0),
-                -len(whole_turns),
-            )
+            if rank_by_roi:
+                roi = (edit_calls * 2.5 + recs * 3.0 + grep_calls * 1.5 + len(edited_files) * 1.5) / max(1, len(whole_turns))
+                score: tuple[Any, ...] = (1 if not is_mip_repo else 0, round(roi, 4), edit_calls + recs, -len(whole_turns))
+            else:
+                # Favor compact, rich, edit-heavy, error-recovery whole sessions
+                score = (
+                    (1 if not is_cuda_domain else 0),
+                    min(recs, 10) * 3 + min(edits, 15) * 2 + min(len(edited_files), 8) * 2 + (3 if prompt_thai else 0),
+                    -len(whole_turns),
+                )
             session_bundles.append(
                 {
                     "session_id": sid,
                     "session_line": line_idx,
-                    "is_cuda_domain": is_cuda_domain,
+                    "is_cuda_domain": is_mip_repo if rank_by_roi else is_cuda_domain,
+                    "dominant_repo": dominant_repo,
                     "category": session_cat,
                     "bash_ratio": round(bash_ratio, 3),
                     "edited_files": len(edited_files),
@@ -340,10 +363,11 @@ def _extract_opus55_long_horizon(
                 }
             )
 
-    # Pick WHOLE sessions up to target_budget (preferring non-CUDA first, capping CUDA share)
+    # Pick WHOLE sessions up to target_budget (preferring non-CUDA / non-mip-research first)
     non_cuda = sorted([b for b in session_bundles if not b["is_cuda_domain"]], key=lambda b: b["score"], reverse=True)
     cuda = sorted([b for b in session_bundles if b["is_cuda_domain"]], key=lambda b: b["score"], reverse=True)
     cuda_turn_cap = int(target_budget * max_cuda_share)
+    slack = 0 if rank_by_roi else 25
 
     selected: list[dict[str, Any]] = []
     chosen_sessions: list[dict[str, Any]] = []
@@ -352,9 +376,9 @@ def _extract_opus55_long_horizon(
     for pool, is_cuda_pool in ((non_cuda, False), (cuda, True)):
         for b in pool:
             n_t = len(b["turns"])
-            if len(selected) > 0 and len(selected) + n_t > target_budget + 25:
+            if len(selected) > 0 and len(selected) + n_t > target_budget + slack:
                 continue
-            if is_cuda_pool and cuda_turns_used > 0 and cuda_turns_used + n_t > cuda_turn_cap + 25:
+            if is_cuda_pool and cuda_turns_used > 0 and cuda_turns_used + n_t > cuda_turn_cap + slack:
                 continue
             chosen_sessions.append(b)
             for t in b["turns"]:
@@ -375,8 +399,8 @@ def _extract_opus55_long_horizon(
         cat_counts[b["category"]] = cat_counts.get(b["category"], 0) + len(b["turns"])
 
     stats = {
-        "scope": "opus55_long_horizon",
-        "selection_mode": "whole_clean_structured_edit_sessions",
+        "scope": scope_label,
+        "selection_mode": "behavioral_roi_whole_sessions" if rank_by_roi else "whole_clean_structured_edit_sessions",
         "sessions_scanned": sessions_scanned,
         "sessions_opus55": sessions_opus55,
         "sessions_eligible_whole_clean": sessions_eligible,
@@ -801,6 +825,23 @@ def build_causal_turn_context(
     )
 
 
+def _load_excluded_sessions(exclude_queues: list[Path] | None) -> set[str]:
+    out: set[str] = set()
+    for qp in exclude_queues or []:
+        if not qp.exists():
+            continue
+        with qp.open("r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                row = json.loads(line)
+                sid = str(row.get("session_id") or "")
+                if sid:
+                    out.add(sid)
+    return out
+
+
 def extract_queue(
     *,
     input_jsonl: Path,
@@ -808,6 +849,7 @@ def extract_queue(
     v4_dir: Path | None = None,
     train_only: bool = True,
     max_turns: int | None = None,
+    exclude_queues: list[Path] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Extract ordered, deduplicated target thinking turns from normalized sessions.
 
@@ -816,13 +858,31 @@ def extract_queue(
       - `tier_a`: Priority Tier A turns (large writes & 5+ narrator runs / 3+ status lines)
       - `all`: All eligible Opus 5.6 + Fable 5.2 thinking turns
       - `opus55_long_horizon`: Cluster-aware selective STaR backfill turns from zero-think Opus 5.5 coding sessions
+      - `opus55_behavioral_roi`: High-ROI whole-session Edit + Error-Recovery backfill from remaining Opus 5.5 sessions
     """
+    excluded = _load_excluded_sessions(exclude_queues)
     if scope == "opus55_long_horizon":
         return _extract_opus55_long_horizon(
             input_jsonl=input_jsonl,
             v4_dir=v4_dir,
             train_only=train_only,
             max_turns=max_turns,
+            exclude_sessions=excluded,
+        )
+    if scope == "opus55_behavioral_roi":
+        return _extract_opus55_long_horizon(
+            input_jsonl=input_jsonl,
+            v4_dir=v4_dir,
+            train_only=train_only,
+            max_turns=max_turns or 900,
+            max_session_turns=130,
+            max_bash_ratio=0.78,
+            max_cuda_share=0.75,
+            exclude_sessions=excluded,
+            min_edits=3,
+            rank_by_roi=True,
+            source_batch="v5_1_behavioral_roi",
+            scope_label="opus55_behavioral_roi",
         )
 
     train_s, val_s = load_v4_split_sessions(v4_dir)

@@ -1606,3 +1606,73 @@ def test_stage_prompts_require_decision_first_concision_and_action_kind_budget()
     # Without an action kind the prompts still carry the general decision-first rule.
     _, plain_user = build_stage1_messages("history", "action", "notes", "en")
     assert "Stop once the next action is justified" in plain_user
+
+
+def test_opus55_behavioral_roi_ranks_by_edit_recovery_density_and_excludes_existing_queue(tmp_path):
+    """#110: opus55_behavioral_roi excludes already-queued sessions, drops low-edit sessions,
+    prioritizes non-mip-research repos, and ranks by Edit + Error-Recovery density."""
+    def _sess(prompt: str, repo: str, n_edits: int, add_error: bool = True) -> dict:
+        msgs: list[dict] = [{"role": "user", "content": prompt}]
+        cid = 1
+        msgs.append({
+            "role": "assistant", "content": "", "reasoning_content": "",
+            "tool_calls": [{"id": f"c{cid}", "type": "function", "function": {"name": "Read", "arguments": {"file_path": f"<REPO>/{repo}/app.py"}}}],
+        })
+        msgs.append({"role": "tool", "tool_call_id": f"c{cid}", "content": "def f(): return 1"})
+        cid += 1
+        if add_error:
+            msgs.append({
+                "role": "assistant", "content": "", "reasoning_content": "",
+                "tool_calls": [{"id": f"c{cid}", "type": "function", "function": {"name": "Bash", "arguments": {"command": "pytest tests/ -q"}}}],
+            })
+            msgs.append({"role": "tool", "tool_call_id": f"c{cid}", "content": "FAILED tests/test_app.py::test_f\nAssertionError: 1 != 2"})
+            cid += 1
+        for k in range(n_edits):
+            msgs.append({
+                "role": "assistant", "content": "", "reasoning_content": "",
+                "tool_calls": [{"id": f"c{cid}", "type": "function", "function": {"name": "Edit", "arguments": {"file_path": f"<REPO>/{repo}/app_{k}.py", "old_string": "1", "new_string": "2"}}}],
+            })
+            msgs.append({"role": "tool", "tool_call_id": f"c{cid}", "content": "ok"})
+            cid += 1
+        msgs.append({"role": "assistant", "content": "Fixed all failing assertions and verified pytest passes cleanly.", "reasoning_content": ""})
+        return {"metadata": {"source": "claude", "model": "claude-opus-5-5"}, "messages": msgs}
+
+    # Build 4 sessions (ensure none falls into the 10% v5.1 deterministic holdout by choosing prompts carefully)
+    s_excl = _sess("fix existing queued session prompt alpha 101", "Lanta-skill", 4)
+    s_nonmip = _sess("fix non-mip repository bug beta 202", "Lanta-skill", 3)
+    s_mip = _sess("fix mip research module gamma 303", "mip-research", 4)
+    s_low = _sess("tiny single edit session delta 404", "Lanta-skill", 1)
+
+    # Guarantee none of the 4 test sessions is skipped by _is_v51_val_session
+    from scripts.v5_distill.extractor import _is_v51_val_session, compute_session_id
+    for label, s in [("excl", s_excl), ("nonmip", s_nonmip), ("mip", s_mip), ("low", s_low)]:
+        idx = 0
+        while _is_v51_val_session(compute_session_id(s["messages"])):
+            idx += 1
+            s["messages"][0]["content"] = f"{label} adjusted prompt {idx}"
+
+    inp = tmp_path / "norm.jsonl"
+    inp.write_text("\n".join(json.dumps(s) for s in (s_excl, s_nonmip, s_mip, s_low)) + "\n", encoding="utf-8")
+    excl_q = tmp_path / "existing_q.jsonl"
+    excl_q.write_text(json.dumps({"session_id": compute_session_id(s_excl["messages"])}) + "\n", encoding="utf-8")
+
+    # Budget allows only 1 session (~6-8 turns) to verify non-mip-research wins over mip-research
+    q_one, stats_one = extract_queue(
+        input_jsonl=inp, scope="opus55_behavioral_roi", v4_dir=None, train_only=True,
+        max_turns=7, exclude_queues=[excl_q],
+    )
+    assert stats_one["scope"] == "opus55_behavioral_roi"
+    picked_sids = {r["session_id"] for r in q_one}
+    assert picked_sids == {compute_session_id(s_nonmip["messages"])}
+    assert all(r["source_batch"] == "v5_1_behavioral_roi" for r in q_one)
+
+    # Larger budget picks both non-mip and mip, while still excluding already-queued and low-edit (<3) sessions
+    q_all, stats_all = extract_queue(
+        input_jsonl=inp, scope="opus55_behavioral_roi", v4_dir=None, train_only=True,
+        max_turns=100, exclude_queues=[excl_q],
+    )
+    all_sids = {r["session_id"] for r in q_all}
+    assert all_sids == {compute_session_id(s_nonmip["messages"]), compute_session_id(s_mip["messages"])}
+    assert compute_session_id(s_excl["messages"]) not in all_sids
+    assert compute_session_id(s_low["messages"]) not in all_sids
+    assert stats_all["selected_sessions"] == 2

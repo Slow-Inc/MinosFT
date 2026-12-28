@@ -183,6 +183,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
         v4_dir=Path(args.v4_dir) if args.v4_dir else None,
         train_only=not args.include_val,
         max_turns=args.max_turns,
+        exclude_queues=[Path(p) for p in (args.exclude_queue or [])],
     )
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -410,10 +411,11 @@ def build_parser() -> argparse.ArgumentParser:
     pe = sub.add_parser("extract", help="Extract deduplicated target turns into queue.jsonl")
     pe.add_argument("--input", required=True, help="Normalized sessions JSONL (e.g. data/interim/full_normalized_v7_translated.jsonl)")
     pe.add_argument("--out-dir", required=True, help="Output directory for queue.jsonl and run state")
-    pe.add_argument("--scope", choices=("pilot30", "tier_a", "all", "opus55_long_horizon"), default="pilot30")
+    pe.add_argument("--scope", choices=("pilot30", "tier_a", "all", "opus55_long_horizon", "opus55_behavioral_roi"), default="pilot30")
     pe.add_argument("--v4-dir", default="data/processed_r2g_v4", help="Processed v4 dir for train/val split guard")
     pe.add_argument("--include-val", action="store_true", help="Include val sessions (never enabled for pilot30)")
     pe.add_argument("--max-turns", type=int, default=None)
+    pe.add_argument("--exclude-queue", action="append", default=[], help="Existing queue.jsonl whose session_ids are excluded")
     pe.set_defaults(func=cmd_extract)
 
     pv = sub.add_parser("verify-blindness", help="Verify 0 forbidden identity leaks across 100%% of queued Stage 1 payloads")
