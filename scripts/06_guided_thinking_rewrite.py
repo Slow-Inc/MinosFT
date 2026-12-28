@@ -416,7 +416,7 @@ def build_parser() -> argparse.ArgumentParser:
     pe.add_argument("--max-turns", type=int, default=None)
     pe.set_defaults(func=cmd_extract)
 
-    pv = sub.add_parser("verify-blindness", help="Verify 0 forbidden identity leaks across 100% of queued Stage 1 payloads")
+    pv = sub.add_parser("verify-blindness", help="Verify 0 forbidden identity leaks across 100%% of queued Stage 1 payloads")
     pv.add_argument("--input", required=True)
     pv.add_argument("--queue", required=True)
     pv.add_argument("--images-dir", default="data/interim/images_v7")

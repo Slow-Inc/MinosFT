@@ -240,6 +240,8 @@ examples:
     # non-taught context turns (masked from loss); `drop` would reject the example. 79% of the baseline v5
     # thinking-mode examples contain at least one empty block, so drop is not viable for this build.
     empty_thinking_context: fill
+    # Do not teach shell heredoc / inline-python file-write hacks as target actions; keep as context only (#110).
+    unteach_bash_file_writes: true
   # The effort that an example with thinking is taught at, by its longest taught thought (#99): "xhigh" over xhigh_above
   # characters from a model of xhigh_models, "low" under low_below, "high" otherwise. Without this key all are "high".
   # In Round 2g v3.1 that is 205 xhigh, 342 high and 49 low of 596 examples; Qwen4 in Deepseek Harness runs at high.
@@ -324,4 +326,7 @@ examples:
   # Two examples that share more than this of their first taught turn count as copies, and one is left out
   max_overlap: 0.6
   validation_share: 0.10
+  # Rewritten v5/v5.1 sessions were extracted strictly from v4 train (hash >= 0.10 under seed 3407), so they need
+  # their own validation holdout seed to populate v5/val.jsonl without moving the unrewritten off-mode split (#110).
+  rewritten_validation_seed: 20261228
   seed: 3407

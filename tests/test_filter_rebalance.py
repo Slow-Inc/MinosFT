@@ -2465,3 +2465,94 @@ def test_v5_short_thoughts_stay_high_when_low_gear_is_disabled(rules):
     rules["examples"].update(max_tokens=5000,
                              effort_gears={"low_below": 0, "xhigh_above": 4000, "xhigh_models": ["claude-opus-5-6"]})
     assert _efforts(rules, "claude-opus-5-6", "read it first", "then write it") == ["high"]
+
+
+def test_boolean_tool_args_coerce_string_booleans_and_infer_boolean_schema(rules):
+    """#110: stringified booleans like run_in_background='true' must become JSON booleans in both calls and schema."""
+    rules["examples"].update(max_tokens=5000, thinking_models=["claude-*"])
+    agent = named(1, "Agent", prompt="scan tests", run_in_background="true", think="Run the scan in background.")
+    edit = named(2, "Edit", file_path="app.py", old_string="a", new_string="b", replace_all="false",
+                 think="Replace the first match in app.py.")
+    rec = record(user("check and fix app.py"), agent, result(1, "app.py has a"), edit, result(2, "ok"),
+                 say("done", "The edit succeeded."), source="claude")
+    rec["metadata"]["model"] = "claude-opus-5-6"
+    [ex] = build(rec, rules)
+    calls = [c["function"] for m in ex["messages"] if m["role"] == "assistant" for c in (m.get("tool_calls") or [])]
+    assert calls[0]["arguments"]["run_in_background"] is True
+    assert calls[1]["arguments"]["replace_all"] is False
+    schemas = {t["function"]["name"]: t["function"]["parameters"]["properties"] for t in ex["tools"]}
+    assert schemas["Agent"]["run_in_background"] == {"type": "boolean"}
+    assert schemas["Edit"]["replace_all"] == {"type": "boolean"}
+
+
+def test_v5_unteach_bash_file_writes_masks_heredoc_and_python_patch_but_keeps_tests(rules):
+    """#110: under v5 efficiency policy, shell file-write hacks stay context-only while test commands stay taught."""
+    rules["examples"].update(max_tokens=5000, thinking_models=["claude-*"])
+    rules["examples"]["efficiency"] = {"unteach_bash_file_writes": True}
+    hack = named(1, "Bash", command="cat > app.py <<'EOF'\nprint(1)\nEOF", think="Write app.py via heredoc.")
+    py_patch = named(2, "Bash", command="python - <<'EOF'\np='app.py'; s=open(p).read().replace('1','2'); open(p,'w').write(s)\nEOF",
+                     think="Patch app.py via inline python.")
+    test_run = named(3, "Bash", command="pytest tests/ -q", think="Run pytest to verify.")
+    rec = record(user("update app.py and verify"), hack, result(1), py_patch, result(2), test_run, result(3, "1 passed"),
+                 say("done", "Tests pass."), source="claude")
+    rec["metadata"]["model"] = "claude-opus-5-6"
+    [ex] = build(rec, rules)
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [False, False, True, True]
+
+    # Without the v5 flag, default behavior stays unchanged.
+    rules["examples"]["efficiency"] = {}
+    [ex_default] = build(rec, rules)
+    assert [m["train"] for m in ex_default["messages"] if m["role"] == "assistant"] == [True, True, True, True]
+
+
+def test_v5_rewritten_validation_seed_holds_out_rewritten_sessions_without_moving_unrewritten_split(rules):
+    """#110: rewritten sessions extracted strictly from v4 train have hash >= validation_share under seed=3407;
+    rewritten_validation_seed splits them into val without disturbing the unrewritten off-mode split."""
+    import hashlib
+    base_seed = 3407
+    val_share = 0.2
+    rules["examples"].update(
+        target_tokens=50000, slice_shares={"planning": 0.8, "language": 0.2}, max_off_share=0.5,
+        max_session_share=1.0, max_overlap=1.0, validation_share=val_share, seed=base_seed,
+        rewritten_validation_seed=20261228, min_taught_chars_per_token=0, max_examples_per_prompt=100,
+    )
+    # Build 20 rewritten sessions guaranteed to have hash >= 0.2 under base_seed (simulating train_only extraction)
+    rules_base = json.loads(json.dumps(rules))
+    rules_base["examples"].pop("rewritten_validation_seed", None)
+    off_pool = [
+        {
+            "messages": [user(f"ask {j:03d}"), {**say(f"ans {j:03d}", ""), "train": True}],
+            "tools": [], "reasoning_effort": "off",
+            "metadata": {"source": "gemini_enterprise", "model": "gemini-4-neon-enterprise", "session": f"off_{j:03d}", "slice": "language", "tokens": 20, "weight": 1.0},
+        }
+        for j in range(20)
+    ]
+
+    rw_pool = []
+    i = 0
+    while len(rw_pool) < 20:
+        sid = f"rw_{i:03d}"
+        i += 1
+        cand = {
+            "messages": [user(f"task {sid}"), {**say(f"reply {sid}", f"reason {sid}"), "train": True, "v5_source": "stage2_qwen4_batch"}],
+            "tools": [{"type": "function", "function": {"name": "Edit", "parameters": {"type": "object", "properties": {}}}}],
+            "reasoning_effort": "high",
+            "metadata": {"source": "claude", "model": "claude-opus-5-6", "session": sid, "slice": "planning", "tokens": 50, "weight": 1.0},
+        }
+        _, check_val, _ = fr.assemble([cand], rules_base)
+        if check_val:
+            continue
+        rw_pool.append(cand)
+
+    # Without rewritten_validation_seed, 0 rewritten sessions land in val
+    _, no_seed_val, _ = fr.assemble(rw_pool + off_pool, rules_base)
+    assert [e for e in no_seed_val if e["reasoning_effort"] == "high"] == []
+    off_val_want = {e["metadata"]["session"] for e in no_seed_val if e["reasoning_effort"] == "off"}
+
+    # With rewritten_validation_seed, rewritten sessions split into val while off examples stay identical to base_seed
+    train, val, _ = fr.assemble(rw_pool + off_pool, rules)
+    val_rw = [e for e in val if e["reasoning_effort"] == "high"]
+    train_rw = [e for e in train if e["reasoning_effort"] == "high"]
+    assert len(val_rw) >= 1 and len(train_rw) >= 1
+    off_val_got = {e["metadata"]["session"] for e in val if e["reasoning_effort"] == "off"}
+    assert off_val_got == off_val_want and len(off_val_got) >= 1

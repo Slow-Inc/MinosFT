@@ -225,6 +225,19 @@ def _tool_text(text: str) -> str:
     return "(no output)" if not stripped or stripped == "{}" else stripped
 
 
+# Known boolean tool parameters that some logs serialize as "true"/"false" strings (#110).
+BOOL_TOOL_ARGS = frozenset({"run_in_background", "replace_all", "dangerouslyDisableSandbox", "allow_large"})
+_BOOL_STRINGS = {"true": True, "false": False}
+# Shell commands that write or patch source files via heredoc/inline python/redirect instead of Edit/Write (#110).
+BASH_FILE_HACK_RE = re.compile(
+    r"(?:\bcat\s+[^\n]*<<|\b(?:python3?|node)\b[^\n]*<<[^\n]*\n[\s\S]{0,4000}\b(?:open\(|writeFile|write_text)\b"
+    r"|\bpython3?\s+-c\b[^\n]*\b(?:open\(|write_text)\b"
+    r"|\bsed\s+-i\b|\b(?:Set-Content|Out-File)\b"
+    r"|>\s*['\"]?[^\s'\"]+\.(?:py|ts|tsx|js|jsx|mjs|cjs|html|css|scss|json|yaml|yml|toml|rs|go|java|cpp|c|h)\b)",
+    re.IGNORECASE,
+)
+
+
 def _with_arguments(m: dict[str, Any]) -> dict[str, Any]:
     """The message with every call's arguments as an object, which is what the template needs."""
     if m.get("tool_calls"):
@@ -237,6 +250,12 @@ def _with_arguments(m: dict[str, Any]) -> dict[str, Any]:
                 pass
             if not isinstance(args, dict):
                 args = {"input": raw}  # Codex sends exec and apply_patch input as plain text
+            else:
+                coerced = {
+                    k: (_BOOL_STRINGS[v.strip().lower()] if k in BOOL_TOOL_ARGS and isinstance(v, str) and v.strip().lower() in _BOOL_STRINGS else v)
+                    for k, v in args.items()
+                }
+                args = coerced
             calls.append({**c, "function": {"name": c["function"]["name"], "arguments": args}})
         m = m | {"tool_calls": calls}
     return m
@@ -508,6 +527,7 @@ def _mark_weak_turns(window: list[dict[str, Any]], protected: Callable[[dict[str
     think_limit, act_limit = (cfg or {}).get("bloated_plan_think_chars"), (cfg or {}).get("bloated_plan_max_action_chars", 0)
     efficiency = (cfg or {}).get("efficiency") or {}
     readonly_budget = efficiency.get("readonly_think_chars")
+    unteach_bash_writes = bool(efficiency.get("unteach_bash_file_writes"))
     gap = any(m["content"] == OMITTED for m in window)
     for m in window:
         calls = [c for c in m.get("tool_calls") or []]
@@ -555,11 +575,18 @@ def _mark_weak_turns(window: list[dict[str, Any]], protected: Callable[[dict[str
                     and all(_is_readonly_call(c) for c in calls)
                 )
             restated_loop = _has_restated_paragraph(thinking)
+            bash_file_hack = unteach_bash_writes and any(
+                (c["function"]["name"] in SHELL_TOOLS or c["function"]["name"] == "PowerShell")
+                and any(BASH_FILE_HACK_RE.search(str(c["function"]["arguments"].get(k, "")))
+                        for k in ("command", "cmd", "CommandLine"))
+                for c in calls
+            )
             acted = len(m["content"]) + sum(len(json.dumps(c["function"]["arguments"], ensure_ascii=False)) for c in calls)
             bloated_plan = bool(think_limit) and len(thinking) > think_limit and acted < act_limit
             dumped = json.dumps(m, ensure_ascii=False)
             weak = {"blind_picture": blind, "guessed_path": guessed, "waiting": waits, "handback": handback, "polling": polling,
                     "internal_path": internal_path, "visual_claim": visual_claim, "bloated_readonly": bloated_readonly,
+                    "bash_file_hack": bash_file_hack,
                     "restated_loop": restated_loop, "repeated_call": repeated,
                     "masked": MASK_RE.search(dumped) or FERNET_RE.search(dumped),
                     "bloated_plan": bloated_plan}
@@ -1455,9 +1482,17 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
             parent.setdefault(pk, pk)
             _union(skey, pk)
 
+    rewritten_val_seed = cfg.get("rewritten_validation_seed")
+    rewritten_roots = {
+        _find(f"s:{e['metadata']['session']}")
+        for e in picked
+        if any(m.get("v5_source") for m in e["messages"] if m["role"] == "assistant")
+    } if rewritten_val_seed is not None else set()
+
     def held_out(e: dict[str, Any]) -> bool:
         root = _find(f"s:{e['metadata']['session']}")
-        digest = hashlib.sha256(f"{cfg['seed']}:{root}".encode()).hexdigest()
+        seed = rewritten_val_seed if root in rewritten_roots else cfg["seed"]
+        digest = hashlib.sha256(f"{seed}:{root}".encode()).hexdigest()
         return int(digest[:8], 16) / 2**32 < cfg["validation_share"]
 
     rng.shuffle(picked)
