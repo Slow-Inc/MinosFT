@@ -506,6 +506,8 @@ def _mark_weak_turns(window: list[dict[str, Any]], protected: Callable[[dict[str
     """
     seen, last, pictures, blind, sees = "", set(), set(), False, False
     think_limit, act_limit = (cfg or {}).get("bloated_plan_think_chars"), (cfg or {}).get("bloated_plan_max_action_chars", 0)
+    efficiency = (cfg or {}).get("efficiency") or {}
+    readonly_budget = efficiency.get("readonly_think_chars")
     gap = any(m["content"] == OMITTED for m in window)
     for m in window:
         calls = [c for c in m.get("tool_calls") or []]
@@ -540,10 +542,18 @@ def _mark_weak_turns(window: list[dict[str, Any]], protected: Callable[[dict[str
             internal_path = any(CLAUDE_INTERNAL_PATH_RE.search(p) for c in calls for p in _strings(c["function"]["arguments"]))
             visual_claim = not sees and bool(VISUAL_CLAIM_RE.search(m["content"] + "\n" + (m.get("reasoning_content") or "")))
             thinking = (m.get("reasoning_content") or "").strip()
-            bloated_readonly = (
-                not protected(m) and not m["content"].strip() and bool(calls) and len(thinking) > BLOAT_THINK_CHARS
-                and all(_is_readonly_call(c) for c in calls)
-            )
+            if readonly_budget is not None:
+                # v5 efficiency policy: a routine read-only call must not be preceded by a long essay, whether or not
+                # the turn also carries visible text and whether or not its teacher is otherwise protected.
+                bloated_readonly = (
+                    bool(calls) and bool(thinking) and len(thinking) > int(readonly_budget)
+                    and all(_is_readonly_call(c) for c in calls)
+                )
+            else:
+                bloated_readonly = (
+                    not protected(m) and not m["content"].strip() and bool(calls) and len(thinking) > BLOAT_THINK_CHARS
+                    and all(_is_readonly_call(c) for c in calls)
+                )
             restated_loop = _has_restated_paragraph(thinking)
             acted = len(m["content"]) + sum(len(json.dumps(c["function"]["arguments"], ensure_ascii=False)) for c in calls)
             bloated_plan = bool(think_limit) and len(thinking) > think_limit and acted < act_limit
@@ -604,6 +614,18 @@ def _cut_middle(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit * 3 // 4] + CUT + text[-(limit // 4):]
 
 
+def _context_thinking_fill(m: dict[str, Any]) -> str:
+    """A minimal action-grounded thought for a non-taught context turn whose log recorded no thinking.
+
+    Qwen4's template renders missing reasoning_content as an empty <think></think>, and empty blocks in history
+    teach the model to skip thinking (vLLM #72149). This text is context only: the turn stays train=False.
+    """
+    names = [c["function"]["name"] for c in m.get("tool_calls") or []]
+    if names:
+        return f"Next I will call the {', '.join(names)} tool."
+    return "Next I will reply with the verified result."
+
+
 def _shortened(m: dict[str, Any], limit: int, quoted: Iterable[str] = (), room: int = 0) -> dict[str, Any]:
     """An old call without the middle of its long arguments, such as the file it wrote.
 
@@ -619,7 +641,8 @@ def _shortened(m: dict[str, Any], limit: int, quoted: Iterable[str] = (), room: 
 
     out = m
     if m.get("reasoning_content") and len(m["reasoning_content"]) > limit:
-        out = out | {"reasoning_content": ""}
+        # Cut, not cleared (#110): cleared, 69% of the context turns of v4 stood before a taught turn as `<think></think>`
+        out = out | {"reasoning_content": _cut_middle(m["reasoning_content"], limit)}
     if not out.get("tool_calls"):
         return out
     return out | {"tool_calls": [c | {"function": c["function"] | {"arguments": cut(c["function"]["arguments"])}} for c in out["tool_calls"]]}
@@ -938,13 +961,28 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
     def writer(m: dict[str, Any]) -> str:
         return m.get("model", meta["model"])
 
+    efficiency = cfg.get("efficiency") or {}
+    rewritten_only = [str(x) for x in (efficiency.get("rewritten_only_models") or [])]
+    forbid_empty = bool(efficiency.get("forbid_empty_thinking"))
+    empty_policy = str(efficiency.get("empty_thinking_context")
+                       or ("drop" if forbid_empty else "allow")).lower()
+
+    def needs_rewrite(m: dict[str, Any]) -> bool:
+        """A summarised-thinking teacher whose original narrator summary must not be taught (v5)."""
+        return bool(rewritten_only) and _model_in(writer(m), rewritten_only)
+
     def protected(m: dict[str, Any]) -> bool:
         return _is_protected_model(writer(m), cfg)
 
     def trainable(m: dict[str, Any], effort: str) -> bool:
         """Not the reply a short request refers to, not a failed action, and not a turn whose thinking the log lost."""
-        return (m["role"] == "assistant" and not m.get("context_only") and not m.get("failed")
-                and bool(m["content"] or m.get("tool_calls")) and (effort == "off" or bool(m.get("reasoning_content"))))
+        if not (m["role"] == "assistant" and not m.get("context_only") and not m.get("failed")
+                and not m.get("_context_fill")
+                and bool(m["content"] or m.get("tool_calls"))):
+            return False
+        if needs_rewrite(m) and not m.get("v5_source"):
+            return False
+        return effort == "off" or bool(m.get("reasoning_content"))
 
     while i < len(source_msgs):
         first = source_msgs[i]
@@ -1019,6 +1057,15 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         _mark_unread_words(window)
         _mark_weak_turns(window, protected, cfg)
 
+        # Fill empty non-taught context thinking before the token budget is checked, so the filler tokens are
+        # counted and an example near max_tokens does not go over the limit after the trim loop. `_context_fill`
+        # keeps a filled turn out of the loss; the marker is removed before the example is emitted.
+        if empty_policy == "fill" and any(trainable(m, "high") for m in window):
+            for m in window:
+                if m["role"] == "assistant" and not (m.get("reasoning_content") or "").strip():
+                    m["reasoning_content"] = _context_thinking_fill(m)
+                    m["_context_fill"] = True
+
         for k, m in enumerate(window[led:], start):
             if m["role"] == "assistant" and not trainable(m, "high"):
                 missing = "no_thinking" if _teaches_thinking(writer(m), cfg) else "thinking_not_taught"
@@ -1044,6 +1091,25 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         trained_turns = [m for m in window if m.get("train", False)]
         substantial = sum(len(json.dumps(m, ensure_ascii=False)) for m in trained_turns) >= 2000
         taught = [k for k, m in enumerate(window[led:], start) if m.get("train")]
+        # v5 efficiency policy. A summarised teacher's old narrator summary is never taught, so a window left
+        # with no rewritten thinking must not fall back to "off" and teach the original summary anyway.
+        if effort == "off" and any(m["role"] == "assistant" and needs_rewrite(m)
+                                    and (m.get("reasoning_content") or "").strip() for m in window):
+            outcome.update(dict.fromkeys(taught, "thinking_not_rewritten"))
+            continue
+        # Qwen4's template renders missing thinking as an empty <think></think>; with such a block in the context
+        # the model learns to skip thinking (vLLM #72149: P(</think>) rises from 0.04% to 33-59%). In a
+        # thinking-mode example every assistant context turn must carry non-empty thinking. `drop` rejects the
+        # window; `fill` inserts a minimal action-grounded line into non-taught context turns (masked from loss).
+        if effort != "off" and empty_policy in ("drop", "fill"):
+            empties = [m for m in window
+                       if m["role"] == "assistant" and not (m.get("reasoning_content") or "").strip()]
+            if empties:
+                if empty_policy == "drop" or any(m.get("train") for m in empties):
+                    outcome.update(dict.fromkeys(taught, "empty_thinking_in_context"))
+                    continue
+                for m in empties:
+                    m["reasoning_content"] = _context_thinking_fill(m)
         if resumed and len(trained_turns) < cfg["min_resumed_turns"] and not any(map(protected, trained_turns)) and not substantial:
             outcome.update(dict.fromkeys(taught, "too_few_turns"))
             continue  # too little to teach for this resumed window; keep scanning later windows (#37)
@@ -1057,7 +1123,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
                 effort = "low"
         window = _with_known_results(window)
         for m in window:
-            for mark in ("context_only", "failed", "model", "cut_words"):
+            for mark in ("context_only", "failed", "model", "cut_words", "_context_fill"):
                 m.pop(mark, None)
         tools = _tools(window, known)
         kind, tokens = _slice(window, use, rules, meta["source"]), count(window, tools, effort)

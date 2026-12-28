@@ -14,9 +14,12 @@
 - [[project/dataset-quality-over-volume-2026-12-24]] — After the data-loss funnel: translate Claude's Thai thinking (72% blanked) via Gemini Enterprise; keep clink runs as subagent data (reversed, #25); goal: Claude-sharp thinking, Gemini-readable language; keep 3% session cap for coverage; never raise `max_off_share` for volume.
 - [[project/thinking-from-claude-only]] — **2026-12-26, #86:** thinking is taught from Claude models only; Gemini 4 is language data (prose without tools, no thinking); the Gemini-written translations of Opus 5.5 / Sonnet thinking stay; training moves to RunPod and nothing is rented before the set is final.
 - [[project/gemini-carbon-planning-only]] — **Superseded in part 2026-12-26 (#86): Carbon's thinking is no longer taught.** Was: Gemini Carbon thinking = multi-step planning only (it thinks long even on "สวัสดี"); its visible Thai prose with thinking stripped is fine as language data; Enterprise only, never generated in Antigravity.
+- [[project/qwen4-efficiency-dataset-policy]] — **2026-12-28:** the v5 dataset policy for Qwen4's token spraying and circular thinking: rewrite-only teaching for summarised teachers (Opus 5.6 / Fable 5.2), routine read-only thinking budget (1200 chars in `03`, 700/1000 in the Tier-1 gate for new rewrites), no empty `<think></think>` in thinking-mode context (fill non-taught gaps with a minimal action-grounded line; `check_dataset --forbid-empty-thinking`), concise thinking taught at `high`, and decide-and-act prompts/Judge.
 
 ## reference — pointers to external resources (URLs, dashboards, tickets)
 - `docs/reports/2026-12-24-base-qwen4-dsh-diagnosis.md` — Evidence-backed diagnosis of base `Qwen4-35B-A3B` on Deepseek Harness (`Japanese Voxel 2`, `Voxel Pangoda 2`, `Voxel Pangoda 3`) with verbatim quotes, token/char counts, and metric blind spots.
+- `docs/reports/2026-12-28-qwen4-behavior-dataset-adjustment.md` — the in-folder Qwen4 DSH audit (10 sessions / 661 steps), Claude-log baseline, verified external evidence, and the adjusted `data/processed_r2g_v5` build with its before/after metrics.
+- `docs/research/2026-12-28-qwen4-efficient-behavior-evidence.md` — primary-source claim verdicts for Qwen4-35B (architecture, vLLM #72149 empty-think mechanism, Thai leakage attributions, merge/vision traps) and paper-backed dataset implications.
 
 ## user — who the developer is (role, preferences)
 _(none recorded yet — add a note capturing stable developer preferences)_

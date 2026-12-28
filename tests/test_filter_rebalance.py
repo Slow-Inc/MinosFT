@@ -679,12 +679,17 @@ def test_protected_model_resumed_window_keeps_single_turn(rules):
     assert any(sum(1 for m in e["messages"] if m.get("train")) < 3 for e in exs[1:])
 
 
-def test_shortened_clears_long_reasoning_in_context_history():
-    msg = {"role": "assistant", "content": "", "reasoning_content": "plan " * 200,
+def test_long_reasoning_in_context_history_keeps_its_start_and_its_end():
+    """#110: #65 cleared it to make room; an empty `<think></think>` before a taught turn is what the model never sees in use."""
+    msg = {"role": "assistant", "content": "", "reasoning_content": "The loader fails first. " + "plan " * 200 + "So read loader.py next.",
            "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "Write", "arguments": {"content": "x" * 600}}}]}
     short = fr._shortened(msg, 100)
-    assert short["reasoning_content"] == ""
+    thought = short["reasoning_content"]
+    assert thought.startswith("The loader fails first.") and thought.endswith("So read loader.py next.") and fr.CUT in thought
+    assert len(thought) == 100 + len(fr.CUT)
     assert len(short["tool_calls"][0]["function"]["arguments"]["content"]) < 200
+    kept = msg | {"reasoning_content": "short enough"}
+    assert fr._shortened(kept, 100)["reasoning_content"] == "short enough"
 
 
 def test_a_codex_script_with_one_command_becomes_that_command(rules):
@@ -2382,3 +2387,81 @@ def test_an_example_is_given_the_effort_that_its_longest_taught_thought_shows(ru
     assert _efforts(rules, "claude-opus-5-6", "read it first", deep) == ["high"]
 
 
+# --- v5 efficiency policy (2026-12-28 Qwen4-35B-A3B behavior audit) ---
+
+def test_v5_readonly_budget_applies_with_visible_text_and_protected_teacher(rules):
+    rules["examples"].update(max_tokens=5000, thinking_models=["claude-*"])
+    rules["examples"]["efficiency"] = {"readonly_think_chars": 1500, "rewritten_only_models": ["claude-opus-5-6"]}
+    long_think = " ".join(
+        f"Tracing module_{i} dependency graph and checking invariant_{i} across callers." for i in range(40))
+    assert len(long_think) > 1500
+    read = named(1, "Read", file_path="app.py", think=long_think) | {
+        "content": "Let me inspect app.py.", "v5_source": "stage2_qwen4_batch"}
+    final = say("done", "The check passed.") | {"v5_source": "stage2_qwen4_batch"}
+    rec = record(user("inspect and update app.py"), read, result(1), final, source="claude")
+    rec["metadata"]["model"] = "claude-opus-5-6"  # protected teacher; the efficiency rule still applies
+    [ex] = build(rec, rules)
+    flags = [m["train"] for m in ex["messages"] if m["role"] == "assistant"]
+    assert flags == [False, True]
+    # Controlled: the same turn with a short thought is taught.
+    short_read = read | {"reasoning_content": "Read app.py to check the current implementation."}
+    rec2 = record(user("inspect and update app.py"), short_read, result(1), final, source="claude")
+    rec2["metadata"]["model"] = "claude-opus-5-6"
+    [ex2] = build(rec2, rules)
+    assert [m["train"] for m in ex2["messages"] if m["role"] == "assistant"] == [True, True]
+
+
+def test_v5_rewritten_only_models_teach_only_marked_rewrites(rules):
+    rules["examples"].update(max_tokens=5000, thinking_models=["claude-*"])
+    rules["examples"]["efficiency"] = {"rewritten_only_models": ["claude-opus-5-6", "claude-fable-5-2"]}
+    msgs = [
+        user("fix the broken test"),
+        named(1, "Read", file_path="a.py", think="I'm reading the file to find the assert."),
+        result(1),
+        named(2, "Edit", file_path="a.py", old_string="x", new_string="y",
+              think="The assertion expects y, so replace x with y.") | {"v5_source": "stage2_qwen4_batch"},
+        result(2),
+        say("fixed", "The test passes now.") | {"v5_source": "stage2_qwen4_batch"},
+    ]
+    rec = record(*msgs, source="claude")
+    rec["metadata"]["model"] = "claude-opus-5-6"
+    [ex] = build(rec, rules)
+    assert [(m["reasoning_content"], m["train"]) for m in ex["messages"] if m["role"] == "assistant"] == [
+        ("I'm reading the file to find the assert.", False),
+        ("The assertion expects y, so replace x with y.", True),
+        ("The test passes now.", True),
+    ]
+
+
+def test_v5_a_summary_only_window_is_dropped_not_taught_as_off(rules):
+    rules["examples"].update(max_tokens=5000, thinking_models=["claude-*"])
+    rules["examples"]["efficiency"] = {"rewritten_only_models": ["claude-opus-5-6"]}
+    msgs = [user("fix the broken test"),
+            named(1, "Read", file_path="a.py", think="I'm reading the file to find the assert."), result(1),
+            say("fixed", "The test passes now.")]
+    rec = record(*msgs, source="claude")
+    rec["metadata"]["model"] = "claude-opus-5-6"
+    assert build(rec, rules) == []
+
+
+def test_v5_empty_thinking_context_is_not_built_in_thinking_mode(rules):
+    rules["examples"].update(max_tokens=200)
+    rules["examples"]["efficiency"] = {"forbid_empty_thinking": True}
+    assert build(record(user(), call(0, think=""), result(0), say("it passed", "it passed")), rules) == []
+
+
+def test_v5_empty_thinking_context_can_be_filled_for_non_taught_turns(rules):
+    rules["examples"].update(max_tokens=200)
+    rules["examples"]["efficiency"] = {"empty_thinking_context": "fill"}
+    [ex] = build(record(user(), call(0, think=""), result(0), say("it passed", "it passed")), rules)
+    first, last = [m for m in ex["messages"] if m["role"] == "assistant"]
+    assert first["train"] is False
+    assert first["reasoning_content"] == "Next I will call the read tool."
+    assert "_context_fill" not in first
+    assert last["train"] is True and last["reasoning_content"] == "it passed"
+
+
+def test_v5_short_thoughts_stay_high_when_low_gear_is_disabled(rules):
+    rules["examples"].update(max_tokens=5000,
+                             effort_gears={"low_below": 0, "xhigh_above": 4000, "xhigh_models": ["claude-opus-5-6"]})
+    assert _efforts(rules, "claude-opus-5-6", "read it first", "then write it") == ["high"]
