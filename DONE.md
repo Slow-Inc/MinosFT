@@ -6,7 +6,32 @@
 
 ---
 
+## VCS/GitHub behavior criteria — B36–B37 + rubric v1.1 (2026-12-30, #112/#119)
+
+**Why:** developer requested real Version Control / GitHub working criteria because the project logs contain many real VCS/GitHub interactions. Added before any raw selection so the single selection rubric covers them; per the freeze rule the rubric moved from v1.0 to **v1.1** (v1.0 was never used for selection).
+
+**Evidence (read-only shell scan of `v8_guided`; no new raw/API/GPU/model test):**
+- 1,209 records = 1,065 real / 144 benchmark; parsed shell tools only (Bash 54,102 / run_command 2,315 / PowerShell 1,174 calls); Claude target (Opus 5.6 / Fable 5.2 / Opus 5.5) = 899 sessions.
+- **645/899** Claude-target sessions use shell git/gh (**637 git, 144 gh**); **743 real-project sessions vs 5 benchmark sessions** use VCS/GitHub commands.
+- Git usage (all parsed shell commands): diff 5,755; log 4,028; show 2,814; status 2,432; commit 1,972; add 1,894; push 1,124; worktree 578; merge 497; rebase 62; reset 50. Claude-target sessions: commit 231, push 108, merge/rebase 123, worktree 72, reset/clean/force-push pattern 22.
+- GitHub: Claude-target sessions issue view 102, pr view 32, review/comment read 54, pr checks 8, run view 7, issue comment 15, pr create 11, pr merge 11; 6 full git→commit→push→PR-check loops (L1087/L1108/L1156/L1205/L1206/L1209). Many check/merge commands are review-only workers (L420/L538/L618/L619/L658/L725) → labelled review micro-arcs only, not main-agent behavior.
+- Caveats: counts are directional command/session prevalence (not semantic quality), main and review lanes are mixed, some matches are test/hook payloads (e.g., a fake `gh pr create` in hook tests), destructive resets include safe worktree refreshes, and B37 main-agent supply is thin (8 PR-check / 6 full-loop sessions) → 8–12 targeted examples with documented shortfall; no matched Qwen baseline.
+
+**What was done:**
+- Added **B36 Version-control & GitHub workflow integrity** and **B37 PR review, CI checks & merge-readiness loop** to v5.2 plan §2.1 (B1–B37), canonical policy §1/§5/§7/§8, README, PRODUCT, taxonomy, Obsidian notes, ledger, expanded audit and glossary.
+- Added 7 extension tags: `B36.worktree`, `B36.commit`, `B36.push_pr`, `B36.issue`, `B37.checks`, `B37.review`, `B37.merge_ready`.
+- Revised rubric to **`coder-behavior-rubric-v1.1-2026-12-30`**: B36/B37 real-project main only (benchmark 5/144 is not a VCS source; no greenfield forced git; review workers only labelled review micro-arcs for B37.review/checks, never main commit/merge); evidence gates; B37 thin-supply 8–12; hidden-test/eval mapping; rejected list updated (bare read-only VCS commands, unsafe destructive git, review-only workers as main).
+- Updated plan §2.1/§2.5/§3.2/§3.4/Phase 4–5/§6.1/§6.2/§6.4/DoD and all related docs; v1.0 recorded as never used.
+
+**Validation:** docs-only; full suite 637 passed, 1 skipped (Git Bash); local Markdown links and plan table validated; `git diff --check` clean; CI passed.
+
+**Known limits:** B36/B37 baselines TBD in Phase 5; evaluator/hidden-test fixtures/raw selection/build not implemented; B37 main-agent supply is thin; no new raw/data/training changes.
+
+---
+
 ## Coder behavior gap audit + frozen raw-selection rubric v1.0 (2026-12-30, #112/#119)
+
+> **Superseded before raw selection (same day):** revised to **v1.1** with the B36–B37 VCS/GitHub addendum; see the newer entry above. v1.0 was never used for selection.
 
 **Why:** developer wants one bounded audit of missing Frontier/Coder habits before selecting raw data once, so the rebuild uses a single rubric instead of repeated re-curation; target is a trustworthy Fullstack Engineer across adaptive thinking, taste/execution, contracts, integration and delivery.
 
