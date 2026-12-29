@@ -56,11 +56,13 @@ def assistant_labels(ids: list[int], header: list[int], end_id: int, trained: li
 
 
 def focus(labels: list[int], close_id: int, head: int | None = None, tail: int = 16, thinking: bool = True,
-          call_id: int | None = None, shell_head: int | None = None, shell: list[bool] | None = None) -> list[int]:
+          call_id: int | None = None, shell_head: int | None = None, shell: list[bool] | None = None,
+          thinking_only: bool = False) -> list[int]:
     """Keep the labels that carry a decision.
 
     After the thinking, the text and each call (`call_id` opens one) are parts. A part longer than `head` + `tail` tokens is taught
     by its start (which tool, on what) and its end, not by the file it writes in between. With `thinking` off, the thinking stays in the text as context and gets no labels.
+    With `thinking_only` on, only the `<think>...</think>` span keeps labels (used to compute `val_loss_thinking` separately from `val_loss`).
     `shell_head` is that limit for the calls that `shell` flags, one flag for each call of the taught turns in their order:
     the script in a shell call is cut, the file of a Write or an Edit is taught whole (#100).
     """
@@ -71,6 +73,11 @@ def focus(labels: list[int], close_id: int, head: int | None = None, tail: int =
             continue
         end = next((j for j in range(i, len(labels)) if labels[j] == IGNORE), len(labels))
         body = labels.index(close_id, i, end) + 1
+        if thinking_only:  # `<think></think>` alone is no thinking: an `off` turn gets no label (#110)
+            keep = body if body - i > 2 else i
+            out[keep:end] = [IGNORE] * (end - keep)
+            i = end
+            continue
         if not thinking:
             out[i:body] = [IGNORE] * (body - i)
         parts = [body, *(j for j in range(body + 1, end) if labels[j] == call_id), end]
@@ -82,9 +89,34 @@ def focus(labels: list[int], close_id: int, head: int | None = None, tail: int =
             if limit is not None and stop - start > limit + tail:
                 out[start + limit:stop - tail] = [IGNORE] * (stop - tail - start - limit)
         i = end
-    if shell is not None and call != len(shell):
+    if not thinking_only and shell is not None and call != len(shell):
         raise ValueError(f"{call} calls in the labels, {len(shell)} flags")
     return out
+
+
+def segment_weights(labels: list[int], close_id: int, reason_weight: float = 1.0, act_weight: float = 1.0) -> list[float]:
+    """Per-token SAD loss weights separating `[REASON]` (`<think>...</think>`) from `[ACT]` (answer + tool calls, arXiv:2505.13820).
+
+    `IGNORE` tokens get weight `0.0`; tokens up to and including `close_id` (`</think>`) get `reason_weight`;
+    all subsequent taught tokens in the turn get `act_weight`.
+    """
+    weights = [0.0] * len(labels)
+    i = 0
+    while i < len(labels):
+        if labels[i] == IGNORE:
+            i += 1
+            continue
+        end = next((j for j in range(i, len(labels)) if labels[j] == IGNORE), len(labels))
+        try:
+            body = labels.index(close_id, i, end) + 1
+        except ValueError:
+            body = i
+        for j in range(i, body):
+            weights[j] = float(reason_weight)
+        for j in range(body, end):
+            weights[j] = float(act_weight)
+        i = end
+    return weights
 
 
 def epochs_that_fit(minutes: float, seconds_per_token: float, tokens: int, most: float) -> float:
@@ -171,11 +203,13 @@ def load_tokenizer(folder):
                                    chat_template=(folder / "chat_template.jinja").read_text(encoding="utf-8"))
 
 
-def encode(example: dict, tok, head: int | None = None, thinking: bool = True, shell_head: int | None = None) -> dict[str, list[int]]:
+def encode(example: dict, tok, head: int | None = None, thinking: bool = True, shell_head: int | None = None,
+           thinking_only: bool = False, reason_weight: float = 1.0, act_weight: float = 1.0) -> dict[str, list]:
     """Token ids and labels of one line written by scripts/03_filter_rebalance.py. `head`, `thinking`, `shell_head`: see `focus`.
 
     The template writes one `<|image_pad|>` for a picture. It is replaced by the pads that the processor makes of a picture
     of that size (`picture_pads`), so that the ids are those of the training run and the length is the length it sees.
+    When `reason_weight != act_weight`, also emits per-token `loss_weights` for SAD segment-weighted training.
     """
     text = tok.apply_chat_template([with_picture_blocks(m) for m in example["messages"]], tools=example["tools"] or None,
                                    reasoning_effort=example["reasoning_effort"], tokenize=False)
@@ -189,8 +223,14 @@ def encode(example: dict, tok, head: int | None = None, thinking: bool = True, s
         ids = [x for i in ids for x in ([pad] * next(sizes) if i == pad else [i])]
     header = tok("<|im_start|>assistant\n", add_special_tokens=False)["input_ids"]
     end = tok.convert_tokens_to_ids("<|im_end|>")
+    close_id = tok.convert_tokens_to_ids("</think>")
     taught = [m for m in example["messages"] if m["role"] == "assistant" and m["train"]]
     labels = assistant_labels(ids, header, end, [m["train"] for m in example["messages"] if m["role"] == "assistant"])
     shell = None if shell_head is None else [c["function"]["name"] in SHELL_TOOLS for m in taught for c in m.get("tool_calls") or []]
-    return {"input_ids": ids, "labels": focus(labels, tok.convert_tokens_to_ids("</think>"), head, thinking=thinking,
-                                              call_id=tok.convert_tokens_to_ids("<tool_call>"), shell_head=shell_head, shell=shell)}
+    focused = focus(labels, close_id, head, thinking=thinking,
+                    call_id=tok.convert_tokens_to_ids("<tool_call>"), shell_head=shell_head, shell=shell,
+                    thinking_only=thinking_only)
+    out: dict[str, list] = {"input_ids": ids, "labels": focused}
+    if reason_weight != act_weight and not thinking_only:
+        out["loss_weights"] = segment_weights(focused, close_id, reason_weight=reason_weight, act_weight=act_weight)
+    return out

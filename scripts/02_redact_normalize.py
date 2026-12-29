@@ -595,6 +595,7 @@ def _finalize_conversation(
     has_recovery: bool,
     rules: dict[str, Any],
     stats: dict[str, Any],
+    source_session_uuid: str | None = None,
 ) -> list[dict[str, Any]]:
     # Strip any trailing assistant turn whose tool_calls never received a tool response
     while messages:
@@ -642,19 +643,22 @@ def _finalize_conversation(
     stats["records_emitted"][source] += 1
     stats["thinking_tiers"][tier] += 1
 
+    metadata: dict[str, Any] = {
+        "source": source,
+        "model": model,
+        "model_weight": get_model_weight(source, model, rules),
+        "has_recovery": has_recovery,
+        "parallel_tool_calls": parallel_count,
+        "has_thai_prose": has_thai,
+        "thinking_tier": tier,
+        "training_use": "full",
+    }
+    if source_session_uuid:
+        metadata["source_session_uuid"] = source_session_uuid
     return [
         {
             "messages": messages,
-            "metadata": {
-                "source": source,
-                "model": model,
-                "model_weight": get_model_weight(source, model, rules),
-                "has_recovery": has_recovery,
-                "parallel_tool_calls": parallel_count,
-                "has_thai_prose": has_thai,
-                "thinking_tier": tier,
-                "training_use": "full",
-            },
+            "metadata": metadata,
         }
     ]
 
@@ -764,6 +768,20 @@ def _emit_assistant_turn(
 
     stats["turns_kept"][source] += 1
     return msg, new_sig
+
+
+_SESSION_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+
+def _claude_source_session_uuid(fp: Path) -> str | None:
+    """Parent session UUID for a Claude transcript, including subagent files under `<uuid>/subagents/`."""
+    if fp.parent.name == "subagents" and len(fp.parents) >= 2:
+        candidate = fp.parents[1].name
+    else:
+        candidate = fp.stem
+    return candidate if _SESSION_UUID_RE.fullmatch(candidate) else None
 
 
 def normalize_claude_file(
@@ -981,7 +999,10 @@ def normalize_claude_file(
                     tool_names[str(tc["id"])] = tc["function"]["name"]
                 messages.append(msg_out)
 
-    return _finalize_conversation("claude", primary_model, messages, has_recovery, rules, stats)
+    return _finalize_conversation(
+        "claude", primary_model, messages, has_recovery, rules, stats,
+        source_session_uuid=_claude_source_session_uuid(fp),
+    )
 
 
 def normalize_antigravity_file(fp: Path, rules: dict[str, Any], stats: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1413,7 +1434,9 @@ def normalize_opencode_db(
                                 stats["truncated_tool_results"] += 1
                             messages.append({"role": "tool", "tool_call_id": cid, "content": out_clean})
 
-            results.extend(_finalize_conversation("opencode", primary_model, messages, has_recovery, rules, stats))
+            results.extend(_finalize_conversation(
+                "opencode", primary_model, messages, has_recovery, rules, stats, source_session_uuid=sid,
+            ))
     finally:
         con.close()
 

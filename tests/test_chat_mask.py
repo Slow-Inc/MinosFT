@@ -196,3 +196,40 @@ def test_a_value_that_is_no_layer_count_is_refused_before_the_weights_are_loaded
     from train.chat_mask import offload_layers
     with pytest.raises(ValueError, match="offload"):
         offload_layers(text)
+
+
+def test_thinking_only_masks_response_and_tool_calls_for_val_loss_thinking():
+    from train.chat_mask import focus
+    tok = Words()
+    example = {"messages": [{"role": "user", "content": "fix bug"}, _says("check trace first", "fixed", Edit="a.py")],
+               "tools": [], "reasoning_effort": "high"}
+    row = encode(example, tok, thinking_only=True)
+    assert tok.taught(row) == "<think> check trace first </think>"
+    ids = turn(ASSISTANT, THINK, 70, 71, CLOSE, 60, 61)
+    assert [x for x in focus(assistant_labels(ids, HEADER, END), CLOSE, thinking_only=True) if x != IGNORE] == [THINK, 70, 71, CLOSE]
+
+
+def test_sad_segment_weights_assign_reason_and_act_weights():
+    from train.chat_mask import segment_weights
+    ids = turn(USER, 50) + turn(ASSISTANT, THINK, 70, CLOSE, 60, 61)
+    labels = assistant_labels(ids, HEADER, END)
+    w = segment_weights(labels, CLOSE, reason_weight=0.7, act_weight=1.0)
+    assert len(w) == len(labels)
+    # USER turn + assistant header are IGNORE -> 0.0; THINK..CLOSE -> 0.7; 60, 61, END -> 1.0
+    assert [x for x in w if x > 0] == [0.7, 0.7, 0.7, 1.0, 1.0, 1.0]
+    tok = Words()
+    example = {"messages": [{"role": "user", "content": "hi"}, _says("plan", "ok")], "tools": [], "reasoning_effort": "high"}
+    row_unweighted = encode(example, tok)
+    assert "loss_weights" not in row_unweighted
+    row_weighted = encode(example, tok, reason_weight=0.7, act_weight=1.0)
+    assert "loss_weights" in row_weighted and len(row_weighted["loss_weights"]) == len(row_weighted["input_ids"])
+    assert [x for x in row_weighted["loss_weights"] if x > 0] == [0.7, 0.7, 0.7, 1.0, 1.0]
+
+
+
+def test_a_turn_with_no_thinking_gives_the_thinking_loss_nothing():
+    """#110: an `off` example is rendered with `<think></think>`; the two tags alone are no thinking to score."""
+    from train.chat_mask import focus
+    ids = turn(USER, 50) + turn(ASSISTANT, THINK, CLOSE, 60, 61) + turn(USER, 51) + turn(ASSISTANT, THINK, 70, CLOSE, 62)
+    labels = focus(assistant_labels(ids, HEADER, END), CLOSE, thinking_only=True)
+    assert [x for x in labels if x != IGNORE] == [THINK, 70, CLOSE]

@@ -43,6 +43,13 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from scripts.v5_distill.extractor import (
+    compute_session_id as _session_id_from_messages,
+    is_benchmark_messages as _is_benchmark_messages,
+)
+
 _spec = importlib.util.spec_from_file_location("redact_normalize", ROOT / "scripts" / "02_redact_normalize.py")
 norm = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(norm)
@@ -110,7 +117,8 @@ TEACHER_SIG_RE = re.compile(
 WRITE_TOOLS = ("Write", "write", "write_file", "apply_patch")  # these may name a file that does not exist yet
 CHANGE_TOOLS = (*WRITE_TOOLS, "Edit", "edit", "edit_file")
 VERIFY_RE = re.compile(r"pytest|unittest|\b(?:npm|bun|pnpm|yarn) (?:run )?(?:test|build)|ctest|cargo (?:test|build)|\btsc\b|\bruff\b|vitest|go test"
-                       r"|\bmake\b|playwright", re.IGNORECASE)
+                       r"|\bmake\b|playwright|\bcmake\b|\bninja\b|\bnvcc\b|\bg\+\+\b|\bclang\+\+\b|\bbiome\b|\beslint\b|\bprettier\b|\bmypy\b|\bpyright\b|\bjest\b|\bmocha\b"
+                       r"|node\s+--(?:test|check)|bash\s+-n|\bshellcheck\b|msbuild|dotnet\s+(?:build|test)|\bgradle\b|\bmvn\b|build-[^\s]*\.bat", re.IGNORECASE)
 READ_TOOLS = ("Read", "read", "read_file", "view_file")
 # What a test, build or lint run prints when it found a problem in the code, as opposed to failing to run at all
 CHECK_FAILURE_RE = re.compile(r"^(?:FAILED|ERROR) \S+::|\b[1-9]\d* failed\b|\bAssertionError\b|ERROR collecting|^FAILED \((?:failures|errors)="
@@ -225,6 +233,19 @@ def _tool_text(text: str) -> str:
     return "(no output)" if not stripped or stripped == "{}" else stripped
 
 
+# Known boolean tool parameters that some logs serialize as "true"/"false" strings (#110).
+BOOL_TOOL_ARGS = frozenset({"run_in_background", "replace_all", "dangerouslyDisableSandbox", "allow_large"})
+_BOOL_STRINGS = {"true": True, "false": False}
+# Shell commands that write or patch source files via heredoc/inline python/redirect instead of Edit/Write (#110).
+BASH_FILE_HACK_RE = re.compile(
+    r"(?:\bcat\s+[^\n]*<<|\b(?:python3?|node)\b[^\n]*<<[^\n]*\n[\s\S]{0,4000}\b(?:open\(|writeFile|write_text)\b"
+    r"|\bpython3?\s+-c\b[^\n]*\b(?:open\(|write_text)\b"
+    r"|\bsed\s+-i\b|\b(?:Set-Content|Out-File)\b"
+    r"|>\s*['\"]?[^\s'\"]+\.(?:py|ts|tsx|js|jsx|mjs|cjs|html|css|scss|json|yaml|yml|toml|rs|go|java|cpp|c|h)\b)",
+    re.IGNORECASE,
+)
+
+
 def _with_arguments(m: dict[str, Any]) -> dict[str, Any]:
     """The message with every call's arguments as an object, which is what the template needs."""
     if m.get("tool_calls"):
@@ -237,6 +258,12 @@ def _with_arguments(m: dict[str, Any]) -> dict[str, Any]:
                 pass
             if not isinstance(args, dict):
                 args = {"input": raw}  # Codex sends exec and apply_patch input as plain text
+            else:
+                coerced = {
+                    k: (_BOOL_STRINGS[v.strip().lower()] if k in BOOL_TOOL_ARGS and isinstance(v, str) and v.strip().lower() in _BOOL_STRINGS else v)
+                    for k, v in args.items()
+                }
+                args = coerced
             calls.append({**c, "function": {"name": c["function"]["name"], "arguments": args}})
         m = m | {"tool_calls": calls}
     return m
@@ -262,6 +289,8 @@ def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable
     shows are left on the message as `cut_words`, for _mark_unread_words().
     """
     text = json.dumps(m, ensure_ascii=False)
+    non_tool_text = json.dumps({k: v for k, v in m.items() if k != "tool_calls"}, ensure_ascii=False)
+    special_in_text = bool(CONTROL_RE.search(non_tool_text) or TEMPLATE_TAG_RE.search(non_tool_text))
     text, tokens = CONTROL_RE.subn(r"<|\1 |>", text) if "<|" in text else (text, 0)
     text, tags = TEMPLATE_TAG_RE.subn(r"<\1\2 >", text) if "<" in text else (text, 0)
     text = hide(text)
@@ -277,8 +306,8 @@ def _clean(m: dict[str, Any], source: str, rules: dict[str, Any], hide: Callable
     if "sidecar://swarm/" in text:
         text = SWARM_UI_LINK_RE.sub("", text)
     m = json.loads(text)
-    if tokens + tags and m["role"] == "assistant":
-        m.setdefault("failed", "template_tag")  # its text is no longer what the teacher wrote
+    if tokens + tags and m["role"] == "assistant" and special_in_text:
+        m.setdefault("failed", "template_tag")  # a tag in prose/thinking is no longer what the teacher wrote
     if m["role"] == "user":
         m["content"] = _request(m["content"])
     if m["role"] == "assistant" and isinstance(m.get("content"), str) and m["content"].lstrip().startswith("กำลัง"):
@@ -427,17 +456,30 @@ def _portable(messages: list[dict[str, Any]], source: str, rules: dict[str, Any]
         if m.get("tool_calls"):
             dropped |= {c["id"] for c in m["tool_calls"]
                         if any(fnmatch.fnmatch(c["function"]["name"], pat) for pat in skip)}
-            calls, program = [], False
+            calls, harness_calls, program = [], [], False
             for c in _with_arguments(m)["tool_calls"]:
                 if c["id"] in dropped:
                     continue
-                if source == "codex" and c["function"]["name"] == "exec":
+                name = c["function"]["name"]
+                if source == "codex" and name == "exec":
                     plain = _command_in_script(str(c["function"]["arguments"].get("input", "")))
                     program |= plain is None
                     c = c | {"function": plain or c["function"]}
-                program |= source == "codex" and c["function"]["name"] in CODEX_ONLY_TOOLS
-                program |= source == "claude" and (c["function"]["name"] in CLAUDE_ONLY_TOOLS or c["function"]["name"].startswith("mcp__"))
+                    name = c["function"]["name"]
+                is_harness = (
+                    (source == "claude" and (name in CLAUDE_ONLY_TOOLS or name.startswith("mcp__")))
+                    or (source == "codex" and name in CODEX_ONLY_TOOLS)
+                )
+                if is_harness:
+                    harness_calls.append(c)
+                    continue
                 calls.append(c)
+            if harness_calls:
+                if calls:
+                    dropped |= {c["id"] for c in harness_calls}  # mixed turn: strip harness calls only
+                else:
+                    calls = harness_calls
+                    program = True  # pure harness turn stays context-only and failed
             if not calls and not m["content"]:
                 continue
             m = {k: v for k, v in m.items() if k != "tool_calls"} | ({"tool_calls": calls} if calls else {}) | ({"failed": "harness_tool"} if program else {})
@@ -468,6 +510,17 @@ def _is_shell_write(call: dict[str, Any]) -> bool:
     args = call["function"]["arguments"]
     cmd = next((str(args[k]) for k in ("command", "cmd", "CommandLine") if isinstance(args, dict) and args.get(k)), "")
     return bool(cmd and (WRITE_CMD_RE.search(cmd) or "<<" in cmd))
+
+
+EPHEMERAL_PATH_RE = re.compile(
+    r"(?:^|[\\/])(?:tmp|temp|scratch|scratchpad|agent-work|tmp_work)(?:[\\/]|$)|\.output(?:$|[\"'\s])",
+    re.IGNORECASE,
+)
+
+
+def _is_ephemeral_path(path: str) -> bool:
+    """A scratch/task-output path is not a guessed repository path."""
+    return bool(CLAUDE_TEMP_PATH_RE.search(path) or EPHEMERAL_PATH_RE.search(path))
 
 
 def _has_restated_paragraph(thinking: str) -> bool:
@@ -506,6 +559,9 @@ def _mark_weak_turns(window: list[dict[str, Any]], protected: Callable[[dict[str
     """
     seen, last, pictures, blind, sees = "", set(), set(), False, False
     think_limit, act_limit = (cfg or {}).get("bloated_plan_think_chars"), (cfg or {}).get("bloated_plan_max_action_chars", 0)
+    efficiency = (cfg or {}).get("efficiency") or {}
+    readonly_budget = efficiency.get("readonly_think_chars")
+    unteach_bash_writes = bool(efficiency.get("unteach_bash_file_writes"))
     gap = any(m["content"] == OMITTED for m in window)
     for m in window:
         calls = [c for c in m.get("tool_calls") or []]
@@ -523,11 +579,13 @@ def _mark_weak_turns(window: list[dict[str, Any]], protected: Callable[[dict[str
             unchanged = list(itertools.takewhile(lambda c: _is_readonly_call(c) or json.dumps(c["function"], sort_keys=True) in last, calls))
             repeated = any(json.dumps(c["function"], sort_keys=True) in last for c in unchanged)
             paths = [str(v) for c in calls if c["function"]["name"] in READ_TOOLS for v in c["function"]["arguments"].values()
-                     if isinstance(v, str) and re.search(r"[\\/]", v) and not PICTURE_RE.search(v)]  # a script names its own screenshots (#72)
+                     if isinstance(v, str) and re.search(r"[\\/]", v) and not PICTURE_RE.search(v)
+                     and not _is_ephemeral_path(v)]  # a script names its own screenshots (#72); scratch paths are not guesses
             guessed = any(re.split(r"[\\/]", p)[-1].lower() not in seen for p in paths)
             if gap:  # it may have learned of a file in the steps that are gone
                 named = {n.lower() for c in calls
                          if c["function"]["name"] not in WRITE_TOOLS and not _is_shell_write(c)
+                         and not any(_is_ephemeral_path(v) for v in _strings(c["function"]["arguments"]))
                          for n in FILE_NAME_RE.findall(json.dumps(c["function"]["arguments"], ensure_ascii=False)[:2000])}
                 guessed |= any(n not in seen for n in named)
             waits = not calls and _is_waiting(m["content"])
@@ -540,16 +598,33 @@ def _mark_weak_turns(window: list[dict[str, Any]], protected: Callable[[dict[str
             internal_path = any(CLAUDE_INTERNAL_PATH_RE.search(p) for c in calls for p in _strings(c["function"]["arguments"]))
             visual_claim = not sees and bool(VISUAL_CLAIM_RE.search(m["content"] + "\n" + (m.get("reasoning_content") or "")))
             thinking = (m.get("reasoning_content") or "").strip()
-            bloated_readonly = (
-                not protected(m) and not m["content"].strip() and bool(calls) and len(thinking) > BLOAT_THINK_CHARS
-                and all(_is_readonly_call(c) for c in calls)
-            )
+            parallel_read = len(calls) >= 2 and all(_is_readonly_call(c) for c in calls)
+            picture_read = any(c["function"]["name"] in READ_TOOLS and any(PICTURE_RE.search(p) for p in _strings(c["function"]["arguments"]) if len(p) < 400) for c in calls)
+            if readonly_budget is not None:
+                # v5 efficiency policy: a routine read-only call must not be preceded by a long essay, whether or not
+                # the turn also carries visible text and whether or not its teacher is otherwise protected.
+                bloated_readonly = (
+                    bool(calls) and not parallel_read and not picture_read and bool(thinking) and len(thinking) > int(readonly_budget)
+                    and all(_is_readonly_call(c) for c in calls)
+                )
+            else:
+                bloated_readonly = (
+                    not protected(m) and not m["content"].strip() and bool(calls) and len(thinking) > BLOAT_THINK_CHARS
+                    and all(_is_readonly_call(c) for c in calls)
+                )
             restated_loop = _has_restated_paragraph(thinking)
+            bash_file_hack = unteach_bash_writes and any(
+                (c["function"]["name"] in SHELL_TOOLS or c["function"]["name"] == "PowerShell")
+                and any(BASH_FILE_HACK_RE.search(str(c["function"]["arguments"].get(k, "")))
+                        for k in ("command", "cmd", "CommandLine"))
+                for c in calls
+            )
             acted = len(m["content"]) + sum(len(json.dumps(c["function"]["arguments"], ensure_ascii=False)) for c in calls)
             bloated_plan = bool(think_limit) and len(thinking) > think_limit and acted < act_limit
             dumped = json.dumps(m, ensure_ascii=False)
             weak = {"blind_picture": blind, "guessed_path": guessed, "waiting": waits, "handback": handback, "polling": polling,
                     "internal_path": internal_path, "visual_claim": visual_claim, "bloated_readonly": bloated_readonly,
+                    "bash_file_hack": bash_file_hack,
                     "restated_loop": restated_loop, "repeated_call": repeated,
                     "masked": MASK_RE.search(dumped) or FERNET_RE.search(dumped),
                     "bloated_plan": bloated_plan}
@@ -604,6 +679,18 @@ def _cut_middle(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit * 3 // 4] + CUT + text[-(limit // 4):]
 
 
+def _context_thinking_fill(m: dict[str, Any]) -> str:
+    """A minimal action-grounded thought for a non-taught context turn whose log recorded no thinking.
+
+    Qwen4's template renders missing reasoning_content as an empty <think></think>, and empty blocks in history
+    teach the model to skip thinking (vLLM #72149). This text is context only: the turn stays train=False.
+    """
+    names = [c["function"]["name"] for c in m.get("tool_calls") or []]
+    if names:
+        return f"Next I will call the {', '.join(names)} tool."
+    return "Next I will reply with the verified result."
+
+
 def _shortened(m: dict[str, Any], limit: int, quoted: Iterable[str] = (), room: int = 0) -> dict[str, Any]:
     """An old call without the middle of its long arguments, such as the file it wrote.
 
@@ -619,7 +706,8 @@ def _shortened(m: dict[str, Any], limit: int, quoted: Iterable[str] = (), room: 
 
     out = m
     if m.get("reasoning_content") and len(m["reasoning_content"]) > limit:
-        out = out | {"reasoning_content": ""}
+        # Cut, not cleared (#110): cleared, 69% of the context turns of v4 stood before a taught turn as `<think></think>`
+        out = out | {"reasoning_content": _cut_middle(m["reasoning_content"], limit)}
     if not out.get("tool_calls"):
         return out
     return out | {"tool_calls": [c | {"function": c["function"] | {"arguments": cut(c["function"]["arguments"])}} for c in out["tool_calls"]]}
@@ -819,6 +907,9 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
     if _refused(meta["source"], None, rules):  # 02 drops such a session, but an older or a remote export may hold it (#77)
         outcomes.update((m.get("model", meta["model"]), "source_disabled") for m in record["messages"] if m["role"] == "assistant")
         return []
+    if cfg.get("exclude_benchmark") and _is_benchmark_messages(record.get("messages") or []):
+        outcomes.update((m.get("model", meta["model"]), "benchmark_excluded") for m in record["messages"] if m["role"] == "assistant")
+        return []
     keep_images = cfg.get("keep_images") or 0
     source_msgs = _with_known_results(_one_turn_each(_portable(_with_pictures(record["messages"], keep_images), meta["source"], rules)))
     source_msgs = _mark_policy_breaks(source_msgs, meta["source"], rules, meta["model"])
@@ -828,7 +919,7 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         return []
     outcome = {k: "not_reached" for k, m in enumerate(source_msgs) if m["role"] == "assistant"}  # until a window shows it
     known = (catalog or {}).get(meta["source"]) if meta.get("training_use", "full") == "full" else None
-    session = hashlib.sha256(source_msgs[0]["content"].encode()).hexdigest()[:16]
+    session = _session_id_from_messages(record.get("messages") or [])
     use = meta.get("training_use", "full")
     rename = _pseudonyms(session, rules)
     count_text = count
@@ -938,13 +1029,28 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
     def writer(m: dict[str, Any]) -> str:
         return m.get("model", meta["model"])
 
+    efficiency = cfg.get("efficiency") or {}
+    rewritten_only = [str(x) for x in (efficiency.get("rewritten_only_models") or [])]
+    forbid_empty = bool(efficiency.get("forbid_empty_thinking"))
+    empty_policy = str(efficiency.get("empty_thinking_context")
+                       or ("drop" if forbid_empty else "allow")).lower()
+
+    def needs_rewrite(m: dict[str, Any]) -> bool:
+        """A summarised-thinking teacher whose original narrator summary must not be taught (v5)."""
+        return bool(rewritten_only) and _model_in(writer(m), rewritten_only) and bool((m.get("reasoning_content") or "").strip())
+
     def protected(m: dict[str, Any]) -> bool:
         return _is_protected_model(writer(m), cfg)
 
     def trainable(m: dict[str, Any], effort: str) -> bool:
         """Not the reply a short request refers to, not a failed action, and not a turn whose thinking the log lost."""
-        return (m["role"] == "assistant" and not m.get("context_only") and not m.get("failed")
-                and bool(m["content"] or m.get("tool_calls")) and (effort == "off" or bool(m.get("reasoning_content"))))
+        if not (m["role"] == "assistant" and not m.get("context_only") and not m.get("failed")
+                and not m.get("_context_fill")
+                and bool(m["content"] or m.get("tool_calls"))):
+            return False
+        if needs_rewrite(m) and not m.get("v5_source"):
+            return False
+        return effort == "off" or bool(m.get("reasoning_content"))
 
     while i < len(source_msgs):
         first = source_msgs[i]
@@ -1019,6 +1125,15 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         _mark_unread_words(window)
         _mark_weak_turns(window, protected, cfg)
 
+        # Fill empty non-taught context thinking before the token budget is checked, so the filler tokens are
+        # counted and an example near max_tokens does not go over the limit after the trim loop. `_context_fill`
+        # keeps a filled turn out of the loss; the marker is removed before the example is emitted.
+        if empty_policy == "fill" and any(trainable(m, "high") for m in window):
+            for m in window:
+                if m["role"] == "assistant" and not (m.get("reasoning_content") or "").strip():
+                    m["reasoning_content"] = _context_thinking_fill(m)
+                    m["_context_fill"] = True
+
         for k, m in enumerate(window[led:], start):
             if m["role"] == "assistant" and not trainable(m, "high"):
                 missing = "no_thinking" if _teaches_thinking(writer(m), cfg) else "thinking_not_taught"
@@ -1028,6 +1143,9 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             effort = "high" if any(trainable(m, "high") for m in window) else "off"
             while len(window) > led and not trainable(window[-1], effort):  # an untrained tail is dead weight
                 window.pop()
+            for m in window:
+                if m["role"] == "assistant":
+                    m["train"] = trainable(m, effort)
             if len(window) <= led or count(window, _tools(window, known), effort) <= cfg["max_tokens"]:
                 break
             window.pop()
@@ -1044,6 +1162,25 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
         trained_turns = [m for m in window if m.get("train", False)]
         substantial = sum(len(json.dumps(m, ensure_ascii=False)) for m in trained_turns) >= 2000
         taught = [k for k, m in enumerate(window[led:], start) if m.get("train")]
+        # v5 efficiency policy. A summarised teacher's old narrator summary is never taught, so a window left
+        # with no rewritten thinking must not fall back to "off" and teach the original summary anyway.
+        if effort == "off" and any(m["role"] == "assistant" and needs_rewrite(m)
+                                    and (m.get("reasoning_content") or "").strip() for m in window):
+            outcome.update(dict.fromkeys(taught, "thinking_not_rewritten"))
+            continue
+        # Qwen4's template renders missing thinking as an empty <think></think>; with such a block in the context
+        # the model learns to skip thinking (vLLM #72149: P(</think>) rises from 0.04% to 33-59%). In a
+        # thinking-mode example every assistant context turn must carry non-empty thinking. `drop` rejects the
+        # window; `fill` inserts a minimal action-grounded line into non-taught context turns (masked from loss).
+        if effort != "off" and empty_policy in ("drop", "fill"):
+            empties = [m for m in window
+                       if m["role"] == "assistant" and not (m.get("reasoning_content") or "").strip()]
+            if empties:
+                if empty_policy == "drop" or any(m.get("train") for m in empties):
+                    outcome.update(dict.fromkeys(taught, "empty_thinking_in_context"))
+                    continue
+                for m in empties:
+                    m["reasoning_content"] = _context_thinking_fill(m)
         if resumed and len(trained_turns) < cfg["min_resumed_turns"] and not any(map(protected, trained_turns)) and not substantial:
             outcome.update(dict.fromkeys(taught, "too_few_turns"))
             continue  # too little to teach for this resumed window; keep scanning later windows (#37)
@@ -1057,10 +1194,14 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
                 effort = "low"
         window = _with_known_results(window)
         for m in window:
-            for mark in ("context_only", "failed", "model", "cut_words"):
+            for mark in ("context_only", "failed", "model", "cut_words", "_context_fill"):
                 m.pop(mark, None)
         tools = _tools(window, known)
         kind, tokens = _slice(window, use, rules, meta["source"]), count(window, tools, effort)
+        if tokens > cfg["max_tokens"]:
+            # fail closed: a late count change must never emit an over-limit example
+            outcome.update(dict.fromkeys(taught, "over_token_limit"))
+            continue
         first_user = next((m["content"] for m in window if m["role"] == "user"), "")
         # The limit is for the answer: the tools declared for its source alone can exceed it (#79)
         if (kind == "trivial" and count(window, None, effort) > cfg["trivial_max_tokens"] or SKIP_PROMPT_RE.search(first_user)
@@ -1198,8 +1339,12 @@ def _taught_chars(e: dict[str, Any], shell_limit: int | None = None) -> int:
 LEFT_OUT = ("thinking_not_taught", "tool_without_thinking", "teaches_too_little", "over_session_limit")
 
 
-def _worth_their_size(pool: list[dict[str, Any]], cfg: dict[str, Any]) -> tuple[list, dict[str, int]]:
-    """The pool without the tool-use examples that the rules of #80 and #86 leave out, and how many each rule left out."""
+def _worth_their_size(pool: list[dict[str, Any]], cfg: dict[str, Any],
+                      metrics: dict[str, Any] | None = None) -> tuple[list, dict[str, int]]:
+    """The pool without the tool-use examples that the rules of #80 and #86 leave out, and how many each rule left out.
+
+    If `metrics` is given, it is updated in place with `mega_cap_hits` and `density_drops`.
+    """
     def per_token(e: dict[str, Any]) -> float:
         return _taught_chars(e) / max(e["metadata"]["tokens"], 1)
 
@@ -1223,10 +1368,19 @@ def _worth_their_size(pool: list[dict[str, Any]], cfg: dict[str, Any]) -> tuple[
             left[id(e)] = "teaches_too_little"
         else:
             sessions.setdefault(e["metadata"]["session"], []).append(e)
-    limit = cfg.get("max_examples_per_session")
-    if limit:
-        for examples in sessions.values():
-            left.update((id(e), "over_session_limit") for e in sorted(examples, key=order)[limit:])
+    mega_limits = cfg.get("mega_examples_per_session") or {}
+    default_limit = cfg.get("max_examples_per_session")
+    mega_cap_hits = 0
+    for session, examples in sessions.items():
+        limit = mega_limits.get(session, default_limit)
+        if limit:
+            dropped = sorted(examples, key=order)[int(limit):]
+            left.update((id(e), "over_session_limit") for e in dropped)
+            if session in mega_limits:
+                mega_cap_hits += len(dropped)
+    if metrics is not None:
+        metrics["mega_cap_hits"] = mega_cap_hits
+        metrics["density_drops"] = sum(1 for v in left.values() if v == "teaches_too_little")
     return [e for e in pool if id(e) not in left], dict.fromkeys(LEFT_OUT, 0) | Counter(left.values())
 
 
@@ -1241,7 +1395,18 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
     emptiest slice.
     """
     cfg = rules["examples"]
-    pool, left_out = _worth_their_size(pool, cfg)
+    metrics: dict[str, Any] = {}
+    openings: dict[str, set[str]] = {}
+    for e in pool:
+        if e["metadata"].get("opening"):
+            first_user = next(
+                (str(m.get("content") or "") for m in e.get("messages") or [] if m.get("role") == "user"), ""
+            )
+            openings.setdefault(str(e["metadata"]["session"]), set()).add(
+                hashlib.sha256(first_user.encode()).hexdigest()
+            )
+    metrics["session_key_collisions"] = sum(1 for v in openings.values() if len(v) > 1)
+    pool, left_out = _worth_their_size(pool, cfg, metrics)
     rng = random.Random(cfg["seed"])
     shuffled = sorted(pool, key=lambda e: rng.random() ** (1 / _example_weight(e, cfg)), reverse=True)
     targets = {name: int(cfg["target_tokens"] * share) for name, share in cfg["slice_shares"].items()}
@@ -1389,9 +1554,17 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
             parent.setdefault(pk, pk)
             _union(skey, pk)
 
+    rewritten_val_seed = cfg.get("rewritten_validation_seed")
+    rewritten_roots = {
+        _find(f"s:{e['metadata']['session']}")
+        for e in picked
+        if any(m.get("v5_source") for m in e["messages"] if m["role"] == "assistant")
+    } if rewritten_val_seed is not None else set()
+
     def held_out(e: dict[str, Any]) -> bool:
         root = _find(f"s:{e['metadata']['session']}")
-        digest = hashlib.sha256(f"{cfg['seed']}:{root}".encode()).hexdigest()
+        seed = rewritten_val_seed if root in rewritten_roots else cfg["seed"]
+        digest = hashlib.sha256(f"{seed}:{root}".encode()).hexdigest()
         return int(digest[:8], 16) / 2**32 < cfg["validation_share"]
 
     rng.shuffle(picked)
@@ -1406,8 +1579,10 @@ def assemble(pool: list[dict[str, Any]], rules: dict[str, Any]) -> tuple[list, l
                 "largest_same_prompt": max(prompts.values(), default=0),
                 "thinking_turns": sum(_thinking_turns(e)[0] for e in picked),
                 "thinking_large_writes": sum(_thinking_turns(e)[1] for e in picked)}
+    metrics["images_kept"] = sum(1 for e in train + val if any(m.get("images") for m in e["messages"]))
     return train, val, {"slices": slices, "tokens_by_source": dict(by_source), "off_share": round(off / max(high + off, 1), 3),
-                        "train": len(train), "validation": len(val), "selected": selected, "left_out": left_out}
+                        "train": len(train), "validation": len(val), "selected": selected, "left_out": left_out,
+                        "metrics": metrics}
 
 
 GIVEN_FIELDS = ("source", "session", "slice", "weight")  # what assemble() reads from an example's metadata

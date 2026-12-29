@@ -301,6 +301,7 @@ def test_progress_lines_of_a_thinking_summary_are_removed_and_the_thoughts_kept(
 
 
 def test_a_thought_that_starts_like_a_progress_line_is_kept(rules):
+    rules["examples"]["max_tokens"] = 70
     think = ("Still failing after the fix, so the cause is elsewhere.\n\nStill need to check the parser...\n\n"
              "Writing to a.py first. Then the test...\n\nStill writing the code. Almost done...\n\nStill writing this by hand is slow; use the helper.")
     [ex] = build(record(user(), call(0, think=think), result(0), say("done")), rules)
@@ -679,12 +680,17 @@ def test_protected_model_resumed_window_keeps_single_turn(rules):
     assert any(sum(1 for m in e["messages"] if m.get("train")) < 3 for e in exs[1:])
 
 
-def test_shortened_clears_long_reasoning_in_context_history():
-    msg = {"role": "assistant", "content": "", "reasoning_content": "plan " * 200,
+def test_long_reasoning_in_context_history_keeps_its_start_and_its_end():
+    """#110: #65 cleared it to make room; an empty `<think></think>` before a taught turn is what the model never sees in use."""
+    msg = {"role": "assistant", "content": "", "reasoning_content": "The loader fails first. " + "plan " * 200 + "So read loader.py next.",
            "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "Write", "arguments": {"content": "x" * 600}}}]}
     short = fr._shortened(msg, 100)
-    assert short["reasoning_content"] == ""
+    thought = short["reasoning_content"]
+    assert thought.startswith("The loader fails first.") and thought.endswith("So read loader.py next.") and fr.CUT in thought
+    assert len(thought) == 100 + len(fr.CUT)
     assert len(short["tool_calls"][0]["function"]["arguments"]["content"]) < 200
+    kept = msg | {"reasoning_content": "short enough"}
+    assert fr._shortened(kept, 100)["reasoning_content"] == "short enough"
 
 
 def test_a_codex_script_with_one_command_becomes_that_command(rules):
@@ -2214,7 +2220,7 @@ def test_a_harness_denial_a_harness_fault_a_failed_patch_and_a_powershell_error_
 
 def test_an_old_write_that_is_shortened_keeps_the_lines_a_later_edit_quotes(rules):
     """#99: 60 of the 83 untaught `Edit` turns of v3.1 quoted a file whose `Write` the task so far showed without its middle."""
-    rules["examples"].update(max_tokens=260, max_old_argument_chars=120, keep_results=2, min_resumed_turns=1)
+    rules["examples"].update(max_tokens=390, max_old_argument_chars=120, keep_results=2, min_resumed_turns=1)
     code = "\n".join([*(f"const line_{k} = {k};" for k in range(30)), "const heroColor = '#112233';", *(f"const end_{k} = {k};" for k in range(30))])
     write = {"role": "assistant", "content": "", "reasoning_content": "write the scene",
              "tool_calls": [{"id": "cw", "type": "function", "function": {"name": "Write", "arguments": json.dumps({"file_path": "scene.ts", "content": code})}}]}
@@ -2382,3 +2388,374 @@ def test_an_example_is_given_the_effort_that_its_longest_taught_thought_shows(ru
     assert _efforts(rules, "claude-opus-5-6", "read it first", deep) == ["high"]
 
 
+# --- v5 efficiency policy (2026-12-28 Qwen4-35B-A3B behavior audit) ---
+
+def test_v5_readonly_budget_applies_with_visible_text_and_protected_teacher(rules):
+    rules["examples"].update(max_tokens=5000, thinking_models=["claude-*"])
+    rules["examples"]["efficiency"] = {"readonly_think_chars": 1500, "rewritten_only_models": ["claude-opus-5-6"]}
+    long_think = " ".join(
+        f"Tracing module_{i} dependency graph and checking invariant_{i} across callers." for i in range(40))
+    assert len(long_think) > 1500
+    read = named(1, "Read", file_path="app.py", think=long_think) | {
+        "content": "Let me inspect app.py.", "v5_source": "stage2_qwen4_batch"}
+    final = say("done", "The check passed.") | {"v5_source": "stage2_qwen4_batch"}
+    rec = record(user("inspect and update app.py"), read, result(1), final, source="claude")
+    rec["metadata"]["model"] = "claude-opus-5-6"  # protected teacher; the efficiency rule still applies
+    [ex] = build(rec, rules)
+    flags = [m["train"] for m in ex["messages"] if m["role"] == "assistant"]
+    assert flags == [False, True]
+    # Controlled: the same turn with a short thought is taught.
+    short_read = read | {"reasoning_content": "Read app.py to check the current implementation."}
+    rec2 = record(user("inspect and update app.py"), short_read, result(1), final, source="claude")
+    rec2["metadata"]["model"] = "claude-opus-5-6"
+    [ex2] = build(rec2, rules)
+    assert [m["train"] for m in ex2["messages"] if m["role"] == "assistant"] == [True, True]
+
+
+def test_v5_rewritten_only_models_teach_only_marked_rewrites(rules):
+    rules["examples"].update(max_tokens=5000, thinking_models=["claude-*"])
+    rules["examples"]["efficiency"] = {"rewritten_only_models": ["claude-opus-5-6", "claude-fable-5-2"]}
+    msgs = [
+        user("fix the broken test"),
+        named(1, "Read", file_path="a.py", think="I'm reading the file to find the assert."),
+        result(1),
+        named(2, "Edit", file_path="a.py", old_string="x", new_string="y",
+              think="The assertion expects y, so replace x with y.") | {"v5_source": "stage2_qwen4_batch"},
+        result(2),
+        say("fixed", "The test passes now.") | {"v5_source": "stage2_qwen4_batch"},
+    ]
+    rec = record(*msgs, source="claude")
+    rec["metadata"]["model"] = "claude-opus-5-6"
+    [ex] = build(rec, rules)
+    assert [(m["reasoning_content"], m["train"]) for m in ex["messages"] if m["role"] == "assistant"] == [
+        ("I'm reading the file to find the assert.", False),
+        ("The assertion expects y, so replace x with y.", True),
+        ("The test passes now.", True),
+    ]
+
+
+def test_v5_a_summary_only_window_is_dropped_not_taught_as_off(rules):
+    rules["examples"].update(max_tokens=5000, thinking_models=["claude-*"])
+    rules["examples"]["efficiency"] = {"rewritten_only_models": ["claude-opus-5-6"]}
+    msgs = [user("fix the broken test"),
+            named(1, "Read", file_path="a.py", think="I'm reading the file to find the assert."), result(1),
+            say("fixed", "The test passes now.")]
+    rec = record(*msgs, source="claude")
+    rec["metadata"]["model"] = "claude-opus-5-6"
+    assert build(rec, rules) == []
+
+
+def test_v5_empty_thinking_context_is_not_built_in_thinking_mode(rules):
+    rules["examples"].update(max_tokens=200)
+    rules["examples"]["efficiency"] = {"forbid_empty_thinking": True}
+    assert build(record(user(), call(0, think=""), result(0), say("it passed", "it passed")), rules) == []
+
+
+def test_v5_empty_thinking_context_can_be_filled_for_non_taught_turns(rules):
+    rules["examples"].update(max_tokens=200)
+    rules["examples"]["efficiency"] = {"empty_thinking_context": "fill"}
+    [ex] = build(record(user(), call(0, think=""), result(0), say("it passed", "it passed")), rules)
+    first, last = [m for m in ex["messages"] if m["role"] == "assistant"]
+    assert first["train"] is False
+    assert first["reasoning_content"] == "Next I will call the read tool."
+    assert "_context_fill" not in first
+    assert last["train"] is True and last["reasoning_content"] == "it passed"
+
+
+def test_v5_short_thoughts_stay_high_when_low_gear_is_disabled(rules):
+    rules["examples"].update(max_tokens=5000,
+                             effort_gears={"low_below": 0, "xhigh_above": 4000, "xhigh_models": ["claude-opus-5-6"]})
+    assert _efforts(rules, "claude-opus-5-6", "read it first", "then write it") == ["high"]
+
+
+def test_boolean_tool_args_coerce_string_booleans_and_infer_boolean_schema(rules):
+    """#110: stringified booleans like run_in_background='true' must become JSON booleans in both calls and schema."""
+    rules["examples"].update(max_tokens=5000, thinking_models=["claude-*"])
+    agent = named(1, "Agent", prompt="scan tests", run_in_background="true", think="Run the scan in background.")
+    edit = named(2, "Edit", file_path="app.py", old_string="a", new_string="b", replace_all="false",
+                 think="Replace the first match in app.py.")
+    rec = record(user("check and fix app.py"), agent, result(1, "app.py has a"), edit, result(2, "ok"),
+                 say("done", "The edit succeeded."), source="claude")
+    rec["metadata"]["model"] = "claude-opus-5-6"
+    [ex] = build(rec, rules)
+    calls = [c["function"] for m in ex["messages"] if m["role"] == "assistant" for c in (m.get("tool_calls") or [])]
+    assert calls[0]["arguments"]["run_in_background"] is True
+    assert calls[1]["arguments"]["replace_all"] is False
+    schemas = {t["function"]["name"]: t["function"]["parameters"]["properties"] for t in ex["tools"]}
+    assert schemas["Agent"]["run_in_background"] == {"type": "boolean"}
+    assert schemas["Edit"]["replace_all"] == {"type": "boolean"}
+
+
+def test_v5_unteach_bash_file_writes_masks_heredoc_and_python_patch_but_keeps_tests(rules):
+    """#110: under v5 efficiency policy, shell file-write hacks stay context-only while test commands stay taught."""
+    rules["examples"].update(max_tokens=5000, thinking_models=["claude-*"])
+    rules["examples"]["efficiency"] = {"unteach_bash_file_writes": True}
+    hack = named(1, "Bash", command="cat > app.py <<'EOF'\nprint(1)\nEOF", think="Write app.py via heredoc.")
+    py_patch = named(2, "Bash", command="python - <<'EOF'\np='app.py'; s=open(p).read().replace('1','2'); open(p,'w').write(s)\nEOF",
+                     think="Patch app.py via inline python.")
+    test_run = named(3, "Bash", command="pytest tests/ -q", think="Run pytest to verify.")
+    rec = record(user("update app.py and verify"), hack, result(1), py_patch, result(2), test_run, result(3, "1 passed"),
+                 say("done", "Tests pass."), source="claude")
+    rec["metadata"]["model"] = "claude-opus-5-6"
+    [ex] = build(rec, rules)
+    assert [m["train"] for m in ex["messages"] if m["role"] == "assistant"] == [False, False, True, True]
+
+    # Without the v5 flag, default behavior stays unchanged.
+    rules["examples"]["efficiency"] = {}
+    [ex_default] = build(rec, rules)
+    assert [m["train"] for m in ex_default["messages"] if m["role"] == "assistant"] == [True, True, True, True]
+
+
+def test_v5_rewritten_validation_seed_holds_out_rewritten_sessions_without_moving_unrewritten_split(rules):
+    """#110: rewritten sessions extracted strictly from v4 train have hash >= validation_share under seed=3407;
+    rewritten_validation_seed splits them into val without disturbing the unrewritten off-mode split."""
+    import hashlib
+    base_seed = 3407
+    val_share = 0.2
+    rules["examples"].update(
+        target_tokens=50000, slice_shares={"planning": 0.8, "language": 0.2}, max_off_share=0.5,
+        max_session_share=1.0, max_overlap=1.0, validation_share=val_share, seed=base_seed,
+        rewritten_validation_seed=20261228, min_taught_chars_per_token=0, max_examples_per_prompt=100,
+    )
+    # Build 20 rewritten sessions guaranteed to have hash >= 0.2 under base_seed (simulating train_only extraction)
+    rules_base = json.loads(json.dumps(rules))
+    rules_base["examples"].pop("rewritten_validation_seed", None)
+    off_pool = [
+        {
+            "messages": [user(f"ask {j:03d}"), {**say(f"ans {j:03d}", ""), "train": True}],
+            "tools": [], "reasoning_effort": "off",
+            "metadata": {"source": "gemini_enterprise", "model": "gemini-4-neon-enterprise", "session": f"off_{j:03d}", "slice": "language", "tokens": 20, "weight": 1.0},
+        }
+        for j in range(20)
+    ]
+
+    rw_pool = []
+    i = 0
+    while len(rw_pool) < 20:
+        sid = f"rw_{i:03d}"
+        i += 1
+        cand = {
+            "messages": [user(f"task {sid}"), {**say(f"reply {sid}", f"reason {sid}"), "train": True, "v5_source": "stage2_qwen4_batch"}],
+            "tools": [{"type": "function", "function": {"name": "Edit", "parameters": {"type": "object", "properties": {}}}}],
+            "reasoning_effort": "high",
+            "metadata": {"source": "claude", "model": "claude-opus-5-6", "session": sid, "slice": "planning", "tokens": 50, "weight": 1.0},
+        }
+        _, check_val, _ = fr.assemble([cand], rules_base)
+        if check_val:
+            continue
+        rw_pool.append(cand)
+
+    # Without rewritten_validation_seed, 0 rewritten sessions land in val
+    _, no_seed_val, _ = fr.assemble(rw_pool + off_pool, rules_base)
+    assert [e for e in no_seed_val if e["reasoning_effort"] == "high"] == []
+    off_val_want = {e["metadata"]["session"] for e in no_seed_val if e["reasoning_effort"] == "off"}
+
+    # With rewritten_validation_seed, rewritten sessions split into val while off examples stay identical to base_seed
+    train, val, _ = fr.assemble(rw_pool + off_pool, rules)
+    val_rw = [e for e in val if e["reasoning_effort"] == "high"]
+    train_rw = [e for e in train if e["reasoning_effort"] == "high"]
+    assert len(val_rw) >= 1 and len(train_rw) >= 1
+    off_val_got = {e["metadata"]["session"] for e in val if e["reasoning_effort"] == "off"}
+    assert off_val_got == off_val_want and len(off_val_got) >= 1
+
+
+# --- v5.2 pipeline fixes (2026-12-29) ---
+
+def test_v5_2_session_id_distinguishes_same_opener_and_matches_extractor(rules):
+    """Sessions sharing a harness caveat opener must not collapse into one session; 03 and the extractor agree."""
+    from scripts.v5_distill.extractor import compute_session_id
+    rules["examples"].update(max_tokens=5000)
+    opener = "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It is recorded here as context for later messages.</local-command-caveat>"
+    first = record(user(opener), user("please fix the broken test"), call(1), result(1), say("first", "the first task passed"))
+    second = record(user(opener), user("now please fix the other test"), call(2), result(2), say("second", "the second task passed"))
+    ex1 = build(first, rules)
+    ex2 = build(second, rules)
+    assert ex1 and ex2
+    assert ex1[0]["metadata"]["session"] != ex2[0]["metadata"]["session"]
+    assert ex1[0]["metadata"]["session"] == compute_session_id(first["messages"])
+    assert ex2[0]["metadata"]["session"] == compute_session_id(second["messages"])
+    assert build(first, rules)[0]["metadata"]["session"] == ex1[0]["metadata"]["session"]
+
+
+def test_v5_2_mega_examples_per_session_map_overrides_the_default_cap(rules):
+    pool = [_pooled("mega", i, tokens=100) for i in range(3)] + [_pooled("normal", 9, tokens=100)]
+    cfg = rules["examples"]
+    cfg.update(min_taught_chars_per_token=0, max_examples_per_session=10,
+               mega_examples_per_session={"mega": 1}, tool_slices_need_thinking=False, thinking_models=None)
+    kept, left = fr._worth_their_size(pool, cfg)
+    assert sum(e["metadata"]["session"] == "mega" for e in kept) == 1
+    assert sum(e["metadata"]["session"] == "normal" for e in kept) == 1
+    assert left["over_session_limit"] == 2
+
+
+def test_v5_2_parallel_reads_are_exempt_from_the_readonly_think_budget(rules):
+    rules["examples"].update(max_tokens=5000, thinking_models=["claude-*"])
+    rules["examples"]["efficiency"] = {"readonly_think_chars": 1500}
+    long_think = " ".join(
+        f"Tracing module_{i} dependency graph and checking invariant_{i} across callers." for i in range(40))
+    assert len(long_think) > 1500
+    pair = {"role": "assistant", "content": "", "reasoning_content": long_think, "tool_calls": [
+        {"id": "c1", "type": "function", "function": {"name": "Read", "arguments": {"file_path": "a.py"}}},
+        {"id": "c2", "type": "function", "function": {"name": "Read", "arguments": {"file_path": "b.py"}}},
+    ]}
+    rec = record(user("inspect a.py and b.py, then report what is broken"),
+                 pair, {"role": "tool", "tool_call_id": "c1", "content": "def a(): pass"},
+                 {"role": "tool", "tool_call_id": "c2", "content": "def b(): pass"},
+                 say("done", "The check passed."))
+    [ex] = build(rec, rules)
+    flags = [m["train"] for m in ex["messages"] if m["role"] == "assistant"]
+    assert flags == [True, True]
+
+
+def test_v5_2_zero_think_rewritten_only_model_is_eligible_for_backfill_path(rules):
+    """A zero-think Opus 5.6 turn has no narrator summary to protect; it must be eligible (off here) not dropped."""
+    rules["examples"].update(max_tokens=5000, thinking_models=["claude-*"])
+    rules["examples"]["efficiency"] = {"rewritten_only_models": ["claude-opus-5-6"]}
+    rec = record(user("fix the broken test"), named(1, "Read", file_path="a.py", think=""), result(1),
+                 say("The test passes now.", ""))
+    rec["metadata"]["model"] = "claude-opus-5-6"
+    exs = build(rec, rules)
+    assert exs
+    assert exs[0]["reasoning_effort"] == "off"
+    assert all(m.get("train") for m in exs[0]["messages"] if m["role"] == "assistant")
+
+
+@pytest.mark.parametrize("command", [
+    "cmake --build build",
+    "ninja -C build",
+    "nvcc -c kernel.cu",
+    "npx biome check src",
+    "npx biome lint src",
+    "npx eslint src",
+    "npx prettier --check src",
+    "npx mypy src",
+    "npx pyright",
+    "npx jest",
+    "node --test",
+    "node --check app.js",
+    "bash -n script.sh",
+    "shellcheck script.sh",
+])
+def test_v5_2_extended_verify_commands_are_checks(command):
+    assert fr._is_check({"name": "Bash", "arguments": {"command": command}})
+
+
+def test_v5_2_benchmark_sessions_are_excluded_by_config_flag(rules):
+    rules["examples"].update(max_tokens=5000, exclude_benchmark=True)
+    rec = record(
+        user("In `<REPO>/Fable 5.2\\Benchmark\\f05 - Cron Parser`, implement the parser."),
+        call(1), result(1), say("It works.", "I checked the parser."),
+    )
+    assert build(rec, rules) == []
+    rules["examples"]["exclude_benchmark"] = False
+    assert build(rec, rules)
+
+
+def test_v5_2_guessed_path_exempts_temporary_scratch_and_task_output(rules):
+    rules["examples"]["max_tokens"] = 5000
+    for path in ("/tmp/probe.py", "C:/Users/x/AppData/Local/Temp/claude/s/1/scratchpad/notes.md", "tasks/probe.output"):
+        rec = record(
+            user("Inspect the temporary file and report what it contains"),
+            named(1, "Read", think="I will read the temporary file before reporting.", file_path=path),
+            result(1, "contents"),
+            say("The temporary file contains the expected result.", "I checked the result."),
+        )
+        assert outcomes_of(rec, rules).get(("m", "guessed_path"), 0) == 0, path
+        ex = build(rec, rules)
+        assert ex and any(m.get("train") for m in ex[0]["messages"] if m.get("tool_calls")), path
+
+
+def test_v5_2_mixed_harness_call_is_stripped_without_failing_teachable_turn(rules):
+    rules["examples"]["max_tokens"] = 5000
+    mixed = {
+        "role": "assistant", "content": "",
+        "reasoning_content": "I will run the test and then inspect the browser state.",
+        "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "Bash", "arguments": {"command": "pytest -q"}}},
+            {"id": "c2", "type": "function", "function": {"name": "mcp__browser__execute", "arguments": {"code": "1"}}},
+        ],
+    }
+    rec = record(
+        user("Run the tests and report the result"),
+        mixed,
+        result(1, "1 passed"),
+        result(2, "ok"),
+        say("The test passed and the browser check was not needed.", "I verified the test result."),
+    )
+    [ex] = build(rec, rules)
+    first = next(m for m in ex["messages"] if m.get("tool_calls"))
+    assert [c["function"]["name"] for c in first["tool_calls"]] == ["Bash"]
+    assert first.get("train") is True and not first.get("failed")
+    assert "mcp__browser__" not in json.dumps(ex)
+    assert any(m.get("role") == "tool" and m.get("tool_call_id") == "c1" for m in ex["messages"])
+
+
+def test_v5_2_template_tag_inside_tool_arguments_is_escaped_without_failing_turn(rules):
+    rules["examples"]["max_tokens"] = 5000
+    tag = "<" + "think" + ">"
+    escaped = "<" + "think" + " >"
+    rec = record(
+        user("Write note.txt with the literal marker shown in the request"),
+        named(1, "Write", think="I will write the note after checking the requested marker.",
+              file_path="note.txt", content=f"literal {tag} marker"),
+        result(1, "wrote note.txt"),
+        say("The note is written with the marker.", "I checked the file write result."),
+    )
+    [ex] = build(rec, rules)
+    first = next(m for m in ex["messages"] if m.get("tool_calls"))
+    assert first.get("train") is True and not first.get("failed")
+    dumped = json.dumps(ex)
+    assert escaped in dumped and tag not in dumped
+    assert not any("failed" in m for m in ex["messages"])
+
+
+def test_v5_2_manifest_reports_build_metrics(rules):
+    def long_example(session: str, i: int, *, opening: bool = False, images: bool = False):
+        e = _pooled(session, i, tokens=100)
+        e["messages"][1]["reasoning_content"] = "checking the file and confirming the result " * 90
+        if opening:
+            e["metadata"]["opening"] = True
+        if images:
+            e["messages"][1]["images"] = [{"path": "shot.png"}]
+        return e
+
+    cfg = _dense_rules(
+        rules, target_tokens=100000, slice_shares={"tool": 1.0}, max_off_share=0.9, max_overlap=1.0,
+        validation_share=0.0, max_single_step_share=1.0, max_examples_per_prompt=None,
+        max_examples_per_session=10, mega_examples_per_session={"mega": 1},
+        min_taught_chars_per_token=10.0, tool_slices_need_thinking=False, thinking_models=None,
+    )
+    pool = [
+        long_example("mega", 1, images=True),
+        long_example("mega", 2),
+        long_example("mega", 3),
+        _pooled("thin", 9, tokens=100),
+        long_example("same", 4, opening=True),
+        long_example("same", 5, opening=True),
+    ]
+    train, val, manifest = fr.assemble(pool, cfg)
+    metrics = manifest["metrics"]
+    assert metrics["mega_cap_hits"] == 2
+    assert metrics["density_drops"] == 1
+    assert metrics["session_key_collisions"] == 1
+    assert metrics["images_kept"] == 1
+
+
+def test_v5_2_final_emit_never_allows_example_over_max_tokens(rules, monkeypatch):
+    rules["examples"]["max_tokens"] = 200
+    rec = record(user("please fix the broken test in parser.py"), call(1), result(1), say("done", "checked"))
+    orig = fr._with_known_results
+    calls = {"n": 0}
+
+    def inflate(messages):
+        calls["n"] += 1
+        out = list(orig(messages))
+        if calls["n"] >= 2:
+            out = out + [{"role": "user", "content": "extra " * 600}]
+        return out
+
+    monkeypatch.setattr(fr, "_with_known_results", inflate)
+    outcomes = Counter()
+    examples = fr.build_examples(rec, rules, count, outcomes=outcomes)
+    assert examples == []
+    assert outcomes[("m", "over_token_limit")] >= 1

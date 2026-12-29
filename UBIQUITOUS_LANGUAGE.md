@@ -8,6 +8,7 @@ as written — in code identifiers, PR descriptions, issue titles, and team conv
 
 | Term | Definition | Aliases to avoid |
 |------|-----------|-----------------|
+| **SWE Full Stack** | The official umbrella for all real developer work in MinosFT: fullstack/backend, database/data, UI/3D/game, kernel/systems, research code/experiments, ML engineering, repo merge/debug/test/refactor/CI/PR/release, and error recovery. UI/3D and kernel/research are **subdomains** of SWE Full Stack, not non-SWE. v5.2 target: ≥90% of train tokens (target 95%) and ≥60% of examples; only language/trivial/support prose is non-SWE. | SWE-family, SWE umbrella, UI-vs-SWE, kernel-vs-SWE |
 | **Tool-first** | Model behavior that calls tools to read files or run commands and checks real environment feedback instead of guessing or simulating execution inside `<think>`. | tool-spam, blind calling, no-think mode |
 | **Recovery trajectory** | A sequence containing `is_error` from a tool followed by reading the real error, fixing the mistake, and verifying success (`call -> observe -> fix -> verify`). | happy-path sample, error dump |
 | **Teacher logs** | Raw session logs of the teachers used as distillation input: Claude Code sessions (Fable 5.2, Opus 5.6, Opus 5.5), Antigravity sessions (Gemini 4, all real work) and generated Gemini Enterprise prose. The Claude Code part was `646` `.jsonl` files, `1,748.86 MB` on `2026-12-22`. | synthetic chats, scraped transcripts |
@@ -68,6 +69,7 @@ as written — in code identifiers, PR descriptions, issue titles, and team conv
 
 | คำศัพท์ | ความหมาย | คำที่ควรหลีกเลี่ยง |
 |------|-----------|-----------------|
+| **SWE Full Stack** | กรอบรวมทางการของงาน developer จริงทั้งหมดใน MinosFT: fullstack/backend, database/data, UI/3D/game, kernel/systems, research code/experiments, ML engineering, repo merge/debug/test/refactor/CI/PR/release และ error recovery — UI/3D และ kernel/research เป็น **subdomain** ของ SWE Full Stack ไม่ใช่ non-SWE แยกต่างหาก; เป้า v5.2 คือ ≥90% ของ train tokens (target 95%) และ ≥60% ของ examples โดยมีเพียง language/trivial/support prose ที่เป็น non-SWE | SWE-family, SWE umbrella, UI-vs-SWE, kernel-vs-SWE |
 | **Tool-first** | พฤติกรรมที่โมเดลเรียกใช้ Tool เพื่ออ่านไฟล์หรือรันคำสั่งและตรวจผลจากสภาพแวดล้อมจริงแทนการเดาหรือจำลองผลรันเองใน `<think>` | tool-spam, blind calling, no-think mode |
 | **Recovery trajectory** | ลำดับเหตุการณ์ที่มี `is_error` จาก Tool แล้วโมเดลอ่าน error จริง แก้ไข และตรวจยืนยันจนผ่าน (`call -> observe -> fix -> verify`) | happy-path sample, error dump |
 | **Teacher logs** | ไฟล์ session logs ดิบของครูที่ใช้เป็นแหล่งข้อมูลสำหรับทำ distillation: session ของ Claude Code (Fable 5.2, Opus 5.6, Opus 5.5), session ของ Antigravity (Gemini 4 ซึ่งเป็นงานจริงทั้งหมด) และร้อยแก้วที่สร้างจาก Gemini Enterprise ส่วนของ Claude Code มี `646` ไฟล์ `.jsonl`, `1,748.86 MB` ณ `2026-12-22` | synthetic chats, scraped transcripts |

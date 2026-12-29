@@ -35,6 +35,7 @@ from transformers.trainer_utils import get_last_checkpoint
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from chat_mask import ADAPTER_MODULES, IGNORE, adapters, encode, epochs_that_fit, load_tokenizer, offload_layers, picture_faults, picture_types  # noqa: E402
+from torch_ops import fp32_forward, plain_linears, weighted_token_loss  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--data", type=Path, required=True)
@@ -58,6 +59,10 @@ ap.add_argument("--label-head", type=int, help="teach only this many tokens at t
 ap.add_argument("--shell-head", type=int, default=384, help="that limit for the calls of shell tools only; a Write or an Edit is taught whole")
 ap.add_argument("--verify-export", action="store_true", help="export the adapter after a --max-steps run too, so that a failure costs minutes")
 ap.add_argument("--context-thinking", nargs="*", default=[], help="sources whose thinking is context and is not taught")
+ap.add_argument("--reason-weight", type=float, default=1.0, help="SAD loss weight for <think>...</think> tokens (1.0 = unweighted). A weight that differs from --act-weight "
+                     "takes a loss path that builds the full logits and whose peak memory is not measured: probe it with --max-steps 2 first (#110)")
+ap.add_argument("--act-weight", type=float, default=1.0, help="SAD loss weight for post-</think> answer & tool_call tokens (default 1.0)")
+ap.add_argument("--fp32-router", action="store_true", help="compute the MoE router projection in float32 (HF #169); off as in the v4 run")
 ap.add_argument("--offload-layers", type=offload_layers, default="auto",
                 help="decoder layers kept in host RAM and swapped onto the card; 0 on a 48 GB card (2.7 ms a token, against 4.2 with auto)")
 ap.add_argument("--resume", action="store_true")
@@ -81,12 +86,26 @@ image_processor = AutoImageProcessor.from_pretrained(args.model)
 PAD = text_tok.convert_tokens_to_ids("<|image_pad|>")
 
 
-def rows(path: Path, context_thinking: list[str] | None) -> list[dict]:
-    """None: no thinking is taught, whatever the source. That makes the validation loss the same measure in every run."""
+def rows(path: Path, context_thinking: list[str] | None, *, thinking_only: bool = False,
+         reason_weight: float = 1.0, act_weight: float = 1.0) -> list[dict]:
+    """None: no thinking is taught, whatever the source. That makes the validation loss the same measure in every run.
+    `thinking_only=True`: masks everything after `</think>` so `val_loss_thinking` tracks reasoning quality separately.
+    """
     out = []
     for e in map(json.loads, path.open(encoding="utf-8")):
-        r = encode(e, text_tok, args.label_head, context_thinking is not None and e["metadata"]["source"] not in context_thinking, args.shell_head)
+        r = encode(
+            e,
+            text_tok,
+            args.label_head,
+            thinking=True if thinking_only else (context_thinking is not None and e["metadata"]["source"] not in context_thinking),
+            shell_head=args.shell_head,
+            thinking_only=thinking_only,
+            reason_weight=reason_weight,
+            act_weight=act_weight,
+        )
         assert not args.images or not picture_faults(e, args.images), picture_faults(e, args.images)
+        if thinking_only and not any(x != IGNORE for x in r["labels"]):
+            continue
         out.append(r | {"pictures": [p["path"] for m in e["messages"] for p in m.get("images") or ()]})
     assert all(len(r["input_ids"]) <= args.max_tokens and any(x != IGNORE for x in r["labels"]) for r in out)
     assert args.images or not any(r["pictures"] for r in out), "the examples name pictures: give their folder as --images"
@@ -96,11 +115,14 @@ def rows(path: Path, context_thinking: list[str] | None) -> list[dict]:
 def collate(batch: list[dict]) -> dict:
     """One example a step. Its pictures are read here, so that only those of the step are in memory."""
     [r] = batch
+    base = {k: torch.tensor([r[k]]) for k in ("input_ids", "labels")}
+    if "loss_weights" in r:
+        base["loss_weights"] = torch.tensor([r["loss_weights"]], dtype=torch.float32)
     if not r["pictures"]:
-        return {k: torch.tensor([r[k]]) for k in ("input_ids", "labels")}
+        return base
     features = image_processor(images=[Image.open(args.images / p).convert("RGB") for p in r["pictures"]], return_tensors="pt")
     types = picture_types(r["input_ids"], PAD, features["image_grid_thw"].tolist())
-    return dict(features) | {"input_ids": torch.tensor([r["input_ids"]]), "labels": torch.tensor([r["labels"]]), "mm_token_type_ids": torch.tensor([types])}
+    return dict(features) | base | {"mm_token_type_ids": torch.tensor([types])}
 
 
 # The files of the model's repository could be another revision than the one the dataset was checked with.
@@ -121,10 +143,14 @@ def weighted(data: list[dict]) -> list[dict]:
     return longest + [r for r in data if not any(r is x for x in longest)]
 
 
-train, val = weighted(rows(args.data, args.context_thinking)), sorted(rows(args.val, None), key=lambda r: len(r["input_ids"]))[::3]
+train = weighted(rows(args.data, args.context_thinking, reason_weight=args.reason_weight, act_weight=args.act_weight))
+val = sorted(rows(args.val, None), key=lambda r: len(r["input_ids"]))[::3]
+val_thinking = sorted(rows(args.val, None, thinking_only=True), key=lambda r: len(r["input_ids"]))[::3]
 with_pictures = next((r for r in train if r["pictures"]), None)
 save(examples=len(train), tokens=sum(len(r["input_ids"]) for r in train),
      trained_tokens=sum(x != IGNORE for r in train for x in r["labels"]), val_examples=len(val),
+     val_thinking_examples=len(val_thinking),
+     sad_weights={"reason": args.reason_weight, "act": args.act_weight},
      first_picture_batch=with_pictures and {k: list(v.shape) for k, v in collate([with_pictures]).items()})
 
 assert torch.cuda.is_bf16_supported(including_emulation=False), "fp16 skipped every step at 1,024 tokens on the T4"
@@ -145,8 +171,29 @@ for n, p in model.named_parameters():
 # The n-gram table belongs in host RAM: the model lists it in `_no_placement_params` and looks its rows up where it is,
 # and unsloth keeps such a tensor off the device map (`loader_utils.exclude_no_placement_params`). Read here, not assumed.
 table = Counter(f"{t.dtype} on {t.device.type}" for n, t in [*model.named_parameters(), *model.named_buffers()] if "ngram_embedding" in n)
+
+# HF #169: the bf16 router projection of the 256 experts ties ranks 8 and 9 on 32.3% of tokens (43.8% in layer 39).
+# Off unless asked for: the v4 run had no such patch, and a run that asks for it must not go on without it (#110).
+router_fp32_layers = 0
+if args.fp32_router:
+    for _, gate in plain_linears(model, ".mlp.gate"):
+        gate.forward = fp32_forward(gate)
+        router_fp32_layers += 1
+    if not router_fp32_layers:
+        sys.exit("--fp32-router: no `mlp.gate` of the text model is a plain torch.nn.Linear, so nothing was patched")
+
+# Audit actual loaded weight classes/dtypes on attn, GDN, shared_expert, and routed experts (Unsloth Qwen4 skip-quant check)
+module_dtypes: dict[str, str] = {}
+for probe_key in ("self_attn.q_proj", "linear_attn.in_proj_qkv", "mlp.shared_expert.gate_proj", "mlp.gate"):
+    for mod_name, mod in model.named_modules():
+        if ".language_model.layers.0." in mod_name and mod_name.endswith(probe_key) and hasattr(mod, "weight"):
+            module_dtypes[probe_key] = f"{type(mod).__name__}({getattr(mod.weight, 'dtype', '?')})"
+            break
+
 save(vram_after_load_gb=round(torch.cuda.memory_allocated() / 2**30, 2), lora_modules=kinds, frozen_outside_text=outside[:8], frozen_outside_text_count=len(outside),
      ngram_table=dict(table) or "no tensor is named ngram_embedding",
+     router_fp32_layers=router_fp32_layers,
+     module_dtypes=module_dtypes,
      host_ram_gb=round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30, 1))
 assert kinds == ADAPTER_MODULES, f"adapters by kind of module: {kinds}, wanted {ADAPTER_MODULES}"
 
@@ -177,6 +224,16 @@ class InOrder(Trainer):
     def _get_train_sampler(self, *a, **k):
         return torch.utils.data.SequentialSampler(self.train_dataset)  # shuffled once above, longest first
 
+    def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None, **kwargs):
+        loss_weights = inputs.pop("loss_weights", None)
+        if loss_weights is None or args.reason_weight == args.act_weight:  # the path of the v4 run, with the model's own loss
+            return super().compute_loss(model, inputs, return_outputs=return_outputs, num_items_in_batch=num_items_in_batch, **kwargs)
+        labels = inputs.pop("labels")
+        outputs = model(**inputs)
+        # `num_items_in_batch` is None where the trainer divides by the accumulation steps itself, and in evaluation
+        loss = weighted_token_loss(outputs.logits, labels, loss_weights, items=num_items_in_batch, ignore=IGNORE)
+        return (loss, outputs) if return_outputs else loss
+
 
 trainer = InOrder(
     model=model, train_dataset=train, eval_dataset=val, callbacks=[Watch()],
@@ -191,7 +248,9 @@ trainer = InOrder(
 )
 resume = get_last_checkpoint(str(args.out / "state")) if args.resume and (args.out / "state").is_dir() else None
 if args.max_steps < 0 and not resume:
-    save(eval_before=trainer.evaluate()["eval_loss"])
+    eval_before = trainer.evaluate()["eval_loss"]
+    eval_think_before = trainer.evaluate(eval_dataset=val_thinking, metric_key_prefix="eval_thinking")["eval_thinking_loss"] if val_thinking else None
+    save(eval_before=eval_before, eval_thinking_before=eval_think_before)
 trainer.train(resume_from_checkpoint=resume)
 seconds = trainer.state.log_history[-1].get("train_runtime")
 if args.max_steps > 1:  # the first step also compiles, so it is left out
@@ -205,5 +264,7 @@ if args.max_steps < 0 or args.verify_export:
     model.save_pretrained_gguf(str(args.out / "adapter_gguf"), tok, save_method="lora", quantization_method="f16")
     save(exported=True)
 if args.max_steps < 0:
-    save(eval_after=trainer.evaluate()["eval_loss"])
+    eval_after = trainer.evaluate()["eval_loss"]
+    eval_think_after = trainer.evaluate(eval_dataset=val_thinking, metric_key_prefix="eval_thinking")["eval_thinking_loss"] if val_thinking else None
+    save(eval_after=eval_after, eval_thinking_after=eval_think_after)
 save(done=True)

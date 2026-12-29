@@ -6,6 +6,25 @@
 
 ---
 
+## v5 dataset gets an efficiency policy for Qwen4-35B-A3B (2026-12-28, #111)
+
+**Why:** the developer asked to fix Qwen4's inefficient habits — token spraying and circular thinking before action — from real Deepseek Harness sessions (in-folder projects only), compared with all local Claude logs, and to adjust the MinosFT dataset.
+
+**What was done:**
+
+- Audit of the 10 in-folder DSH sessions / 9 projects (661 steps, 974 tool calls): 1,129,455 output tokens; 2,144,398 thinking chars vs 71,884 visible chars (29.83×); 41 steps ≥10k think chars hold 57.0% of thinking; 60 mental-simulation steps hold 60.1%; 99/974 failed tool results, 16 string-boolean calls, 12 failed-call retries; 14 final claims (11 supported / 2 partial / 1 unsupported). Claude baseline: all 1,251 JSONL / 194 projects / 5.64 GB → 70,245 deduped steps, 77.47M output tokens (summarized-thinking caveat).
+- Primary-source evidence note + corrections: `arXiv:2608.30320` is the Qwen3.8-Next design paper; standalone `mtp.*` ≈0.86B; vLLM #72149 numbers/framing corrected; dymoo concise-LoRA clipping warning; Thai attributions corrected.
+- Prompts/gates/Judge: decide-and-act + action-kind budgets (inspect 700 / command 1,000 chars; no cap edit/recovery); Judge rewards concise coverage; `action_kind` passed through every Stage 1/Stage 2/gate call site.
+- `configs/filter_rules_v5.yaml` + `03_filter_rebalance.py`: rewrite-only teaching for `claude-opus-5-6` / `claude-fable-5-2`, read-only thinking budget 1,200, empty context thinking filled for non-taught turns (masked from loss), `effort_gears.low_below: 0`; fill now happens before the token-budget trim.
+- `train/check_dataset.py --forbid-empty-thinking` + `empty_thinking_turns()`; tests added in `tests/test_filter_rebalance.py`, `tests/test_guided_thinking_rewrite.py`, `tests/test_check_dataset.py`.
+- Built `data/processed_r2g_v5` as a deterministic post-process of the completed baseline build, because full `03 --config` rebuilds were killed twice by host `BrokenProcessPool` (no Python traceback; LiveKernelEvent/nvlddmkm events nearby) and the 4-worker attempt was stopped after 18 minutes. Baseline kept at `data/processed_r2g_v5_baseline` — do not train on it.
+
+**Validation:** `python -m pytest tests/ -q` → 553 passed, 1 skipped, 1 failed (`test_setup_vm` bash/WSL environment only). Target subset `filter_rebalance + guided_thinking_rewrite + check_dataset`: 339 passed. `python -m train.check_dataset ... --forbid-empty-thinking` passes: train 1,622 examples / 12,787,868 tokens / median 397 / 1,197 pictures; val 137 / 375,093 / median 302; total 1,759 examples / 13,162,961 tokens. Final metrics: taught thinking 2,079 = 1,791 rewritten (86.1%) + 288 original (13.9%); 0 empty `<think></think>` (2,185 context fills); 0 mixed voices; p50/p90/p99/max 902 / 1,874 / 3,675 / 9,309; >10k 72→0; inspect p90 1,349→1,042 (max 19,619→1,196); `I'm …ing` 21.4%→2.4%; 186 no-taught examples dropped, 51 overlong-readonly untaught, 6 examples pruned over 32,768.
+
+**Known limits:** the dataset comes from baseline selection, not a fresh full `03` build; 2,185 filler turns are synthetic context (masked); 1,369 queued turns remain unaccepted; no GPU training/eval; the fill-before-trim and B2 picture-token counter fixes are not yet validated in a full rebuild. Report: `docs/reports/2026-12-28-qwen4-behavior-dataset-adjustment.md`; issue #111 tracks follow-ups.
+
+---
+
 ## Round 2g v4 is trained: one epoch on an H100 NVL, adapter merged on the PC (2026-12-27, #100)
 
 **Why:** the one paid run of Round 2g (PRD #97). The developer asked for the fastest card and added 10 USD of credit.
