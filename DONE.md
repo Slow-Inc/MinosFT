@@ -6,7 +6,32 @@
 
 ---
 
+## Epistemic calibration & docs-first research — B38 + rubric v1.2 (2026-12-30, #112/#119)
+
+**Why:** developer requested the behavior “เมื่อไม่รู้ ต้องค้นหาให้เจอหรืออ่าน docs ก่อนเริ่มงาน” — recognize a knowledge gap and resolve it from authoritative local docs or external documentation before depending on it. Added before any raw selection; per the freeze rule the rubric moved from **v1.1 → v1.2** (v1.0 and v1.1 were never used for selection).
+
+**Evidence (read-only stricter scan of `v8_guided`; no new raw/API/GPU/model test):**
+- Claude target (Opus 5.6 / Fable 5.2 / Opus 5.5) = 899 sessions (real-project 756 / benchmark 143); parsed `Read`/`Grep`/`Bash`/`run_command`/`PowerShell`/`read_file` + `WebSearch`/`WebFetch`; strict doc-path regex (discarded a loose `spec` pattern that matched “inspect”); first edit = first `Write`/`Edit`/`write_file`/`edit_file`/`apply_patch`/`MultiEdit` (Bash writes not counted).
+- Real-project: any doc read **414/756**; sessions with edit tools **246**; **docs before first edit 118/246 (48.0%)**; docs or external research before first edit **120/246 (48.8%)**; neither **43/246 (17.5%)**; external research **37 sessions / 618 calls** (WebSearch 319 + WebFetch 299); external before first edit **6**; docs + external 15.
+- Benchmark: docs before first edit **5/93**; any doc 37; external 8; docs + external 3 → real-project is primary.
+- Examples: L444 (pytest docs/source before first edit), L628/L660/L700 (plan docs before edit), L678 (Lanta README/templates), L693 (AGENTS); external research L398/L462/L475 (read-only research/fact-check), L498 (research before first edit).
+- Qwen baseline: **0/9** editing sessions read project instruction/config (B12); 82 conjecture-dense edit-only steps (12.4%, 9/10; 56/82 after observation); 8 stop markers/4 sessions with 36.6k chars after; external research not measured; matched baseline TBD in Phase 5.
+- Caveats: directional tool-argument prevalence; strict doc-path regex/limited first-edit definition; many external-research sessions are read-only research/fact-check tasks; knowing when NOT to research is part of the target.
+
+**What was done:**
+- Added **B38 Epistemic calibration & docs/source research before acting** + 5 extension tags (`B38.local_docs`, `B38.external_docs`, `B38.version_check`, `B38.cite`, `B38.ask_or_stop`) to v5.2 plan §2.1 (B1–B38), canonical policy §1/§5/§7/§8, README, PRODUCT, taxonomy, Obsidian notes, ledger, expanded audit and glossary.
+- Revised rubric to **`coder-behavior-rubric-v1.2-2026-12-30`**: B38 local docs = real-project main; external research = task-matched real-project (+ task-matched benchmark research micro-arcs for external facts only, never repo-docs/onboarding claims); no forced docs/browsing on routine tasks; actual doc/search read + citation (file:line or URL+version/date) + downstream action/outcome; B38 ≥12–15; `B38.external_docs` 8–12 documented thin-supply; hidden-test/eval mapping and rejected list updated (always-browse ritual, research-only/unverified dump, fabricated citation).
+- Updated plan §2.1/§2.5/§3.2/§3.4/§4.4/Phase 4–5/§6.1/§6.2/§6.4/DoD and all related docs; revision history records v1.0 → v1.1 → v1.2; v1.0/v1.1 never used.
+
+**Validation:** docs-only; full suite 637 passed, 1 skipped (Git Bash); local Markdown links and plan table validated; `git diff --check` clean; CI passed.
+
+**Known limits:** B38 baselines TBD in Phase 5; evaluator/hidden-test fixtures/raw selection/build not implemented; `B38.external_docs` supply is thin; docs-first measurement is directional tool-arg evidence and excludes Bash writes; no new raw/data/training changes.
+
+---
+
 ## VCS/GitHub behavior criteria — B36–B37 + rubric v1.1 (2026-12-30, #112/#119)
+
+> **Superseded before raw selection (same day):** revised to **v1.2** with the B38 docs/research addendum; v1.1 was never used for selection.
 
 **Why:** developer requested real Version Control / GitHub working criteria because the project logs contain many real VCS/GitHub interactions. Added before any raw selection so the single selection rubric covers them; per the freeze rule the rubric moved from v1.0 to **v1.1** (v1.0 was never used for selection).
 
@@ -31,7 +56,7 @@
 
 ## Coder behavior gap audit + frozen raw-selection rubric v1.0 (2026-12-30, #112/#119)
 
-> **Superseded before raw selection (same day):** revised to **v1.1** with the B36–B37 VCS/GitHub addendum; see the newer entry above. v1.0 was never used for selection.
+> **Superseded before raw selection (same day):** revised to **v1.1** (B36–B37 VCS/GitHub) and then **v1.2** (B38 docs/research); see newer entries above. v1.0 was never used for selection.
 
 **Why:** developer wants one bounded audit of missing Frontier/Coder habits before selecting raw data once, so the rebuild uses a single rubric instead of repeated re-curation; target is a trustworthy Fullstack Engineer across adaptive thinking, taste/execution, contracts, integration and delivery.
 
