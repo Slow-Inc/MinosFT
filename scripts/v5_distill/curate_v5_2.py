@@ -26,6 +26,7 @@ from scripts.v5_distill.extractor import compute_session_id
 
 ORCHESTRATION_TOOLS = {"Agent", "SendMessage", "Workflow", "ReadNotifications"}
 SHELL_TOOLS = ("Bash", "bash", "exec_command", "shell_command", "run_command")
+BEHAVIOR_SLICES = {"tool", "recovery", "planning", "reasoning"}
 EXCLUDED_TRIAGE = {
     "exclude_benchmark_eval_only",
     "exclude_workflow_or_subagent",
@@ -226,6 +227,11 @@ def curate_pool(
         disp = str((tri or {}).get("disposition") or "")
         if disp in EXCLUDED_TRIAGE:
             excluded[f"triage_{disp}"] += 1
+            continue
+        model = str(meta.get("model") or "").strip().lower()
+        slice_name = str(meta.get("slice") or "").strip().lower()
+        if model and not model.startswith("claude") and slice_name in BEHAVIOR_SLICES:
+            excluded["non_claude_behavior"] += 1
             continue
         tags = tag_example(example)
         if "orchestration" in tags:
