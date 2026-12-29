@@ -6,7 +6,26 @@
 
 ---
 
+## Visual reference grounding & detail transfer — rubric v1.10 (2026-12-30, #112/#119)
+
+**Why:** developer observed that Frontier 3D/creative outputs are rich in detail because weights contain fine detail, while Qwen4-35B often produces bare/basic shapes with almost no surface detail — it knows rough shape, not detail. Qwen4-35B already has strong pure reasoning beyond its size; letting it **actually see real references from search** should make 3D quality jump significantly.
+
+**What was done:**
+- Added **§2.10 Visual reference grounding & detail transfer policy (v1.10)** to audit report and **§2.9** to plan; added bullet to canonical policy §1 and all supporting docs.
+- Extended B43 with 2 tags: `B43.visual_refs` (retrieve AND actually view/analyze real visual references — images/photos/assets/illustrations; image search/read_image/browser/contact sheets; extract concrete features; cite/license; no fabricated refs; adaptive scope), `B43.surface_detail` (use strong reasoning to transfer observed detail into voxel/3D geometry/material/ornament/surface texture/micro-detail/lighting/context under budget; compare render-vs-reference and iterate on flatness).
+- Policy: search must include visual references (not text-only); actually view/analyze images; extract silhouette/proportion/ornament/surface/material/weathering/palette/lighting/context; transfer via reasoning; compare rendered screenshots to references and refine; cite/license; no fabricated refs; no search-only without construction; no-search frontier voxel logs remain plan/visual-verify only, not visual-research positives; hidden eval includes broad landmark/voxel briefs with/without visual references + detail-richness/render-vs-reference metrics; thin-supply 8–12 documented.
+- Revised rubric to **`coder-behavior-rubric-v1.10-2026-12-30`**: v1.10 supersedes v1.9 before use (v1.0–v1.9 never used); gate 16 visual-reference grounding & detail transfer; B43 routing/evidence, hidden-test eval, DoD visual gate, revision history; no new target (B1–B43 unchanged).
+- Updated audit report, plan, canonical policy, README, PRODUCT, taxonomy, Obsidian, ledger, expanded audit, glossary.
+
+**Validation:** docs-only; full suite 637 passed, 1 skipped (Git Bash); local Markdown links validated; plan 43 contiguous B rows; `git diff --check` clean; CI passed.
+
+**Known limits:** policy/tags/gates update only (no new target); visual-reference retrieval/viewing + surface-detail transfer baselines and hidden fixtures/evaluator/raw selection/build remain TBD Phase 5; visual-reference research-positive supply thin (8–12 documented); no new raw/data/training changes.
+
+---
+
 ## Creative search-depth & curation policy — rubric v1.9 (2026-12-30, #112/#119)
+
+> **Superseded before raw selection (same day):** revised to **v1.10** with the visual-reference grounding/detail-transfer addendum; v1.9 was never used for selection.
 
 **Why:** developer clarified that in creative/3D/voxel work, search is allowed and **should** be used: at Qwen4-35B's parameter scale, weights alone cannot supply enough comprehensive/creative detail; the model must extrapolate from the prompt how much/what to search, identify landmark/subject candidates, search fine form/detail + setting/context beyond weights, and curate coherent complementary iconic elements (rather than random clutter). Example: “make a Japanese landmark in voxel, as magnificent as possible” → landmark candidates/where they are; broad knowledge may be in weights but fine shape/detail/context is not; search detail + area/setting; then add coherent motifs (torii, lake, mountain, Japanese weather, temples, gassho-zukuri, ryokan/tea house, Japanese house, bonsai), not random clutter. This aligns with extrapolating from underspecified prompts.
 
