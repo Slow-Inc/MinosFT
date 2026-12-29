@@ -6,7 +6,26 @@
 
 ---
 
+## Creative search-depth & curation policy — rubric v1.9 (2026-12-30, #112/#119)
+
+**Why:** developer clarified that in creative/3D/voxel work, search is allowed and **should** be used: at Qwen4-35B's parameter scale, weights alone cannot supply enough comprehensive/creative detail; the model must extrapolate from the prompt how much/what to search, identify landmark/subject candidates, search fine form/detail + setting/context beyond weights, and curate coherent complementary iconic elements (rather than random clutter). Example: “make a Japanese landmark in voxel, as magnificent as possible” → landmark candidates/where they are; broad knowledge may be in weights but fine shape/detail/context is not; search detail + area/setting; then add coherent motifs (torii, lake, mountain, Japanese weather, temples, gassho-zukuri, ryokan/tea house, Japanese house, bonsai), not random clutter. This aligns with extrapolating from underspecified prompts.
+
+**What was done:**
+- Added **§2.9 Creative search-depth & curation policy (v1.9)** to audit report and **§2.8** to plan; added creative search-depth bullet to canonical policy §1 and supporting docs.
+- Extended B43 with 4 tags: `B43.identify` (identify/select subject/landmark with rationale), `B43.scope` (adaptive search scope/budget from prompt; not none/endless), `B43.detail` (fine form/detail/proportion/material/color/architecture + setting/area/terrain/weather/context beyond weights), `B43.curate` (coherent complementary iconic elements/theme/palette/composition; avoid random clutter/overcrowding).
+- Policy: layered knowledge (coarse weights may suffice but verify; fine detail/context search authoritative/visual/cultural references); identify→scope→detail→curate→implement→multi-angle verify; cite sources; no-search frontier voxel logs remain plan/visual-verify only, not research positives; hidden eval uses broad creative briefs (e.g., voxel Japanese landmark “most magnificent”) with search-depth/detail-fidelity/curation-coherence/3D-quality checks; compare with/without search; over/under-search metrics.
+- Revised rubric to **`coder-behavior-rubric-v1.9-2026-12-30`**: v1.9 supersedes v1.8 before use (v1.0–v1.8 never used); gate 15 creative search-depth & curation; B43 routing/evidence, hidden-test eval, DoD creative gate, revision history; no new target (B1–B43 unchanged).
+- Updated audit report, plan, canonical policy, README, PRODUCT, taxonomy, Obsidian, ledger, expanded audit, glossary.
+
+**Validation:** docs-only; full suite 637 passed, 1 skipped (Git Bash); local Markdown links validated; plan 43 contiguous B rows; `git diff --check` clean; CI passed.
+
+**Known limits:** policy/tag/gates update only (no new target); search-depth/detail-fidelity/curation baselines and hidden fixtures/evaluator/raw selection/build remain TBD Phase 5; research-positive supply for creative detail/curation thin (8–12 documented); no new raw/data/training changes.
+
+---
+
 ## Strategic direction: capability & discipline first, knowledge compensated by search — rubric v1.8 (2026-12-30, #112/#119)
+
+> **Superseded before raw selection (same day):** revised to **v1.9** with the creative search-depth/curation addendum; v1.8 was never used for selection.
 
 **Why:** developer clarified that coding work does not always require huge parameter counts; **raw capability + work discipline + high-efficiency workflow** are primary, while moderate knowledge suffices for core coding domains (algorithms, logic, software concepts) and out-of-weight knowledge is compensated by **search/retrieval**. v1.7's “limited active params ⇒ search” framing was corrected: search must not replace capability/discipline or become a crutch.
 
