@@ -1738,6 +1738,34 @@ def test_opus55_behavioral_roi_ranks_by_edit_recovery_density_and_excludes_exist
     assert stats_all["selected_sessions"] == 2
 
 
+@pytest.mark.parametrize("scope", ["opus55_long_horizon", "opus55_behavioral_roi"])
+def test_v5_2_opus55_scopes_include_benchmark_by_default_and_exclude_on_request(tmp_path: Path, scope: str):
+    def tool(i: int, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"role": "assistant", "reasoning_content": "", "content": "",
+                "tool_calls": [{"id": f"c{i}", "type": "function",
+                                "function": {"name": name, "arguments": args}}]}
+
+    def result(i: int) -> dict[str, Any]:
+        return {"role": "tool", "tool_call_id": f"c{i}", "content": "ok"}
+
+    benchmark = {"metadata": {"source": "claude", "model": "claude-opus-5-5"}, "messages": [
+        {"role": "user", "content": "In `<REPO>/Fable 5.2\\Benchmark\\f05 - Cron Parser`, implement the parser."},
+        tool(1, "Read", {"file_path": "src/parser.py"}), result(1),
+        tool(2, "Edit", {"file_path": "src/parser.py", "old_string": "a", "new_string": "b"}), result(2),
+        tool(3, "Edit", {"file_path": "src/parser.py", "old_string": "b", "new_string": "c"}), result(3),
+        tool(4, "Edit", {"file_path": "src/parser.py", "old_string": "c", "new_string": "d"}), result(4),
+        {"role": "assistant", "reasoning_content": "", "content": "The parser implementation is complete and all checks pass cleanly."},
+    ]}
+    inp = tmp_path / f"{scope}_benchmark.jsonl"
+    inp.write_text(json.dumps(benchmark) + "\n", encoding="utf-8")
+    q, stats = extract_queue(input_jsonl=inp, scope=scope, v4_dir=None, train_only=False)
+    assert q and stats["sessions_excluded_benchmark"] == 0
+    q_excluded, stats_excluded = extract_queue(
+        input_jsonl=inp, scope=scope, v4_dir=None, train_only=False, exclude_benchmark=True,
+    )
+    assert q_excluded == [] and stats_excluded["sessions_excluded_benchmark"] == 1
+
+
 def test_v5_2_extractor_narrows_bash_hacks_and_uses_mutation_evidence(tmp_path: Path):
     from scripts.v5_distill import extractor as ex
 
@@ -1815,12 +1843,22 @@ def test_v5_2_zerothink_target_scope_selects_opus56_and_fable(tmp_path: Path):
     ]}
     inp = tmp_path / "zerothink_target.jsonl"
     inp.write_text("\n".join(json.dumps(s) for s in sessions + [benchmark]) + "\n", encoding="utf-8")
-    q, stats = extract_queue(input_jsonl=inp, scope="zerothink_target", v4_dir=None, train_only=False)
+    q, stats = extract_queue(
+        input_jsonl=inp, scope="zerothink_target", v4_dir=None, train_only=False,
+        exclude_benchmark=True,
+    )
     assert stats["scope"] == "zerothink_target"
     assert stats["selected_sessions"] == 2, stats
     assert stats["sessions_excluded_benchmark"] == 1
     assert {x["session_id"] for x in q} == {compute_session_id(s["messages"]) for s in sessions}
     assert all(x["source_batch"] == "v5_2_zerothink" for x in q)
+    q_default, stats_default = extract_queue(
+        input_jsonl=inp, scope="zerothink_target", v4_dir=None, train_only=False,
+    )
+    assert stats_default["sessions_excluded_benchmark"] == 0
+    assert {x["session_id"] for x in q_default} == {
+        compute_session_id(s["messages"]) for s in sessions + [benchmark]
+    }
 
 
 @pytest.mark.parametrize("scope", ["all", "tier_a", "pilot30"])
@@ -1840,10 +1878,54 @@ def test_v5_2_extract_queue_excludes_benchmark_sessions_for_every_non_legacy_sco
     }
     inp = tmp_path / "benchmark.jsonl"
     inp.write_text(json.dumps(benchmark) + "\n", encoding="utf-8")
-    q, stats = extract_queue(input_jsonl=inp, scope=scope, v4_dir=None, train_only=False, max_turns=None)
+    q, stats = extract_queue(
+        input_jsonl=inp, scope=scope, v4_dir=None, train_only=False, max_turns=None,
+        exclude_benchmark=True,
+    )
     assert q == []
     assert stats["sessions_excluded_benchmark"] == 1
     assert stats["selected_turns"] == 0
+    q_included, stats_included = extract_queue(
+        input_jsonl=inp, scope=scope, v4_dir=None, train_only=False, max_turns=None,
+    )
+    assert q_included and stats_included["sessions_excluded_benchmark"] == 0
+
+
+def test_extract_cli_includes_benchmark_by_default_with_exclude_opt_out(tmp_path: Path):
+    benchmark = {
+        "metadata": {"source": "claude", "model": "claude-opus-5-6"},
+        "messages": [
+            {"role": "user", "content": "In `<REPO>/Fable 5.2\\Benchmark\\f05 - Cron Parser`, implement the parser."},
+            {"role": "assistant", "reasoning_content": "I will write the complete parser now.", "content": "",
+             "tool_calls": [{"id": "c1", "type": "function",
+                             "function": {"name": "Write", "arguments": json.dumps(
+                                 {"file_path": "src/parser.py", "content": "x" * 4200})}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "written"},
+            {"role": "assistant", "reasoning_content": "The parser is written, so I will verify it with the tests.",
+             "content": "The parser is complete and the checks pass cleanly.", "tool_calls": []},
+        ],
+    }
+    inp = tmp_path / "cli_benchmark.jsonl"
+    inp.write_text(json.dumps(benchmark) + "\n", encoding="utf-8")
+    cli = _cli()
+
+    out_in = tmp_path / "cli_included"
+    base_args = [
+        "extract", "--input", str(inp), "--scope", "all", "--v4-dir", "",
+        "--include-val",
+    ]
+    assert cli.main([*base_args, "--out-dir", str(out_in)]) == 0
+    stats_in = json.loads((out_in / "extract_stats.json").read_text(encoding="utf-8"))
+    assert stats_in["selected_turns"] > 0
+    assert stats_in["sessions_excluded_benchmark"] == 0
+    assert _rows(out_in / "queue.jsonl")
+
+    out_ex = tmp_path / "cli_excluded"
+    assert cli.main([*base_args, "--out-dir", str(out_ex), "--exclude-benchmark"]) == 0
+    stats_ex = json.loads((out_ex / "extract_stats.json").read_text(encoding="utf-8"))
+    assert stats_ex["selected_turns"] == 0
+    assert stats_ex["sessions_excluded_benchmark"] == 1
+    assert _rows(out_ex / "queue.jsonl") == []
 
 
 def test_v5_2_zerothink_target_marks_thai_source_lang_and_counts_thai_turns(tmp_path: Path):

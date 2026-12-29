@@ -220,7 +220,7 @@ def _extract_opus55_long_horizon(
     scope_label: str = "opus55_long_horizon",
     model_matcher: Callable[[str], bool] | None = None,
     allow_thai_prose: bool = False,
-    exclude_benchmark: bool = True,
+    exclude_benchmark: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Whole-session structured-Edit selector for zero-thinking Opus 5.5/5.6/Fable coding sessions.
 
@@ -957,7 +957,7 @@ def extract_queue(
     train_only: bool = True,
     max_turns: int | None = None,
     exclude_queues: list[Path] | None = None,
-    exclude_benchmark: bool = True,
+    exclude_benchmark: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Extract ordered, deduplicated target thinking turns from normalized sessions.
 

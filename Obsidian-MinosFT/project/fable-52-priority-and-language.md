@@ -33,6 +33,8 @@ description: Revised teacher & language hierarchy (2026-12-25): Fable 5.2 is #1 
 
 ### 2. Adaptive Reasoning 3-Tier Teacher Role Mapping
 
+> **SUPERSEDED IN PART (2026-12-29) — see [Adaptive Thinking Tier Policy](../../docs/research/adaptive-thinking-tier-policy.md):** model is **no longer fixed to a Tier**. Tier is task-demand **T0–T3 per assistant turn** (task + prompt + context); **effort is a ceiling/trigger**, so easy tasks stay short even at High/xHigh. Fable 5.2 = High; Opus 5.6 = High/xHigh; Opus 5.5 = mostly Medium + occasional High; all may appear across Tiers. The table below is historical collection/role evidence, not current routing policy.
+
 | Tier | Role | Primary Teachers | Why (measured on disk) |
 |---|---|---|---|
 | **Tier 1 (Trivial / short Q&A)** | `<think>` empty or `< 50c` | `Gemini 4 Neon / Carbon` (trivial), `Fable 5.2` short replies | Zero overthinking on simple queries. |
@@ -85,7 +87,7 @@ description: Revised teacher & language hierarchy (2026-12-25): Fable 5.2 is #1 
 
 | Open-Weight / Local Model Failure Mode | Post-Training Fix in MinosFT Dataset |
 |---|---|
-| **Circular Overthinking & Single-Turn Mental Simulation** (`61k–137k` chars before writes, `2k–13k` before `grep`) | 3-tier adaptive `<think>` (`Gemini 4` trivial + `Opus 5.6` fast tool + `Fable 5.2` progressive deep) + drop `qwen4-self` |
+| **Circular Overthinking & Single-Turn Mental Simulation** (`61k–137k` chars before writes, `2k–13k` before `grep`) | Task-demand adaptive thinking **T0–T3 per turn**; effort is a ceiling/trigger; easy tasks stay short even at High/xHigh; forward-only, no loops (2026-12-29 [Adaptive Thinking Tier Policy](../../docs/research/adaptive-thinking-tier-policy.md)) + drop `qwen4-self` |
 | **AI-Slop UI & Generic Landing Page Priors** | `Opus 5.6` `xHigh` Keep-All (`o01`–`o35` + `a01`–`a14` across 7 aesthetics & modern libs) |
 | **Disconnected Procedural 3D Primitives** | `o26`–`o35` (`ExtrudeGeometry` bevel, `TubeGeometry`/`CatmullRomCurve3`, hierarchical joints + mandatory 4-angle visual checks) |
 | **Spec-Dependency on Short Prompts** (freezes or outputs slop on *"ใส่เต็มเลยเอาให้ประทับใจ"*) | `u01`–`u20` One-Liner High-Agency pack (`Opus 5.6` `xHigh` autonomous CoT self-briefing with Claude restraint) |

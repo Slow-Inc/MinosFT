@@ -62,7 +62,7 @@ def test_v5_2_curation_filters_gates_and_caps_deterministically():
     pool = [r[0] for r in rows]
     input_lines = {r[0]["metadata"]["session"]: r[1] for r in rows}
     rules = {"examples": {"max_tokens": 32768, "max_examples_per_session": 10,
-                          "mega_examples_per_session": {"sidA": 1}}}
+                          "mega_examples_per_session": {"sidA": 1}, "exclude_benchmark": True}}
     curated, manifest = curate_pool(
         pool, input_lines=input_lines, rules=rules,
         triage_rows=[{"line": 30, "disposition": "exclude_workflow_or_subagent"}],
@@ -82,7 +82,7 @@ def test_v5_2_curation_filters_gates_and_caps_deterministically():
         "over_session_limit": 2,
     }
     assert manifest["caps"]["mega_cap_hits"] == 2
-    assert manifest["gates"]["benchmark_selected"] == 0
+    assert manifest["audit"]["benchmark_selected"] == 0
     assert manifest["gates"]["empty_thinking_selected"] == 0
     assert manifest["gates"]["over_token_limit_selected"] == 0
     assert manifest["coverage"]["by_tag"].get("image", 0) >= 1
@@ -92,6 +92,50 @@ def test_v5_2_curation_filters_gates_and_caps_deterministically():
     assert len({json.dumps(x["messages"], sort_keys=True) for x in curated}) == len(curated)
     # deterministic order by session line then pool index
     assert [x["session_line"] for x in manifest["items"]] == [10, 60, 70]
+
+
+def test_v5_2_curation_includes_benchmark_by_default():
+    """Adaptive Thinking policy 2026-12-29: benchmark logs are training data unless explicitly excluded."""
+    pool = [_example("sidA", "Fix parser task"), _example("sidB", "Benchmark task")]
+    curated, manifest = curate_pool(
+        pool,
+        input_lines={"sidA": 1, "sidB": 2},
+        rules={"examples": {"max_tokens": 32768, "max_examples_per_session": 10}},
+        triage_rows=[],
+        benchmark_lines={2},
+    )
+    assert {x["metadata"]["session"] for x in curated} == {"sidA", "sidB"}
+    assert manifest["excluded_counts"].get("benchmark", 0) == 0
+    assert manifest["audit"]["benchmark_selected"] == 1
+    assert manifest["inputs"]["exclude_benchmark"] is False
+    by_sid = {x["metadata"]["session"]: x for x in curated}
+    assert by_sid["sidB"]["metadata"]["source_kind"] == "benchmark"
+    assert "source_kind" not in by_sid["sidA"]["metadata"]
+    item = next(i for i in manifest["items"] if i["session"] == "sidB")
+    assert item["benchmark"] is True
+    assert "benchmark" in item["content_tags"]
+
+
+def test_v5_2_curation_legacy_benchmark_eval_only_triage_does_not_block_included_benchmark():
+    pool = [
+        _example("sidA", "Real task"),
+        _example("sidB", "Benchmark task"),
+        _example("sidC", "Unclassified flagged task"),
+    ]
+    triage_rows = [
+        {"line": 2, "disposition": "exclude_benchmark_eval_only"},
+        {"line": 3, "disposition": "exclude_benchmark_eval_only"},
+    ]
+    curated, manifest = curate_pool(
+        pool,
+        input_lines={"sidA": 1, "sidB": 2, "sidC": 3},
+        rules={"examples": {"max_tokens": 32768, "max_examples_per_session": 10}},
+        triage_rows=triage_rows,
+        benchmark_lines={2},
+    )
+    assert {x["metadata"]["session"] for x in curated} == {"sidA", "sidB"}
+    assert manifest["audit"]["benchmark_selected"] == 1
+    assert manifest["excluded_counts"].get("triage_exclude_benchmark_eval_only") == 1
 
 
 def test_v5_2_curation_tag_example_and_input_line_map(tmp_path: Path):
@@ -232,10 +276,10 @@ def test_v5_2_curation_requires_explicit_triage_and_benchmark_audits(tmp_path: P
 def test_v5_2_config_loads_with_approved_deltas_and_pinned_hash():
     config_path = Path(__file__).resolve().parents[1] / "configs" / "filter_rules_v5_2.yaml"
     raw = config_path.read_bytes()
-    assert hashlib.sha256(raw).hexdigest() == "b7d4c0dad634789855651fe5850c745bb0d7c47bbb8b3fe50ee1376325e2628b"
+    assert hashlib.sha256(raw).hexdigest() == "f3746b77da7ef439079895ea591af1428a52ad5eb90caea470650645bce3a982"
     cfg = yaml.safe_load(raw)["examples"]
     assert cfg["min_taught_chars_per_token"] == 0.10
-    assert cfg["exclude_benchmark"] is True
+    assert cfg["exclude_benchmark"] is False
     assert cfg["max_examples_per_session"] == 10
     assert cfg["efficiency"]["readonly_think_chars"] == 1600
     assert cfg["efficiency"]["unteach_bash_file_writes"] is False

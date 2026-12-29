@@ -28,7 +28,6 @@ ORCHESTRATION_TOOLS = {"Agent", "SendMessage", "Workflow", "ReadNotifications"}
 SHELL_TOOLS = ("Bash", "bash", "exec_command", "shell_command", "run_command")
 BEHAVIOR_SLICES = {"tool", "recovery", "planning", "reasoning"}
 EXCLUDED_TRIAGE = {
-    "exclude_benchmark_eval_only",
     "exclude_workflow_or_subagent",
     "exclude_review_only_unless_micro_arc",
     "exclude_noise_or_AFK",
@@ -96,7 +95,7 @@ def _example_text(example: dict[str, Any]) -> str:
     return "\n".join(chunks)
 
 
-def tag_example(example: dict[str, Any]) -> list[str]:
+def tag_example(example: dict[str, Any], *, benchmark: bool = False) -> list[str]:
     names = _tool_names(example)
     text = _example_text(example)
     tags: set[str] = set()
@@ -121,7 +120,16 @@ def tag_example(example: dict[str, Any]) -> list[str]:
     finals = [m for m in example.get("messages") or [] if m.get("role") == "assistant" and str(m.get("content") or "").strip()]
     if finals and HONEST_END_RE.search(str(finals[-1].get("content") or "")):
         tags.add("honest_end")
+    if benchmark:
+        tags.add("benchmark")
     return sorted(tags)
+
+
+def _mark_benchmark_source(example: dict[str, Any]) -> dict[str, Any]:
+    """Stamp benchmark provenance on a selected example without mutating the pool."""
+    meta = dict(example.get("metadata") or {})
+    meta["source_kind"] = "benchmark"
+    return {**example, "metadata": meta}
 
 
 def _taught_chars(example: dict[str, Any], shell_limit: int | None = None) -> int:
@@ -160,7 +168,7 @@ def selected_gate_counts(
     benchmark_lines: set[int],
     max_tokens: int,
 ) -> dict[str, int]:
-    """Count hard-gate violations in the actual selected output, rather than assuming a clean filter."""
+    """Count hard-gate violations and the benchmark audit count in the actual selected output."""
     counts = {
         "benchmark_selected": 0,
         "empty_thinking_selected": 0,
@@ -204,6 +212,7 @@ def curate_pool(
     if triage_rows is None or benchmark_lines is None:
         raise ValueError("curate_pool requires explicit triage_rows and benchmark_lines; audit inputs cannot be skipped")
     cfg = rules.get("examples") or {}
+    exclude_benchmark = bool(cfg.get("exclude_benchmark", False))
     max_tokens = int(cfg.get("max_tokens", 32768))
     default_cap = cfg.get("max_examples_per_session")
     mega = {str(k): int(v) for k, v in (cfg.get("mega_examples_per_session") or {}).items()}
@@ -220,12 +229,16 @@ def curate_pool(
         if line is None:
             excluded["unknown_session"] += 1
             continue
-        if line in benchmark:
+        is_benchmark = line in benchmark
+        if exclude_benchmark and is_benchmark:
             excluded["benchmark"] += 1
             continue
         tri = triage.get(line)
         disp = str((tri or {}).get("disposition") or "")
-        if disp in EXCLUDED_TRIAGE:
+        # Older audits marked collection benchmark rows as eval-only; under the
+        # 2026-12-29 policy they are training data, so that disposition only
+        # excludes non-benchmark rows (or the whole row when exclude_benchmark=True).
+        if disp in EXCLUDED_TRIAGE or (disp == "exclude_benchmark_eval_only" and not is_benchmark):
             excluded[f"triage_{disp}"] += 1
             continue
         model = str(meta.get("model") or "").strip().lower()
@@ -233,7 +246,7 @@ def curate_pool(
         if model and not model.startswith("claude") and slice_name in BEHAVIOR_SLICES:
             excluded["non_claude_behavior"] += 1
             continue
-        tags = tag_example(example)
+        tags = tag_example(example, benchmark=is_benchmark)
         if "orchestration" in tags:
             excluded["orchestration_tool"] += 1
             continue
@@ -278,7 +291,8 @@ def curate_pool(
             selected.append((idx, example, sid, line, tags, len(items)))
         sessions_out.append({
             "session": sid, "line": line, "pool_count": len(items), "selected_count": len(keep),
-            "cap": cap_i, "tags": sorted({t for _, _, ts in keep for t in ts}),
+            "cap": cap_i, "benchmark": line in benchmark,
+            "tags": sorted({t for _, _, ts in keep for t in ts}),
         })
     quota_trimmed = 0
     quota_trim_shortfall = 0
@@ -323,7 +337,7 @@ def curate_pool(
                 "shortfall": minimum - selected_count,
             }
     selected.sort(key=lambda x: (x[3], x[0]))
-    curated = [x[1] for x in selected]
+    curated = [_mark_benchmark_source(x[1]) if x[3] in benchmark else x[1] for x in selected]
     gate_counts = selected_gate_counts(
         curated, input_lines=input_lines, benchmark_lines=benchmark, max_tokens=max_tokens,
     )
@@ -334,14 +348,14 @@ def curate_pool(
             "pool_examples": len(pool),
             "input_sessions_mapped": len(input_lines),
             "triage_rows": len(triage),
-            "benchmark_lines_excluded": len(benchmark),
+            "benchmark_lines": len(benchmark),
+            "exclude_benchmark": exclude_benchmark,
         },
         "candidate_count": len(pool),
         "selected_count": len(curated),
         "excluded_counts": dict(excluded),
         "gates": {
             "max_tokens": max_tokens,
-            "benchmark_selected": gate_counts["benchmark_selected"],
             "empty_thinking_selected": gate_counts["empty_thinking_selected"],
             "over_token_limit_selected": gate_counts["over_token_limit_selected"],
             "duplicate_messages_selected": gate_counts["duplicate_messages_selected"],
@@ -354,6 +368,9 @@ def curate_pool(
             "mega_min_ok": not mega_min_shortfalls,
             "mega_min_shortfall_count": len(mega_min_shortfalls),
             "mega_target_sessions_absent": sorted(mega_targets_absent),
+        },
+        "audit": {
+            "benchmark_selected": gate_counts["benchmark_selected"],
         },
         "coverage": {
             "by_tag": dict(Counter(t for x in selected for t in x[4]).most_common()),
@@ -368,7 +385,8 @@ def curate_pool(
         "sessions": sorted(sessions_out, key=lambda x: x["line"]),
         "items": [
             {"pool_index": idx, "session": sid, "session_line": line, "tokens": int((ex.get("metadata") or {}).get("tokens") or 0),
-             "slice": (ex.get("metadata") or {}).get("slice"), "content_tags": tags}
+             "slice": (ex.get("metadata") or {}).get("slice"), "content_tags": tags,
+             "benchmark": line in benchmark}
             for idx, ex, sid, line, tags, _ in selected
         ],
         "notes": [
@@ -413,7 +431,7 @@ def main(argv: list[str] | None = None) -> int:
     (args.out_dir / "curation.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps({"status": manifest["status"], "candidate_count": manifest["candidate_count"],
                       "selected_count": manifest["selected_count"], "excluded_counts": manifest["excluded_counts"],
-                      "gates": manifest["gates"]}, ensure_ascii=False, indent=1))
+                      "audit": manifest["audit"], "gates": manifest["gates"]}, ensure_ascii=False, indent=1))
     return 0
 
 

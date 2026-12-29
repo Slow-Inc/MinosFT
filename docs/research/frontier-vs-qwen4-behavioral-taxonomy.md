@@ -16,6 +16,8 @@
 
 > **Source roles (2026-12-29):** **Claude** (Opus 5.6 / Fable 5.2 / Opus 5.5) is the behavioral/thinking target. **Fable 5.2 and Opus 5.6** also contribute **language/explanatory prose** (coding explanations, tradeoffs, specialized communication) to the language/support slice. **Gemini 4** contributes language/elegance prose only (no thinking, no behavioral tool-use examples). **Gemini 4 and Codex** are comparison references only — never behavioral teachers, target sources, or averages.
 
+> **Adaptive Thinking Tier Policy update (2026-12-29 — [canonical report](adaptive-thinking-tier-policy.md)):** fixed teacher-model-to-Tier mapping, benchmark exclusion, and the old combined Taste/SWE quota are superseded. Tier is task-demand **T0–T3 per assistant turn** (task + prompt + context/evidence) with dynamic escalation/de-escalation; **effort is a ceiling/trigger**, so easy tasks stay short even at High/xHigh; no model is fixed to a Tier; collection benchmark logs are training data for work behavior and weak areas (not held-out eval); SWE and Taste use separate primary quotas. The behavioral invariants below remain valid targets; detailed policy lives only in the canonical report.
+
 ---
 
 ## ตารางที่ 1: SWE Execution & Debugging (19 ข้อ — #1–#16 และ #26–#28)
