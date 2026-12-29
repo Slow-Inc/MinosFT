@@ -19,6 +19,8 @@ Qwen4 ต้อง **คิดสั้นในงานง่ายแม้�
 - เริ่มทำแล้วเจองานยาก/หลักฐานใหม่ → **escalate** ความคิด; งานกลับเป็น routine → **de-escalate**
 - ห้ามใช้ชื่อ model หรือระดับ effort เป็นตัวตัดสิน Tier
 
+- **Root-cause & autonomous discovery (B24/B25, added 2026-12-30):** เมื่อเจอบัคต้อง reproduce → trace ถึง root cause → แก้ที่ต้นเหตุ → verify hidden regression/affected call sites; หลีกเลี่ยง Write/Edit → follow-up patch chain และ context bloat; และต้องคิดต่อยอด/search **hidden bug / hidden task** ที่ prompt ไม่ได้ระบุได้จาก repo/tests/docs/หลักฐาน โดย assumptions ต้องมีหลักฐานและไม่ fabricated/ไม่ unrelated scope
+
 ## 2. Task Tier (T0–T3) — ตัดสินจาก task + prompt + context
 
 | Tier | ความต้องการของงาน | เป้าหมายการคิด |
@@ -102,7 +104,8 @@ Qwen4 ต้อง **คิดสั้นในงานง่ายแม้�
   - MangaDock held-out fullstack eval fixture (12 tasks) ใช้เป็น eval-only
   - v4/v5.1 holdout sessions เดิมยังเป็น eval guard
   - ต้องตรวจ overlap / leakage กับ training data (รวม benchmark logs) ก่อน freeze eval
-- **Evaluation แยก 3 แกน:** SWE behavior B1–B23 + process metrics; Taste visual/design rubric + objective checks + prompt sensitivity; knowledge guardrail
+- **Evaluation แยก 3 แกน:** SWE behavior B1–B25 + process metrics; Taste visual/design rubric + objective checks + prompt sensitivity; knowledge guardrail
+- **B24/B25 evaluation (added 2026-12-30):** held-out bug-fix tasks with visible failing repro + hidden regression/affected call-site tests (symptom-only patch = fail); held-out hidden-bug/hidden-task tasks whose necessary defect/subtask is not disclosed in the prompt; score root-cause pass, follow-up edit rounds, post-write edit churn, context/token growth, hidden discovery/acceptance, missed-required-task, unrelated scope, evidence-backed explanation; definitions in v5.2 plan §2.1; never use collection benchmark logs as held-out eval.
 - compare Base vs v5.2 (และ v4 ถ้ามี checkpoint) บน suite เดียวกัน; รายงาน accuracy/speed/directness/taste แยกกัน
 - ไม่มี paid API/GPU/training/server ในขั้นวางแผน/แก้เอกสารนี้
 
@@ -128,6 +131,8 @@ Qwen4 ต้อง **คิดสั้นในงานง่ายแม้�
 - [ ] rebuild final dataset/validation after policy; existing previews are pre-policy
 - [x] verification: affected suites (`test_adaptive_tier.py`, `test_v5_2_curation.py`, `test_guided_thinking_rewrite.py`, `test_filter_rebalance.py`) 417 passed; full suite under Git Bash 637 passed / 1 skipped (2026-12-29)
 - [x] docs sync 2026-12-29: README/PRODUCT/DONE/plan/ledger/ADR/audit reports/Obsidian notes aligned to this canonical report
+- [x] B24/B25 added to plan/report/taxonomy/README/ledger (2026-12-30): root-cause/low-churn editing + hidden bug/task discovery & autonomous extrapolation
+- [ ] B24/B25 held-out hidden-test fixtures + baselines in Phase 5
 
 ## 8. Governance
 

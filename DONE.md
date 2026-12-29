@@ -6,6 +6,22 @@
 
 ---
 
+## v5.2 adds B24 root-cause/low-churn + B25 hidden bug/task discovery (2026-12-30, #112/#119)
+
+**Why:** developer requirement: model must not just patch symptoms or write-then-repatch until context balloons; it must reproduce→root-cause→fix at cause→verify hidden regressions, and autonomously discover hidden bugs/tasks not stated in the prompt without scope creep/fabrication.
+
+**What was done:**
+- Added B24 (Root-cause resolution & low-churn editing) and B25 (Hidden bug/task discovery & autonomous extrapolation) to v5.2 plan §2.1 table (baseline TBD in Phase 5), process metrics, behavior micro-arcs, coverage gates, and hidden-test eval design.
+- Updated canonical Adaptive Thinking Tier Policy (§1, §5, checklist), README, PRODUCT, taxonomy, Obsidian notes, ledger and historical audit policy notes.
+- B24 metrics: hidden regression/affected-call-site pass, symptom-patch rate, follow-up edit rounds, post-write edit churn, first-pass verify, context/token growth per fix, root-cause explanation, recurrence.
+- B25 metrics: hidden bug/task discovery rate, hidden-test/acceptance pass, missed-requirement/premature-done, unrelated-scope rate, evidence-backed hidden-finding explanation; held-out hidden tests never disclosed in prompt.
+
+**Validation:** docs-only; full suite 637 passed, 1 skipped; `git diff --check`; local Markdown links check.
+
+**Known limits:** B24/B25 baselines are TBD and measured in Phase 5; hidden-test fixtures must be designed and frozen with held-out eval suites; no code/data/training changes in this round.
+
+---
+
 ## v5.2 Adaptive Thinking Tier policy, deterministic annotator, benchmark inventory, and docs sync (2026-12-29, #112/#119)
 
 **Why:** replace fixed teacher-model Tier mapping/benchmark exclusion with the developer-confirmed Adaptive Thinking Tier Policy and make v5.2 curation carry deterministic Tier/effort/quota/benchmark provenance.
