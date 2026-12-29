@@ -7,6 +7,7 @@
 > **Date:** 2026-12-28 (Asia/Bangkok). All URLs accessed 2026-12-28.
 > **Scope:** verify/refute the developer/lead Qwen4-35B-A3B claims; assemble primary/community evidence on concise, action-first, non-looping reasoning data.
 > **Working notes / search log / raw artifacts:** [`data/analysis/research/notes.md`](../../data/analysis/research/notes.md), `data/analysis/research/raw/` and `data/analysis/research/scripts/`.
+> **Benchmark-profile supplement (2026-12-30):** see [behavior-bottleneck benchmark evidence](2026-12-30-behavior-bottleneck-benchmark-evidence.md) for the verified public snapshot (DeepSWE/NL2Repo, SWE-rebench, FrontierCode, Terminal-Bench, LiveBench 2.0, AA), the LiveBench Coding correction, GPQA as a closed-book reasoning guardrail, and the rubric v1.11 policy context.
 > **Verdict legend:** V = Verified; P = Partially verified / needs correction; U = Unverified; R = Refuted; N/A = source unreachable.
 > **Model inspected:** `Qwen/Qwen4-35B-A3B` at HF revision `c93e56b` (config, generation config, model card, `tokenizer-compat/chat_template.jinja`; template sha256 `33D8FE1C…B958E0` equals the local `data/interim/qwen4_tokenizer_compat/chat_template.jinja`).
 

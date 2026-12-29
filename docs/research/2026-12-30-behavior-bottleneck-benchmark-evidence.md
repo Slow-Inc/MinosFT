@@ -1,0 +1,60 @@
+# Qwen4-35B-A3B Benchmark-Profile Evidence: Reasoning vs Long-Horizon Execution (2026-12-30)
+
+> **Status:** Evidence addendum for rubric v1.11 (`coder-behavior-rubric-v1.11-2026-12-30`); desk research on public sources accessed 2026-12-30. Canonical policy: [2026-12-30 coder behavior target audit](2026-12-30-coder-behavior-target-audit.md) §2.11.
+> **Question:** does the available evidence support focusing v5.2 on behavior/workflow/long-horizon execution rather than knowledge or parameter scale?
+> **Short answer:** **yes, as a working conclusion** — the verified profile is strong reasoning and self-contained code capability, weak long-horizon agentic execution, and high token/time spend. Two boundaries stay attached: benchmark scores are outcome profiles, not causal proof; and a real raw-capability/architecture ceiling remains.
+> **Scope:** no new raw collection, paid API, GPU, training, or model run. These are public leaderboards/model-card pages, not a matched-harness experiment.
+
+## 1. Verified benchmark profile (snapshot 2026-12-30)
+
+| Source / benchmark | What it measures (per source) | Qwen4-35B-A3B | Reference point | Reading |
+|---|---|---|---|---|
+| Qwen model-card chart — DeepSWE v1.1 / NL2Repo | Software engineering / repository development (vendor chart) | `61.8` / `51.7` | Qwen3.8-Flash-Next `58.7` / `48.1`; Inkling2 Mini `48.2` / `41.8` | Code/repo capability is present and competitive on these vendor-chart tasks |
+| FrontierCode-AA 2.0 | 132 private agentic coding tasks in real open-source repos; 500-turn Stirrup harness; 3 attempts; tests + maintainer-merge rubric; blocking failure or solution lookup = 0 | `16.1%` | Top (Claude Opus 5.6 Low) `54.3%` on the current AA page | Low real-repo, merge-grade agentic coding |
+| Terminal-Bench 4.1 | 66 agentic terminal tasks across software/ML/science/ops/security/hardware/media; `mini-swe-agent`; pass@1 over 3 repeats | `21.7%` (AA live) / `21.2` (model-card snapshot) | Top (Claude Opus 5.6 Max) `73.7%` | Low long-horizon CLI/tool execution |
+| SWE-rebench | Real-world SWE issue resolution; current/final leaderboard, 100 problems from 91 repositories | `29.7% ±2.40` resolved; pass@3 `49.0%`; `29.9M` tokens/problem | Top (Gemini 4 Neon high) `82.7%`; pass@3 `87.0%`; `10.9M` tokens/problem | Low resolution despite much higher token spend; retrying three times still leaves half unresolved |
+| LiveBench 2.0 (release 2026-12-16) | Suites for Agentic, Design, Coding, Browser Use, Data Analysis, Research, Reasoning | Overall `57.4`; **Agentic `24.7`**, Coding `53.1`, Reasoning `75.8`, Research `77.5`, Data Analysis `74.2`, Design `73.2`, Browser Use `49.9` | Claude Opus 5.6: Overall `87.4`, Coding `88.5`, Reasoning `92.1`, Agentic `80.0` | Profile: reasoning/research high, coding mid, long-horizon agentic low |
+| Artificial Analysis model page (Xhigh) | Intelligence/cost/verbosity profile; default effort is `high`, this page measures `xhigh` | Intelligence Index `24`; output `278k` tokens/task, input `33.1M`/task, `49.6` min/task; `$0.24`/task | Output median `87.8k`; time median `13.6` min; same-chart frontier `65` (Opus 5.6 max), open-weight 4B–40B median `17` | Very verbose and slow for its score; not frontier-level overall |
+
+Additional verified capability signals: Artificial Analysis reports **MMMU-Pro `76.3%`**; the Qwen model card lists a native vision encoder, text/image/video input, a native `1,048,576` context, and explicit 3D/frontend/game-dev-with-tools claims. These support the visual-reference bet in B43 v1.10, but no 3D benchmark is included here. GPQA is treated separately below. The model card also claims improved token efficiency (fewer rounds and more concise thinking across effort levels) while warning that lower reasoning effort can cause insufficient analysis, more failures, and repeated retries; AA’s independent Xhigh measurement (`278k` output tokens, `49.6` min/task) still shows heavy spend. Treat vendor efficiency claims as needing matched-effort held-out measurement.
+
+Sources for this table: [Qwen4-35B-A3B model card](https://huggingface.co/Qwen/Qwen4-35B-A3B), [AA model page](https://artificialanalysis.ai/models/qwen4-35b-a3b), [FrontierCode-AA 2.0](https://artificialanalysis.ai/evaluations/frontiercode-2-0), [Terminal-Bench 4.1](https://artificialanalysis.ai/evaluations/terminalbench-4-1), [SWE-rebench leaderboard](https://swe-rebench.com/), [LiveBench 2.0](https://livebench.ai/).
+
+**Provenance for table claims (snapshot 2026-12-30):** all rows were accessed 2026-12-30. Source type: Qwen model-card chart = vendor (DeepSWE/NL2Repo; effort/harness not stated); AA = independent (Qwen4 Xhigh; FrontierCode uses 3 attempts × 500-turn Stirrup, Terminal-Bench uses mini-swe-agent pass@1 ×3); SWE-rebench = independent (Qwen4 `[xhigh]`; harness not stated on the leaderboard; 100 problems/91 repositories); LiveBench 2.0 = independent (release 2026-12-16; per-model effort/harness not stated on the page). Where effort/harness is not stated, treat it as unknown; do not compare raw scores across benchmarks as one scale.
+
+## 2. GPQA is a reasoning benchmark, not a retrieval or general-knowledge ceiling
+
+The [GPQA paper](https://arxiv.org/abs/2311.12022) (Rein et al., 2023) built 546 released multiple-choice questions in graduate-level biology, physics, and chemistry (448 main; 198 in GPQA Diamond). The questions are designed to be “Google-proof”:
+
+- Experts with or pursuing PhDs in the matching field scored about `65%` on the extended set (`81%` on Diamond); highly skilled non-expert PhDs with **unrestricted web access**, averaging 37 minutes per question, scored about `34%` on the extended set and `22%` on Diamond.
+- GPT-4 with web search scored `39.4%` / `41.0%` / `38.8%` on extended/main/Diamond, versus `38.7%` / `39.7%` / `38.8%` closed-book — search barely moved it.
+- GPQA requires composing specialized knowledge through multi-step reasoning; it is not a direct-lookup task.
+
+Boundaries: the questions are a **fixed public set** (released 2023), so post-2023 models can be exposed to them; the benchmark is small and the paper itself says it is not ideal for training. `GPQA 86.9` for Qwen4 is **vendor-reported**; the current AA model page does not report GPQA for this model. HumanEval `94.51` is also not an official Qwen-card number and its checkpoint/setting attribution is disputed (see the [evidence note](2026-12-28-qwen4-efficient-behavior-evidence.md) §1.2). Use GPQA as a **closed-book scientific-reasoning guardrail**, not as proof of broad cross-domain transfer or as a generic factual-recall metric.
+
+## 3. What the profile supports — and what it does not
+
+**Supported:** the best-supported explanation for Qwen4's uneven results is **execution/long-horizon behavior**, not absent code/reasoning capability. DeepSWE `61.8`, NL2Repo `51.7`, GPQA `86.9` (vendor), and LiveBench Reasoning/Research `75.8`/`77.5` show strong self-contained reasoning/code ability. SWE-rebench `29.7%` with `29.9M` tokens/problem, FrontierCode `16.1%`, Terminal-Bench `21.2–21.7%`, and LiveBench Agentic `24.7` show low sustained execution in real repositories/terminal environments. AA adds `278k` output tokens/task and `49.6` min/task. This is consistent with the earlier 10-session audit: 60.1% of thinking spent on in-head simulation, strict read-before-write `1/9`, big-write verification `26.3%`, tool error `10.16%`, repeat-fail `12.1%` of failed calls, and `0/9` test files.
+
+**Not proven:** the cross-benchmark comparison is not one controlled scale. The benchmarks differ in task sets, scaffolds, tool access, time caps, and effort level (AA's headline is `xhigh`; Qwen's default effort is `high`). For example, FrontierCode's top score is only about `54%`, and Qwen is a `3B`-active model; some of the gap is raw capability, task difficulty, or the documented long-horizon attention/constraint-drift risk, not a “bad habit.” Also, `DeepSWE`/`NL2Repo` are vendor-chart numbers and were not independently reproduced in this pass. The defensible conclusion is **behavior-first is the right highest-leverage focus**, not “all deficits are behavioral” or “frontier parity is reachable.”
+
+**Knowledge vs reasoning:** the profile is compatible with the existing knowledge-asymmetry policy (v1.7): GPQA-style integrated reasoning is high, while factual recall/coverage remains weak (SimpleQA `12.9%` in the earlier evidence note; AA-Omniscience accuracy `18.93%`). That still calls for search on knowledge-unknown facts and for a closed-book reasoning guardrail — not for encyclopedic training.
+
+## 4. Corrections to the supplied summary
+
+- **LiveBench 2.0 official page (accessed 2026-12-30):** Qwen4-35B-A3B shows **Coding `53.1`**, **Agentic `24.7`**, Reasoning `75.8`, Research `77.5`, Overall `57.4`. The supplied “Coding `77.8`” is not on the current page; do not cite it. The nearest displayed values are Research `77.5` and Reasoning `75.8`. The page column is “Agentic,” not “Long-Horizon.”
+- **Unverified items from the supplied summary:** AIME 2024/2025 `96.7`, Furniture Assembly `29.2` (and comparison values), Physical Engineering’s Last Exam `24.8–27.7` / “#1 under 500B,” FrontierMath Tier 1–3 `49.5` / Tier 4 `14.6`, CritPt v2 `33.4`, Mystery Game Puzzles `26.0`, Chess Puzzles `20.0` were not independently verified in this pass and are not used in the conclusion. They may come from other pages/versions; future work needs the primary source and harness/effort detail first.
+- **GPQA / HumanEval:** GPQA `86.9` is from the Qwen model card, not current AA; GPQA measurements vary (e.g., Epoch `88.0`, an independent iApp run `85.73` in the earlier evidence note). `HumanEval 94.51` remains attribution-disputed and is not an official card number; do not present it as a primary Qwen score.
+- **AA drift:** Terminal-Bench `21.2` on the model-card chart vs `21.7` live at AA; current AA top/peer numbers are snapshots. Always attach source/date/effort/harness.
+
+## 5. Implications for v5.2 and Phase 5 evaluation
+
+1. Keep the **behavior/workflow SFT focus (B1–B43)**; do not pivot to knowledge injection or parameter-scale work. The v1.11 gate records the evidence basis.
+2. Treat **GPQA/equivalent** as a **closed-book scientific-reasoning guardrail**; keep search-enabled knowledge-unknown evaluation separate. Do not reject the knowledge-asymmetry policy because GPQA is “Google-proof.”
+3. Add a **benchmark-profile diagnostic** in Phase 5: compare matched held-out (a) self-contained reasoning/coding and (b) long-horizon agentic/terminal/real-repo tasks; report token/time per success and a failure taxonomy (read/scope/state/tool/verify/drift). Do not compare raw scores across benchmarks as one scale; record source/version/effort/harness.
+4. The key diagnostic: if v5.2 reduces behavior noise and raises long-horizon agentic outcomes while the reasoning guardrail holds, the behavior-bottleneck thesis is supported; if behavior improves but long-horizon outcomes stay flat, report a capability/architecture ceiling rather than claiming success.
+5. Keep the thesis honest: benchmark outcomes are correlational; GPQA/AA/LiveBench values move; the next evidence must come from held-out tasks, not from re-reading leaderboards.
+
+## 6. One-paragraph bottom line
+
+The verified public profile supports the developer's direction: Qwen4-35B-A3B can reason and write code in self-contained settings, but it under-delivers on sustained real-repo/terminal execution while spending many tokens and much time. That makes behavior and long-horizon execution the right bottleneck to attack first. The same data warns against overclaiming: raw capability/architecture ceilings are real, benchmark scores are not a controlled comparison, and several supplied reasoning numbers — including LiveBench Coding `77.8` and the spatial/Furniture Assembly figures — are unverified or contradicted by the official pages. GPQA is a closed-book reasoning guardrail, not a retrieval benchmark; keep it and keep search for genuinely missing facts.

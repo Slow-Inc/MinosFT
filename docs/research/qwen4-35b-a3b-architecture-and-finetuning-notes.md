@@ -25,7 +25,7 @@
 
 | Area | Empirical Evidence | Root Cause |
 |---|---|---|
-| **Agentic SWE & Workflow** | DeepSWE v1.1 `61.8`, NL2Repo `51.7`, AutomationBench `57.9`, Terminal-Bench 4.1 `21.2` (`#1 <128B`), HumanEval `94.51%` | 256 routed experts specialize cleanly for tool/code workflows; 4-branch Gated Residual stabilizes deep trajectories. |
+| **Agentic SWE & Workflow** | DeepSWE v1.1 `61.8`, NL2Repo `51.7`, AutomationBench `57.9`, Terminal-Bench 4.1 `21.2` (`#1 <128B`), HumanEval `94.51%` (attribution disputed; see [benchmark evidence note](2026-12-30-behavior-bottleneck-benchmark-evidence.md)) | 256 routed experts specialize cleanly for tool/code workflows; 4-branch Gated Residual stabilizes deep trajectories. |
 | **Decode Speed & Tiny KV Cache** | `161–301 tok/s` (RTX 5090 4-bit `175 → 224 tok/s` with MTP); Thai `396 chars/s` (`~2.5 chars/tok`) | 75% layers are linear-state Gated DeltaNet (`O(N)`, zero KV growth); only 10/40 layers hold KV cache (`QSA`, tiny NVFP4/Q8_0 KV footprint). |
 | **Visual Inspect / 3D / UI** | Structured table-to-JSON `5/5`, SVG layout checks `17/17`, strong browser-loop visual iteration | 27-layer ViT + 3-axis RoPE + iterative inspect-then-fix habit when given visual tools. |
 | **Low Hallucination** | `79.6%` non-hallucination (AA v5.0.2); `5/5` on ambiguous/impossible Plotly Bench prompts | Conservative post-training calibration against guessing without evidence. |

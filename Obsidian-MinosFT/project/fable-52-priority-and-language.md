@@ -58,7 +58,7 @@ description: Revised teacher & language hierarchy (2026-12-25): Fable 5.2 is #1 
 
 - **Base Model Profile (`Qwen4-35B-A3B`):**
   - Architecture: ~`56.8B` gross (`35B` MoE core + `20B` sparse N-gram/Engram table + `2B` MTP head), `3B` active/token, hybrid Gated DeltaNet + Qwen Sparse Attention (QSA), native `1M` context, native Vision-Language.
-  - Published Benchmarks: **DeepSWE v1.1 `61.8`**, **LiveCodeBench `65–82%`**, **GPQA Diamond `~86.9%`**, **MMMU-Pro `~76.0%`**, **WebDev Arena `~1564–1565 Elo`** (model card explicitly highlights frontend/UI/UX & 3D web design).
+  - Published Benchmarks: **DeepSWE v1.1 `61.8`**, **LiveCodeBench `65–82%`**, **GPQA Diamond `~86.9%`**, **MMMU-Pro `~76.0%`**, **WebDev Arena `~1564–1565 Elo`** (model card explicitly highlights frontend/UI/UX & 3D web design; provenance: vendor-reported, see [benchmark evidence note](../../docs/research/2026-12-30-behavior-bottleneck-benchmark-evidence.md)).
   - **Implication for Post-Training:** Base intelligence & coding/visual knowledge are already strong; the real bottleneck observed locally is **behavioral policy** (circular 60k–137k mental-simulation loops, tool hesitation, stiff/leaked language, and generic AI-template UI priors). Behavioral LoRA SFT therefore has high leverage to unlock Claude-grade workflow + design taste without needing pre-training knowledge injection.
 - **Loop Strategy (SFT-First, Conditional Stage 2 DPO/ORPO):**
   - Run **Round 2g LoRA SFT** first and evaluate A/B against base `Qwen4-35B-A3B` across all 8 criteria (`#16`).
