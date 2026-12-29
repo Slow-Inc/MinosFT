@@ -6,7 +6,27 @@
 
 ---
 
+## Production architecture & NFR reasoning — B41 + rubric v1.4 (2026-12-30, #112/#119)
+
+**Why:** developer example: a requirement only says “production system must support multiple users” without saying how; the model must infer and design the production architecture itself per software-engineering principles (maintainability, high quality, performance, security, operability) on limited hardware. Added before any raw selection; rubric moved **v1.3 → v1.4** (v1.0, v1.1, v1.2 and v1.3 were never used for selection).
+
+**Evidence (composite from existing audits/logs; no new scan):** B25 underspecified 29 tasks/u01–u20; Narze L1208 real fullstack (Supabase/RLS/API/shared types/psql/auth/e2e/axe/migrations); B28 38 AskUserQuestion in 8 real sessions; B31 ADR/tradeoff L1209/L1205; B39/B40 context/ops; Qwen 9-build proxy: 0/9 auth/DB tests, 0 test files, 6/6 Vite localhost, a11y 2/9, mobile 5/9, perf 1/9, typecheck/lint 0, try/catch 3/9. No matched production multi-user baseline; B41 composite/medium confidence; 8–12 thin-supply documented.
+
+**What was done:**
+- Added **B41 Production architecture & NFR reasoning under underspecified requirements** + 4 tags (`B41.nfr`, `B41.constraints`, `B41.tradeoff`, `B41.verify_ops`) to plan (B1–B41), canonical policy §1/§5/§7/§8, README, PRODUCT, taxonomy, Obsidian, ledger, expanded audit and glossary.
+- B41 requires: infer non-functional requirements (multi-user/concurrency, auth/tenant/ownership, data integrity, backup/recovery, security/abuse, rate limits, observability, failure states, deployment/CI, accessibility/i18n, maintainability); choose the simplest sound architecture within hardware/resource limits; document assumptions/options/tradeoffs/ADR; ask only blocking/high-risk/irreversible decisions; implement auth/tenant/validation/data integrity/idempotency/timeout-retry/error/observability/tests/runbook; verify concurrency/tenant denial/idempotency/restart-backup/migration-rollback/resource-failure; no architecture monologue/overengineering or under-engineered security/data integrity.
+- Revised rubric to **`coder-behavior-rubric-v1.4-2026-12-30`**: B41 real-project/runnable stack primary; task-matched benchmark underspecified briefs only for design/tradeoff micro-arcs (never auth/DB/scale proof); B41 8–12 thin-supply documented; hidden-test/eval and rejected-list updates.
+- Updated plan §2.1/§2.5/§3.2/§3.4/§4.1/§4.4/Phase 4–5/§6.1/§6.2/§6.4/DoD and all related docs; v1.0/v1.1/v1.2/v1.3 never used.
+
+**Validation:** docs-only; full suite 637 passed, 1 skipped (Git Bash); local Markdown links validated; plan 41 contiguous B rows; `git diff --check` clean; CI passed.
+
+**Known limits:** B41 baselines TBD in Phase 5; evaluator/hidden-test fixtures/raw selection/build not implemented; direct production multi-user evidence absent (composite); B41 supply thin; no new raw/data/training changes.
+
+---
+
 ## Compaction, safe execution & craft criteria — B39–B40 + rubric v1.3 (2026-12-30, #112/#119)
+
+> **Superseded before raw selection (same day):** revised to **v1.4** with the B41 production-architecture/NFR addendum; v1.3 was never used for selection.
 
 **Why:** developer requested post-compaction continuity and long-context stability/selective reading; no hanging commands or machine/risk damage; high-quality targeted/detailed verification; micro-interactions, user empathy, long-term maintainability, performance and edge cases; and stop-and-ask on high risk (requirement/data conflict, missing env/secret, hard-to-reverse/impossible choices). Added before any raw selection; per the freeze rule the rubric moved **v1.2 → v1.3** (v1.0, v1.1 and v1.2 were never used for selection).
 
