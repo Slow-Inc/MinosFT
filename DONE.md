@@ -6,6 +6,25 @@
 
 ---
 
+## Behavior guardrail extensions after Claude-first check — rubric v1.12 (2026-12-30, #112/#119)
+
+**Why:** developer proposed four additional behavior guardrails and asked to check whether Claude already has them before adding: (1) stop-loss/anti-thrashing after 2–3 failed hypotheses or permission/environment/ambiguity blocks; (2) anti-reward-hacking (no test weakening/skip/xfail/fake green) and minimal diff (no incidental format/rename/refactor); (3) workspace hygiene (final `git status`/`git diff`, remove debug logs/temp scripts/screenshots/scratch); (4) evidence-based pushback when a user premise is wrong (verify first, correct briefly with `file:line`, no sycophancy).
+
+**What was done:**
+- Added `docs/research/2026-12-30-claude-behavior-extension-evidence.md`: read-only scan of 899 target Claude sessions (Opus 5.5 514, Opus 5.6 329, Fable 5.2 56) in `full_normalized_v8_guided.jsonl` + existing audits, with per-behavior examples and coverage limits.
+- Coverage decision: Claude evidence is partial-to-strong for all four but uneven. Workspace hygiene is covered by existing `B22.clean` (+ `B36`/`B14`/`B40`), so expanded `B22.clean`; no duplicate `B36.hygiene`. Added extension tags under existing B targets: `B17.stop_loss`, `B20.integrity`, `B24.minimal`, `B32.pushback`; no new B number (B1–B43 unchanged).
+- Audit report: Addendum 12, §2.12, extension rows, gate 18, revision history; rubric `coder-behavior-rubric-v1.12-2026-12-30` (v1.12 supersedes v1.11; v1.0–v1.11 never used).
+- v5.2 plan: §2.11, extension clauses, H10, behavior guardrail fixtures, DoD gate. Canonical policy §1/§5/§7/§8.
+- Synced README, PRODUCT (lang markers + full Thai mirror), UBIQUITOUS_LANGUAGE (glossary EN/TH + full Thai addendum), Obsidian Home/frontier-gaps, taxonomy, open-work ledger, expanded audit, v1.11 evidence-note supersession note, qwen4 efficient-behavior evidence pointer, DONE.
+- Evidence/caveats: Claude examples include stop/ask after repeated permission/review caps (L1206/L1205/L1087), test integrity (L440/L1033/L1205), minimal diff (L441/L497/L1156/L1205), workspace cleanup (L1209/L989/L1033/L844; 510/899 final-20 `git status`/`git diff` matches), pushback (L1179). Exact 2–3-hypothesis threshold and test-weakening/incidental-edit/false-premise rates are unmeasured; L1179 is the only explicit multi-turn user-premise correction; baseline/eval TBD Phase 5.
+- Review fixes: gave the v1.12 EN/TH governance addenda their own `lang` marker pairs, marked legacy v1.11 checklist entries superseded and annotated older English-only addenda; added `B17.stop_loss`/`B20.integrity`/`B24.minimal`/`B32.pushback` to the plan §4.2 harvest list, gate 17/18 pointer to §2.5 and the platform-skip exception to gate 18; made permission/environment/ambiguity blocks explicit for `B17.stop_loss`; corrected the L1209 repo label (Dynamic KVCache), L844 msg63 citation and tightened L1033/L1205/L1179 paraphrases; aligned the plan `4+` attempt-budget wording, B17 overlap list (`B28/B4`) and the `B32.pushback` observable vs B29, plus qwen4 evidence-pointer wording.
+
+**Validation:** docs-only; full suite 637 passed, 1 skipped (Git Bash); 230 local Markdown links, 0 broken; plan 43 contiguous B rows; `git diff --check` clean.
+
+**Known limits:** directional content+tool scan includes benchmarks/reviews and is not a rate estimate; no new raw collection/API/GPU/model tests; Claude evidence uneven and thin for user pushback; exact thresholds and rates unmeasured; held-out fixtures/metrics/baselines TBD Phase 5; no new target.
+
+---
+
 ## Behavior-bottleneck benchmark evidence & source verification — rubric v1.11 (2026-12-30, #112/#119)
 
 **Why:** developer asked to record the verified public benchmark profile and the conclusion that focusing v5.2 on behavior is correct because the available data shows behavior/long-horizon execution is the main bottleneck; also to preserve corrected provenance for LiveBench, GPQA, and the supplied reasoning table.
