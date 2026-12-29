@@ -6,7 +6,26 @@
 
 ---
 
+## Knowledge asymmetry & research compensation — rubric v1.7 (2026-12-30, #112/#119)
+
+**Why:** developer clarified that the B43 research/unknown-queue component exists because Frontier has very large parameter counts and can sometimes answer without search, whereas **Qwen4-35B-A3B has limited active parameters (~3B)** and must compensate for ignorance with **real retrieved data** — web search and all other sources (repo docs/source/tests, official/package docs, reference images, local files, tool experiments, memory/handoff). We must not teach Qwen to imitate frontier “no-search” on unknown-dependent facts.
+
+**What was done:**
+- Added **§2.7 Knowledge asymmetry & research compensation policy (v1.7)** to the audit report, with rationale, observed-vs-target analysis and policy rules.
+- Added **knowledge-asymmetry rule** to B43 and the B38/B43 research routing: no-search frontier voxel logs (L1098, f13/f14/f15/f45) are design/planning/visual-verification examples only, **not research/unknown-queue positives** for Qwen; research positives require actual research actions or verified citations (e.g., L1202 AETHER asset research, B38 docs-first 118/246 edited sessions and 37/756 external-research sessions); hidden eval includes knowledge-unknown tasks with search/tools; routine/known tasks stay direct (no over-search); no fabricated searches/sources; thin research-positive supply documented, never synthetic retrieval.
+- Revised rubric to **`coder-behavior-rubric-v1.7-2026-12-30`**: v1.7 supersedes v1.6 before use (v1.0–v1.6 never used); added gate item 13, updated B43 routing/evidence, hidden-eval knowledge-unknown tasks, rejected list, and revision history.
+- Updated plan (§2.6, §2.5, §3.2, §4.1, §5A, hidden-test fixtures, DoD knowledge-asymmetry gate), canonical policy (§1/§5/§7/§8), README, PRODUCT, taxonomy, Obsidian, ledger, expanded audit and glossary.
+- No new B target; active range remains B1–B43. Research-positive supply for B38/B43 is thinner than total supply; no new raw/API/GPU/model test.
+
+**Validation:** docs-only; full suite 637 passed, 1 skipped (Git Bash); local Markdown links validated; plan 43 contiguous B rows; `git diff --check` clean; CI passed.
+
+**Known limits:** knowledge-asymmetry policy is a rubric/gates update (no new target); research-positive windows must be curated from existing actual-research sessions; hidden knowledge-unknown eval fixtures/evaluator/raw selection/build still pending; no new raw/data/training changes.
+
+---
+
 ## Cross-domain creative synthesis — B43 + rubric v1.6 (2026-12-30, #112/#119)
+
+> **Superseded before raw selection (same day):** revised to **v1.7** with the knowledge-asymmetry/research-compensation policy; v1.6 never used for selection.
 
 **Why:** developer described Frontier behavior on a broad creative brief (voxel Japanese garden with pagoda/dragon/trees/clouds/falling pink petals/villagers): deliberate design questions (scale/sky/trees/petal motion/layout/palette/villagers count/clothing), record unknowns for research instead of guessing (Japanese scenery/tropes/clothing), research → design plan → implement → verify; asked to check actual data and add to plan.
 
