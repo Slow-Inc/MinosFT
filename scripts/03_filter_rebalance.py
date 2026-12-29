@@ -43,6 +43,13 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from scripts.v5_distill.extractor import (
+    compute_session_id as _session_id_from_messages,
+    is_benchmark_messages as _is_benchmark_messages,
+)
+
 _spec = importlib.util.spec_from_file_location("redact_normalize", ROOT / "scripts" / "02_redact_normalize.py")
 norm = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(norm)
@@ -889,42 +896,6 @@ def _is_protected_model(model: str | None, cfg: dict[str, Any]) -> bool:
     return _model_in(model, cfg.get("protected_models") or [])
 
 
-def _session_id_from_messages(messages: list[dict[str, Any]]) -> str:
-    """A collision-resistant session fingerprint: different conversations with one harness opener stay distinct."""
-    users, assts = [], []
-    for m in messages:
-        role = m.get("role")
-        if role == "user":
-            c = m.get("content") or ""
-            if not isinstance(c, str):
-                c = json.dumps(c, ensure_ascii=False)
-            users.append(c[:4000])
-        elif role == "assistant":
-            c = m.get("content") or ""
-            if not isinstance(c, str):
-                c = json.dumps(c, ensure_ascii=False)
-            tcs = m.get("tool_calls") or []
-            assts.append((c[:1200], json.dumps(tcs, ensure_ascii=False)[:2000], len(tcs)))
-        if len(users) >= 3 and len(assts) >= 3:
-            break
-    payload = [len(messages), users[:3], assts[:3]]
-    return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
-
-
-BENCHMARK_PROMPT_RE = re.compile(
-    r"Fable 5\.2[\\/]+Benchmark[\\/]|Awwwards[- ]Benchmark|Claude-Creativity-Benchmark|STRATA - Architectural",
-    re.IGNORECASE,
-)
-
-
-def _is_benchmark_messages(messages: list[dict[str, Any]]) -> bool:
-    probe = "\n".join(
-        str(m.get("content") or "") for m in messages[:4]
-        if isinstance(m, dict) and m.get("role") == "user"
-    )
-    return bool(BENCHMARK_PROMPT_RE.search(probe))
-
-
 def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, catalog: Catalog | None = None,
                    outcomes: Counter | None = None) -> list[dict[str, Any]]:
     """The examples of one session. `outcomes` counts, by model, `taught` or the reason why not for each assistant turn (#75).
@@ -1370,7 +1341,10 @@ LEFT_OUT = ("thinking_not_taught", "tool_without_thinking", "teaches_too_little"
 
 def _worth_their_size(pool: list[dict[str, Any]], cfg: dict[str, Any],
                       metrics: dict[str, Any] | None = None) -> tuple[list, dict[str, int]]:
-    """The pool without the tool-use examples that the rules of #80 and #86 leave out, and how many each rule left out."""
+    """The pool without the tool-use examples that the rules of #80 and #86 leave out, and how many each rule left out.
+
+    If `metrics` is given, it is updated in place with `mega_cap_hits` and `density_drops`.
+    """
     def per_token(e: dict[str, Any]) -> float:
         return _taught_chars(e) / max(e["metadata"]["tokens"], 1)
 

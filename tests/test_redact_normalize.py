@@ -879,6 +879,23 @@ def test_claude_normalization_carries_the_source_session_uuid(tmp_path: Path):
             "has_thai_prose", "thinking_tier", "training_use"} <= set(rec["metadata"])
 
 
+def test_claude_subagent_normalization_joins_to_the_parent_session_uuid(tmp_path: Path):
+    """Subagent files are named agent-*.jsonl; their provenance must point at the parent session UUID."""
+    mod = load_norm_module()
+    parent = tmp_path / "11111111-2222-3333-4444-555555555555"
+    subagents = parent / "subagents"
+    subagents.mkdir(parents=True)
+    fp = _claude_session(subagents / "agent-a9ae0fe677034b55f.jsonl",
+                         ("claude-opus-5-5", "Look first.", "ls"))
+    [rec] = mod.normalize_claude_file(fp, load_rules(), mod.new_manifest_stats())
+    assert rec["metadata"]["source_session_uuid"] == parent.name
+
+    # A non-UUID filename must not fabricate a provenance key.
+    other = _claude_session(tmp_path / "notes.jsonl", ("claude-opus-5-5", "Look first.", "ls"))
+    [other_rec] = mod.normalize_claude_file(other, load_rules(), mod.new_manifest_stats())
+    assert "source_session_uuid" not in other_rec["metadata"]
+
+
 def test_a_turn_that_quotes_cjk_keeps_its_call_and_its_result(tmp_path: Path):
     mod = load_norm_module()
     fp = _claude_session(tmp_path / "s.jsonl", ("claude-fable-5-2", "The sign reads ホテル.", "make sign"), ("claude-fable-5-2", "Check it.", "make check"))

@@ -1823,6 +1823,65 @@ def test_v5_2_zerothink_target_scope_selects_opus56_and_fable(tmp_path: Path):
     assert all(x["source_batch"] == "v5_2_zerothink" for x in q)
 
 
+@pytest.mark.parametrize("scope", ["all", "tier_a", "pilot30"])
+def test_v5_2_extract_queue_excludes_benchmark_sessions_for_every_non_legacy_scope(tmp_path: Path, scope: str):
+    benchmark = {
+        "metadata": {"source": "claude", "model": "claude-opus-5-6"},
+        "messages": [
+            {"role": "user", "content": "In `<REPO>/Fable 5.2\\Benchmark\\f05 - Cron Parser`, implement the parser."},
+            {"role": "assistant", "reasoning_content": "I will write the complete parser now.", "content": "",
+             "tool_calls": [{"id": "c1", "type": "function",
+                             "function": {"name": "Write", "arguments": json.dumps(
+                                 {"file_path": "src/parser.py", "content": "x" * 4200})}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "written"},
+            {"role": "assistant", "reasoning_content": "The parser is written, so I will verify it with the tests.",
+             "content": "The parser is complete and the checks pass cleanly.", "tool_calls": []},
+        ],
+    }
+    inp = tmp_path / "benchmark.jsonl"
+    inp.write_text(json.dumps(benchmark) + "\n", encoding="utf-8")
+    q, stats = extract_queue(input_jsonl=inp, scope=scope, v4_dir=None, train_only=False, max_turns=None)
+    assert q == []
+    assert stats["sessions_excluded_benchmark"] == 1
+    assert stats["selected_turns"] == 0
+
+
+def test_v5_2_zerothink_target_marks_thai_source_lang_and_counts_thai_turns(tmp_path: Path):
+    def tool(i: int, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"role": "assistant", "reasoning_content": "", "content": "",
+                "tool_calls": [{"id": f"c{i}", "type": "function",
+                                "function": {"name": name, "arguments": args}}]}
+
+    def result(i: int) -> dict[str, Any]:
+        return {"role": "tool", "tool_call_id": f"c{i}", "content": "ok"}
+
+    thai_session = {"metadata": {"source": "claude", "model": "claude-fable-5-2"}, "messages": [
+        {"role": "user", "content": "แก้บั๊กตัวแยกวิเคราะห์ใน src/parser.py แล้วตรวจสอบให้ผ่าน"},
+        tool(1, "Read", {"file_path": "src/parser.py"}), result(1),
+        tool(2, "Edit", {"file_path": "src/parser.py", "old_string": "a", "new_string": "b"}), result(2),
+        tool(3, "Edit", {"file_path": "src/parser.py", "old_string": "b", "new_string": "c"}), result(3),
+        {"role": "assistant", "reasoning_content": "", "content": "แก้ไขตัวแยกวิเคราะห์เรียบร้อยแล้วและตรวจสอบผลลัพธ์ผ่านทั้งหมด"},
+    ]}
+    en_session = {"metadata": {"source": "claude", "model": "claude-opus-5-6"}, "messages": [
+        {"role": "user", "content": "Fix the parser in src/parser.py and verify the result."},
+        tool(4, "Read", {"file_path": "src/parser.py"}), result(4),
+        tool(5, "Edit", {"file_path": "src/parser.py", "old_string": "a", "new_string": "b"}), result(5),
+        tool(6, "Edit", {"file_path": "src/parser.py", "old_string": "b", "new_string": "c"}), result(6),
+        {"role": "assistant", "reasoning_content": "", "content": "The parser fix is complete and the checks pass cleanly."},
+    ]}
+    inp = tmp_path / "thai_zerothink.jsonl"
+    inp.write_text("\n".join(json.dumps(s, ensure_ascii=False) for s in (thai_session, en_session)) + "\n",
+                   encoding="utf-8")
+    q, stats = extract_queue(input_jsonl=inp, scope="zerothink_target", v4_dir=None, train_only=False)
+    thai_sid = compute_session_id(thai_session["messages"])
+    en_sid = compute_session_id(en_session["messages"])
+    thai_turns = [x for x in q if x["session_id"] == thai_sid]
+    en_turns = [x for x in q if x["session_id"] == en_sid]
+    assert thai_turns and all(x["source_lang"] == "th" for x in thai_turns)
+    assert en_turns and all(x["source_lang"] == "en" for x in en_turns)
+    assert stats["thai_turns"] == len(thai_turns)
+
+
 def test_v5_2_apply_accepts_legacy_turn_keys_from_v5_and_v51_queues(tmp_path: Path):
     from scripts.v5_distill.extractor import compute_legacy_session_id, compute_session_id, make_turn_key
     rec = {

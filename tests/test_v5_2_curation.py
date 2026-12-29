@@ -1,11 +1,22 @@
 """Deterministic v5.2 curation funnel tests."""
 from __future__ import annotations
 
+import hashlib
 import json
 from collections import Counter
 from pathlib import Path
 
-from scripts.v5_distill.curate_v5_2 import _read_jsonl, curate_pool, load_input_line_map, main, tag_example
+import pytest
+import yaml
+
+from scripts.v5_distill.curate_v5_2 import (
+    _read_jsonl,
+    curate_pool,
+    load_input_line_map,
+    main,
+    selected_gate_counts,
+    tag_example,
+)
 from scripts.v5_distill.extractor import compute_session_id
 
 
@@ -135,10 +146,98 @@ def test_v5_2_curation_trims_to_max_selected_respecting_session_minima():
         "max_tokens": 32768, "max_examples_per_session": 10,
         "mega_min_examples": {"sidA": 2, "sidB": 1, "sidC": 1},
     }}
-    curated, manifest = curate_pool(pool, input_lines=input_lines, rules=rules, max_selected=4)
+    curated, manifest = curate_pool(
+        pool, input_lines=input_lines, rules=rules, triage_rows=[], benchmark_lines=set(), max_selected=4,
+    )
     counts = Counter(x["metadata"]["session"] for x in curated)
     assert manifest["selected_count"] == 4
     assert dict(counts) == {"sidA": 2, "sidB": 1, "sidC": 1}
     assert manifest["excluded_counts"]["quota_trim"] == 3
     assert manifest["gates"]["mega_quota_ok"] is True
     assert manifest["caps"]["quota_trimmed"] == 3
+
+
+def test_v5_2_curation_keeps_the_opening_and_highest_density_examples_before_capping():
+    """#99/#80: a capped session keeps its opening window and its densest windows, not just the earliest rows."""
+    opening = _example("sidA", "Opening", tokens=1000, think="short", final="The opening window is verified.")
+    opening["metadata"]["opening"] = True
+    low = _example("sidA", "Low density early", tokens=1000, think="one", final="The low-density window is verified.")
+    high = _example("sidA", "High density later", tokens=1000, think="x" * 500,
+                    final="The high-density window is verified.")
+    pool = [low, opening, high]
+    rules = {"examples": {"max_tokens": 32768, "max_examples_per_session": 2}}
+    curated, manifest = curate_pool(
+        pool, input_lines={"sidA": 10}, rules=rules, triage_rows=[], benchmark_lines=set(),
+    )
+    prompts = [x["messages"][0]["content"] for x in curated]
+    assert prompts == ["Opening", "High density later"]
+    assert manifest["excluded_counts"]["over_session_limit"] == 1
+    assert [x["pool_index"] for x in manifest["items"]] == [1, 2]
+
+
+def test_v5_2_curation_gate_counts_are_computed_from_selected_examples():
+    good = _example("sidGood", "Good task")
+    benchmark = _example("sidBench", "Benchmark task")
+    over = _example("sidOver", "Over token task", tokens=40000)
+    empty = _example("sidEmpty", "Empty thinking task", think="")
+    orchestration = _example("sidOrch", "Orchestration task", tool="Agent")
+    dup_a = _example("sidDup", "Duplicate task")
+    dup_b = json.loads(json.dumps(dup_a))
+    selected = [good, benchmark, over, empty, orchestration, dup_a, dup_b]
+    input_lines = {x["metadata"]["session"]: i for i, x in enumerate(selected, start=1)}
+    counts = selected_gate_counts(
+        selected,
+        input_lines=input_lines,
+        benchmark_lines={input_lines["sidBench"]},
+        max_tokens=32768,
+    )
+    assert counts == {
+        "benchmark_selected": 1,
+        "empty_thinking_selected": 1,
+        "over_token_limit_selected": 1,
+        "duplicate_messages_selected": 1,
+        "orchestration_selected": 1,
+    }
+
+
+def test_v5_2_curation_reports_mega_min_supply_shortfalls():
+    pool = [_example("sidA", f"Fix parser A{i}") for i in range(2)]
+    rules = {"examples": {
+        "max_tokens": 32768, "max_examples_per_session": 10,
+        "mega_min_examples": {"sidA": 4},
+    }}
+    curated, manifest = curate_pool(
+        pool, input_lines={"sidA": 10}, rules=rules, triage_rows=[], benchmark_lines=set(),
+    )
+    assert len(curated) == 2
+    assert manifest["gates"]["mega_min_ok"] is False
+    assert manifest["gates"]["mega_min_shortfall_count"] == 1
+    assert manifest["caps"]["mega_min_shortfalls"] == {
+        "sidA": {"minimum": 4, "available": 2, "selected": 2, "shortfall": 2},
+    }
+
+
+def test_v5_2_curation_requires_explicit_triage_and_benchmark_audits(tmp_path: Path):
+    pool = [_example("sidA", "Fix parser.py")]
+    rules = {"examples": {"max_tokens": 32768, "max_examples_per_session": 10}}
+    with pytest.raises(ValueError):
+        curate_pool(pool, input_lines={"sidA": 10}, rules=rules, triage_rows=None, benchmark_lines=set())
+    with pytest.raises(ValueError):
+        curate_pool(pool, input_lines={"sidA": 10}, rules=rules, triage_rows=[], benchmark_lines=None)
+    with pytest.raises(SystemExit):
+        main(["--pool", str(tmp_path / "pool.jsonl"), "--input", str(tmp_path / "input.jsonl"),
+              "--config", str(tmp_path / "rules.yaml"), "--out-dir", str(tmp_path / "out")])
+
+
+def test_v5_2_config_loads_with_approved_deltas_and_pinned_hash():
+    config_path = Path(__file__).resolve().parents[1] / "configs" / "filter_rules_v5_2.yaml"
+    raw = config_path.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == "b7d4c0dad634789855651fe5850c745bb0d7c47bbb8b3fe50ee1376325e2628b"
+    cfg = yaml.safe_load(raw)["examples"]
+    assert cfg["min_taught_chars_per_token"] == 0.10
+    assert cfg["exclude_benchmark"] is True
+    assert cfg["max_examples_per_session"] == 10
+    assert cfg["efficiency"]["readonly_think_chars"] == 1600
+    assert cfg["efficiency"]["unteach_bash_file_writes"] is False
+    assert len(cfg["mega_examples_per_session"]) == 18
+    assert len(cfg["mega_min_examples"]) == 17

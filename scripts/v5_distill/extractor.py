@@ -47,6 +47,18 @@ BENCHMARK_PROMPT_RE = re.compile(
     r"Fable 5\.2[\\/]+Benchmark[\\/]|Awwwards[- ]Benchmark|Claude-Creativity-Benchmark|STRATA - Architectural",
     re.IGNORECASE,
 )
+
+
+def is_benchmark_messages(messages: list[dict[str, Any]]) -> bool:
+    """True when the first four user messages look like a benchmark/eval-path session."""
+    probe = "\n".join(
+        str(m.get("content") or "")
+        for m in messages[:4]
+        if isinstance(m, dict) and m.get("role") == "user"
+    )
+    return bool(BENCHMARK_PROMPT_RE.search(probe))
+
+
 FAILURE_HINT_RE = re.compile(
     r"(?:<tool_use_error>|Traceback \(most recent call last\)|Error:|Exception:|exit code:? [1-9]|FAILED\b)",
     re.IGNORECASE,
@@ -221,7 +233,8 @@ def _extract_opus55_long_horizon(
       1. Cleanly finished (`SubagentHandback` or final visible reply >= 40 chars, not interrupted).
       2. Structured Edit discipline: `Edit/Write >= 2`, `bash_ratio <= 0.70`, and `bash_file_hacks < Edit/Write`
          (blocks `sed -i` / `python -c` / `cat <<` tool-habit leakage).
-      3. Forces `source_lang = "en"` and skips Thai visible prose turns (03 policy for Opus 5.5).
+      3. Forces `source_lang = "en"` and skips Thai visible prose turns (03 policy for Opus 5.5),
+         unless `allow_thai_prose` is set for target-model zero-think backfill.
       4. Excludes v4 val sessions AND reserves a deterministic 10% v5.1 holdout split.
     """
     train_s, val_s = load_v4_split_sessions(v4_dir)
@@ -249,14 +262,9 @@ def _extract_opus55_long_horizon(
                 continue
             sessions_opus55 += 1
             msgs = rec.get("messages") or []
-            if exclude_benchmark:
-                user_probe = "\n".join(
-                    str(m.get("content") or "") for m in msgs[:4]
-                    if isinstance(m, dict) and m.get("role") == "user"
-                )
-                if BENCHMARK_PROMPT_RE.search(user_probe):
-                    sessions_excluded_benchmark += 1
-                    continue
+            if exclude_benchmark and is_benchmark_messages(msgs):
+                sessions_excluded_benchmark += 1
+                continue
             assts = [m for m in msgs if isinstance(m, dict) and m.get("role") == "assistant"]
             if not assts or len(assts) > max_session_turns:
                 continue
@@ -401,7 +409,11 @@ def _extract_opus55_long_horizon(
                         "split": split,
                         "tier": "tier_a" if (is_edit or info["write_chars"] >= 2000 or info["is_recovery"]) else "tier_b",
                         "bucket": bucket,
-                        "source_lang": "en",  # Mandatory EN for Opus 5.5 per 03_filter_rebalance.py
+                        "source_lang": (
+                            "th"
+                            if allow_thai_prose and (prompt_thai or (vis and THAI_RE.search(vis)))
+                            else "en"
+                        ),
                         "orig_chars": 0,
                         "write_chars": info["write_chars"],
                         "status_lines": 0,
@@ -513,7 +525,7 @@ def _extract_opus55_long_horizon(
             b: sum(1 for c in selected if c["bucket"] == b)
             for b in ("surgical_edit", "write_or_create", "error_recovery", "routine_inspect", "verify_command", "closing_reply")
         },
-        "thai_turns": 0,
+        "thai_turns": sum(1 for c in selected if c["source_lang"] == "th"),
     }
     return selected, stats
 
@@ -945,6 +957,7 @@ def extract_queue(
     train_only: bool = True,
     max_turns: int | None = None,
     exclude_queues: list[Path] | None = None,
+    exclude_benchmark: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Extract ordered, deduplicated target thinking turns from normalized sessions.
 
@@ -966,6 +979,7 @@ def extract_queue(
             max_session_turns=200,
             min_edits=2,
             exclude_sessions=excluded,
+            exclude_benchmark=exclude_benchmark,
         )
     if scope == "zerothink_target":
         return _extract_opus55_long_horizon(
@@ -980,6 +994,7 @@ def extract_queue(
             scope_label="zerothink_target",
             model_matcher=is_target_model,
             allow_thai_prose=True,
+            exclude_benchmark=exclude_benchmark,
         )
     if scope == "opus55_behavioral_roi":
         return _extract_opus55_long_horizon(
@@ -995,6 +1010,7 @@ def extract_queue(
             rank_by_roi=True,
             source_batch="v5_1_behavioral_roi",
             scope_label="opus55_behavioral_roi",
+            exclude_benchmark=exclude_benchmark,
         )
 
     train_s, val_s = load_v4_split_sessions(v4_dir)
@@ -1002,6 +1018,7 @@ def extract_queue(
     seen_keys: set[str] = set()
     sessions_scanned = 0
     sessions_matched = 0
+    sessions_excluded_benchmark = 0
 
     with input_jsonl.open("r", encoding="utf-8", errors="replace") as f:
         for line_idx, line in enumerate(f):
@@ -1015,6 +1032,9 @@ def extract_queue(
             if not is_target_model(model):
                 continue
             msgs = rec.get("messages") or []
+            if exclude_benchmark and is_benchmark_messages(msgs):
+                sessions_excluded_benchmark += 1
+                continue
             sid = compute_session_id(msgs)
             legacy_sid = compute_legacy_session_id(msgs)
 
@@ -1076,6 +1096,8 @@ def extract_queue(
         "scope": scope,
         "sessions_scanned": sessions_scanned,
         "sessions_matched": sessions_matched,
+        "sessions_excluded_benchmark": sessions_excluded_benchmark,
+        "exclude_benchmark": exclude_benchmark,
         "total_candidates": len(all_candidates),
         "tier_a_candidates": sum(1 for c in all_candidates if c["tier"] == "tier_a"),
         "selected_turns": len(selected),

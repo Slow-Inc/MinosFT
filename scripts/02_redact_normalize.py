@@ -770,6 +770,20 @@ def _emit_assistant_turn(
     return msg, new_sig
 
 
+_SESSION_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+
+def _claude_source_session_uuid(fp: Path) -> str | None:
+    """Parent session UUID for a Claude transcript, including subagent files under `<uuid>/subagents/`."""
+    if fp.parent.name == "subagents" and len(fp.parents) >= 2:
+        candidate = fp.parents[1].name
+    else:
+        candidate = fp.stem
+    return candidate if _SESSION_UUID_RE.fullmatch(candidate) else None
+
+
 def normalize_claude_file(
     fp: Path,
     rules: dict[str, Any],
@@ -986,7 +1000,8 @@ def normalize_claude_file(
                 messages.append(msg_out)
 
     return _finalize_conversation(
-        "claude", primary_model, messages, has_recovery, rules, stats, source_session_uuid=fp.stem,
+        "claude", primary_model, messages, has_recovery, rules, stats,
+        source_session_uuid=_claude_source_session_uuid(fp),
     )
 
 

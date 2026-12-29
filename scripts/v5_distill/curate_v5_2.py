@@ -12,6 +12,7 @@ import json
 import re
 import sys
 from collections import Counter, defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ if str(ROOT) not in sys.path:
 from scripts.v5_distill.extractor import compute_session_id
 
 ORCHESTRATION_TOOLS = {"Agent", "SendMessage", "Workflow", "ReadNotifications"}
+SHELL_TOOLS = ("Bash", "bash", "exec_command", "shell_command", "run_command")
 EXCLUDED_TRIAGE = {
     "exclude_benchmark_eval_only",
     "exclude_workflow_or_subagent",
@@ -121,17 +123,85 @@ def tag_example(example: dict[str, Any]) -> list[str]:
     return sorted(tags)
 
 
+def _taught_chars(example: dict[str, Any], shell_limit: int | None = None) -> int:
+    """Taught text of an example, matching scripts/03_filter_rebalance.py density accounting."""
+    def size(call: dict[str, Any]) -> int:
+        fn = call.get("function") or {}
+        args = fn.get("arguments")
+        chars = len(json.dumps(args, ensure_ascii=False))
+        return min(chars, shell_limit) if shell_limit and str(fn.get("name") or "") in SHELL_TOOLS else chars
+
+    return sum(
+        len(m.get("reasoning_content") or "") + len(m.get("content") or "")
+        + sum(len(str((c.get("function") or {}).get("name") or "")) + size(c) for c in (m.get("tool_calls") or []))
+        for m in example.get("messages") or []
+        if m.get("role") == "assistant" and m.get("train")
+    )
+
+
+def _rank_examples(items: list[tuple[int, dict[str, Any], list[str]]],
+                   cfg: dict[str, Any]) -> list[tuple[int, dict[str, Any], list[str]]]:
+    """Order one session's candidates like 03's session selector: opening first, then density, then pool order."""
+    def rank(item: tuple[int, dict[str, Any], list[str]]) -> tuple[int, float, int]:
+        idx, example, _tags = item
+        meta = example.get("metadata") or {}
+        tokens = max(int(meta.get("tokens") or 0), 1)
+        density = _taught_chars(example, cfg.get("max_density_call_chars")) / tokens
+        return 0 if meta.get("opening") else 1, -density, idx
+
+    return sorted(items, key=rank)
+
+
+def selected_gate_counts(
+    selected_examples: list[dict[str, Any]],
+    *,
+    input_lines: dict[str, int],
+    benchmark_lines: set[int],
+    max_tokens: int,
+) -> dict[str, int]:
+    """Count hard-gate violations in the actual selected output, rather than assuming a clean filter."""
+    counts = {
+        "benchmark_selected": 0,
+        "empty_thinking_selected": 0,
+        "over_token_limit_selected": 0,
+        "duplicate_messages_selected": 0,
+        "orchestration_selected": 0,
+    }
+    seen: set[str] = set()
+    for example in selected_examples:
+        meta = example.get("metadata") or {}
+        sid = str(meta.get("session") or "")
+        if input_lines.get(sid) in benchmark_lines:
+            counts["benchmark_selected"] += 1
+        if int(meta.get("tokens") or 0) > max_tokens:
+            counts["over_token_limit_selected"] += 1
+        if example.get("reasoning_effort") != "off" and any(
+            m.get("role") == "assistant" and m.get("train") and not str(m.get("reasoning_content") or "").strip()
+            for m in example.get("messages") or []
+        ):
+            counts["empty_thinking_selected"] += 1
+        if "orchestration" in tag_example(example):
+            counts["orchestration_selected"] += 1
+        key = hashlib.sha256(json.dumps(example.get("messages") or [], sort_keys=True).encode()).hexdigest()
+        if key in seen:
+            counts["duplicate_messages_selected"] += 1
+        seen.add(key)
+    return counts
+
+
 def curate_pool(
     pool: list[dict[str, Any]],
     *,
     input_lines: dict[str, int],
     rules: dict[str, Any],
-    triage_rows: list[dict[str, Any]] | None = None,
-    benchmark_lines: set[int] | None = None,
+    triage_rows: list[dict[str, Any]],
+    benchmark_lines: set[int],
     status: str = "preview_filtered_pool",
     max_selected: int | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Filter/tag a candidate pool deterministically; returns examples and a curation manifest."""
+    if triage_rows is None or benchmark_lines is None:
+        raise ValueError("curate_pool requires explicit triage_rows and benchmark_lines; audit inputs cannot be skipped")
     cfg = rules.get("examples") or {}
     max_tokens = int(cfg.get("max_tokens", 32768))
     default_cap = cfg.get("max_examples_per_session")
@@ -187,6 +257,7 @@ def curate_pool(
     mega_cap_hits = 0
     for sid, items in groups.items():
         line = int(input_lines[sid])
+        items = _rank_examples(items, cfg)
         cap = mega.get(sid, default_cap)
         cap_i = int(cap) if cap else None
         keep = items[:cap_i] if cap_i else items
@@ -229,10 +300,29 @@ def curate_pool(
             s["selected_count"] = final_counts.get(s["session"], 0)
         if quota_trimmed:
             excluded["quota_trim"] = quota_trimmed
+    final_counts = Counter(x[2] for x in selected)
+    mega_min_shortfalls: dict[str, dict[str, int]] = {}
+    mega_targets_absent: list[str] = []
+    for sid, minimum_raw in mins.items():
+        minimum = int(minimum_raw)
+        if sid not in groups:
+            mega_targets_absent.append(sid)
+            continue
+        selected_count = final_counts.get(sid, 0)
+        if selected_count < minimum:
+            mega_min_shortfalls[sid] = {
+                "minimum": minimum,
+                "available": len(groups[sid]),
+                "selected": selected_count,
+                "shortfall": minimum - selected_count,
+            }
     selected.sort(key=lambda x: (x[3], x[0]))
     curated = [x[1] for x in selected]
+    gate_counts = selected_gate_counts(
+        curated, input_lines=input_lines, benchmark_lines=benchmark, max_tokens=max_tokens,
+    )
     manifest = {
-        "generated_at_utc": __import__("datetime").datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "status": status,
         "inputs": {
             "pool_examples": len(pool),
@@ -245,16 +335,19 @@ def curate_pool(
         "excluded_counts": dict(excluded),
         "gates": {
             "max_tokens": max_tokens,
-            "benchmark_selected": 0,
-            "empty_thinking_selected": 0,
-            "over_token_limit_selected": 0,
-            "duplicate_messages_selected": 0,
-            "orchestration_selected": 0,
+            "benchmark_selected": gate_counts["benchmark_selected"],
+            "empty_thinking_selected": gate_counts["empty_thinking_selected"],
+            "over_token_limit_selected": gate_counts["over_token_limit_selected"],
+            "duplicate_messages_selected": gate_counts["duplicate_messages_selected"],
+            "orchestration_selected": gate_counts["orchestration_selected"],
             "max_examples_per_session_default": default_cap,
             "mega_sessions_configured": len(mega),
             "mega_quota_max": max_selected,
             "mega_quota_ok": (len(selected) <= max_selected) if max_selected is not None else True,
             "mega_quota_trim_shortfall": quota_trim_shortfall,
+            "mega_min_ok": not mega_min_shortfalls,
+            "mega_min_shortfall_count": len(mega_min_shortfalls),
+            "mega_target_sessions_absent": sorted(mega_targets_absent),
         },
         "coverage": {
             "by_tag": dict(Counter(t for x in selected for t in x[4]).most_common()),
@@ -264,6 +357,7 @@ def curate_pool(
         "caps": {
             "sessions_capped": capped_sessions, "examples_dropped": capped_examples, "mega_cap_hits": mega_cap_hits,
             "quota_trimmed": quota_trimmed, "quota_trim_sessions": dict(quota_trim_sessions),
+            "mega_min_shortfalls": mega_min_shortfalls,
         },
         "sessions": sorted(sessions_out, key=lambda x: x["line"]),
         "items": [
@@ -284,8 +378,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pool", type=Path, required=True)
     ap.add_argument("--input", type=Path, required=True)
     ap.add_argument("--config", type=Path, required=True)
-    ap.add_argument("--triage", type=Path, default=None)
-    ap.add_argument("--benchmark-audit", type=Path, default=None)
+    ap.add_argument("--triage", type=Path, required=True)
+    ap.add_argument("--benchmark-audit", type=Path, required=True)
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--status", default="preview_filtered_pool")
     ap.add_argument("--max-selected", type=int, default=None, help="Trim selected examples to this quota, respecting mega_min_examples")
@@ -293,9 +387,15 @@ def main(argv: list[str] | None = None) -> int:
     rules = yaml.safe_load(args.config.read_text(encoding="utf-8"))
     pool = _read_jsonl(args.pool)
     input_lines = load_input_line_map(args.input)
-    triage = (_read_json(args.triage) or {}).get("rows") if args.triage else []
-    bench_obj = _read_json(args.benchmark_audit) if args.benchmark_audit else None
-    bench_lines = {int(x["line"]) for x in ((bench_obj or {}).get("v8_2") or {}).get("sessions") or []}
+    triage_obj = _read_json(args.triage)
+    if triage_obj is None or not isinstance(triage_obj.get("rows"), list):
+        raise SystemExit(f"triage audit not found or malformed: {args.triage}")
+    triage = triage_obj["rows"]
+    bench_obj = _read_json(args.benchmark_audit)
+    bench_sessions = ((bench_obj or {}).get("v8_2") or {}).get("sessions")
+    if bench_obj is None or not isinstance(bench_sessions, list):
+        raise SystemExit(f"benchmark audit not found or malformed: {args.benchmark_audit}")
+    bench_lines = {int(x["line"]) for x in bench_sessions}
     curated, manifest = curate_pool(
         pool, input_lines=input_lines, rules=rules, triage_rows=triage,
         benchmark_lines=bench_lines, status=args.status, max_selected=args.max_selected,
