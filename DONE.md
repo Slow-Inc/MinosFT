@@ -6,6 +6,23 @@
 
 ---
 
+## Coder behavior gap audit + frozen raw-selection rubric v1.0 (2026-12-30, #112/#119)
+
+**Why:** developer wants one bounded audit of missing Frontier/Coder habits before selecting raw data once, so the rebuild uses a single rubric instead of repeated re-curation; target is a trustworthy Fullstack Engineer across adaptive thinking, taste/execution, contracts, integration and delivery.
+
+**What was done:**
+- Read-only audit from existing local raw/audits only (no new raw, paid API, GPU or model test); 5 subagents covered architecture/spec, trust/security/ops, verification/delivery, fullstack/taste, and work-method/communication; lead verified corpus counts (`v8_2` 1,211 / 997 Claude / 144 benchmark; `v8_guided` 1,209 / 995 Claude / 144 benchmark) and key line refs.
+- Added **B26–B35** to plan/canonical policy/taxonomy/README/PRODUCT/Obsidian/ledger: cross-layer contract & access-rule verification; compatibility-preserving schema/API change; calibrated clarification & authority gate; instruction/spec conflict reconciliation; merge/conflict integration & post-merge verification; evidence-backed design decision note; direct/proportional/filler-free communication; Thai/i18n typography & locale correctness; security & safe-boundary handling (conditional/evidence-limited); change record/docs/PR hygiene.
+- Added **17 extension clauses** under existing B ids (tags `B4.failfast`, `B16.redgreen`, `B20.oracle`, `B15.state`, `B6.3d`, `B6.assets`, `B12.tokens`, `B7.retract`, `B24.delta`, `B10.default`, `B11.cli`, `B10.yagni`, `B15.retry`, `B8.reversible`, `B5.ci`, `B10.deps`, `B22.clean`) and a rejected/covered/watchlist list so the audit is not reopened without new evidence.
+- Froze **raw-selection rubric v1.0** (`coder-behavior-rubric-v1.0-2026-12-30`) in [docs/research/2026-12-30-coder-behavior-target-audit.md](docs/research/2026-12-30-coder-behavior-target-audit.md): source/routing gates, evidence pattern (action→observable result), per-target routing, quotas/floors (incl. conditional thin-supply B34/B35/CI/deps 6–12 documented), manual audit and manifest `rubric_version`; no mid-pass edits; reopen only developer decision/new evidence (→v1.1).
+- Updated plan §2.1 (B26–B35 rows), §2.5 rubric, §3 composition, Phase 4/5 hidden-test fixtures, §6.1 metrics, §6.2 gates, §6.4 H8, DoD; canonical report; README/PRODUCT/taxonomy/Obsidian/ledger/expanded audit context.
+
+**Validation:** docs-only; full suite `637 passed, 1 skipped` (Git Bash); tracked Markdown local links check; `git diff --check`; plan table pipe counts checked. No new raw/API/GPU/model test; no code/data/training changes; existing previews remain pre-policy.
+
+**Known limits:** B26–B35 baselines TBD in Phase 5; evaluator/hidden-test fixtures and raw-selection/build not implemented yet; trust/security evidence for B34 is limited (scan stopped; no counted positive/Qwen baseline; <5 anchors → shortfall/watchlist); conditional targets have potential supply shortfalls. Next: apply frozen rubric once for raw selection/manual audit; then B24–B35 hidden-test fixtures + held-out suites/leakage audit; Stage 2/final build remain compute-gated.
+
+---
+
 ## v5.2 adds B24 root-cause/low-churn + B25 hidden bug/task discovery (2026-12-30, #112/#119)
 
 **Why:** developer requirement: model must not just patch symptoms or write-then-repatch until context balloons; it must reproduce→root-cause→fix at cause→verify hidden regressions, and autonomously discover hidden bugs/tasks not stated in the prompt without scope creep/fabrication.
