@@ -49,6 +49,7 @@ from scripts.v5_distill.extractor import (
     compute_session_id as _session_id_from_messages,
     is_benchmark_messages as _is_benchmark_messages,
 )
+from scripts.v5_distill.adaptive_tier import detect_benchmark_pack, infer_effort
 
 _spec = importlib.util.spec_from_file_location("redact_normalize", ROOT / "scripts" / "02_redact_normalize.py")
 norm = importlib.util.module_from_spec(_spec)
@@ -910,6 +911,23 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
     if cfg.get("exclude_benchmark") and _is_benchmark_messages(record.get("messages") or []):
         outcomes.update((m.get("model", meta["model"]), "benchmark_excluded") for m in record["messages"] if m["role"] == "assistant")
         return []
+    raw_messages = record.get("messages") or []
+    benchmark_pack = detect_benchmark_pack(raw_messages)
+    benchmark_row = _is_benchmark_messages(raw_messages)
+    benchmark_meta: dict[str, Any] = {}
+    if benchmark_row or benchmark_pack:
+        if not benchmark_pack:
+            benchmark_pack = "other-benchmark"
+        benchmark_effort, benchmark_evidence = infer_effort(
+            raw_messages, meta, benchmark_pack=benchmark_pack,
+        )
+        benchmark_meta = {
+            "source_kind": "benchmark",
+            "benchmark_pack": benchmark_pack,
+            "source_effort": benchmark_effort,
+            "effort": benchmark_effort,
+            "effort_evidence": benchmark_evidence,
+        }
     keep_images = cfg.get("keep_images") or 0
     source_msgs = _with_known_results(_one_turn_each(_portable(_with_pictures(record["messages"], keep_images), meta["source"], rules)))
     source_msgs = _mark_policy_breaks(source_msgs, meta["source"], rules, meta["model"])
@@ -1214,7 +1232,8 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             "metadata": {"source": meta["source"], "model": model, "session": session,
                          "weight": meta["model_weight"] if model == meta["model"] else norm.get_model_weight(meta["source"], model, rules),
                          "slice": kind,
-                         "tokens": tokens} | ({"opening": True} if start == 0 else {}),  # the first steps of a session (#99)
+                         "tokens": tokens} | benchmark_meta
+                        | ({"opening": True} if start == 0 else {}),  # the first steps of a session (#99)
         })
     outcomes.update((writer(source_msgs[k]), reason) for k, reason in outcome.items())
     return examples

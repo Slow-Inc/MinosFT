@@ -22,7 +22,8 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.v5_distill.extractor import compute_session_id
+from scripts.v5_distill.adaptive_tier import annotate_example
+from scripts.v5_distill.extractor import compute_session_id, is_benchmark_messages
 
 ORCHESTRATION_TOOLS = {"Agent", "SendMessage", "Workflow", "ReadNotifications"}
 SHELL_TOOLS = ("Bash", "bash", "exec_command", "shell_command", "run_command")
@@ -125,13 +126,6 @@ def tag_example(example: dict[str, Any], *, benchmark: bool = False) -> list[str
     return sorted(tags)
 
 
-def _mark_benchmark_source(example: dict[str, Any]) -> dict[str, Any]:
-    """Stamp benchmark provenance on a selected example without mutating the pool."""
-    meta = dict(example.get("metadata") or {})
-    meta["source_kind"] = "benchmark"
-    return {**example, "metadata": meta}
-
-
 def _taught_chars(example: dict[str, Any], shell_limit: int | None = None) -> int:
     """Taught text of an example, matching scripts/03_filter_rebalance.py density accounting."""
     def size(call: dict[str, Any]) -> int:
@@ -180,7 +174,12 @@ def selected_gate_counts(
     for example in selected_examples:
         meta = example.get("metadata") or {}
         sid = str(meta.get("session") or "")
-        if input_lines.get(sid) in benchmark_lines:
+        if (
+            input_lines.get(sid) in benchmark_lines
+            or str(meta.get("source_kind") or "").strip().lower() == "benchmark"
+            or bool(meta.get("benchmark_pack"))
+            or is_benchmark_messages(example.get("messages") or [])
+        ):
             counts["benchmark_selected"] += 1
         if int(meta.get("tokens") or 0) > max_tokens:
             counts["over_token_limit_selected"] += 1
@@ -229,7 +228,12 @@ def curate_pool(
         if line is None:
             excluded["unknown_session"] += 1
             continue
-        is_benchmark = line in benchmark
+        is_benchmark = (
+            line in benchmark
+            or str(meta.get("source_kind") or "").strip().lower() == "benchmark"
+            or bool(meta.get("benchmark_pack"))
+            or is_benchmark_messages(example.get("messages") or [])
+        )
         if exclude_benchmark and is_benchmark:
             excluded["benchmark"] += 1
             continue
@@ -291,7 +295,8 @@ def curate_pool(
             selected.append((idx, example, sid, line, tags, len(items)))
         sessions_out.append({
             "session": sid, "line": line, "pool_count": len(items), "selected_count": len(keep),
-            "cap": cap_i, "benchmark": line in benchmark,
+            "cap": cap_i,
+            "benchmark": any("benchmark" in ts for _, _, ts in keep),
             "tags": sorted({t for _, _, ts in keep for t in ts}),
         })
     quota_trimmed = 0
@@ -337,7 +342,7 @@ def curate_pool(
                 "shortfall": minimum - selected_count,
             }
     selected.sort(key=lambda x: (x[3], x[0]))
-    curated = [_mark_benchmark_source(x[1]) if x[3] in benchmark else x[1] for x in selected]
+    curated = [annotate_example(x[1], benchmark=("benchmark" in x[4])) for x in selected]
     gate_counts = selected_gate_counts(
         curated, input_lines=input_lines, benchmark_lines=benchmark, max_tokens=max_tokens,
     )
@@ -350,6 +355,7 @@ def curate_pool(
             "triage_rows": len(triage),
             "benchmark_lines": len(benchmark),
             "exclude_benchmark": exclude_benchmark,
+            "benchmark_detection": "audit_lines_or_prompt_path",
         },
         "candidate_count": len(pool),
         "selected_count": len(curated),
@@ -376,6 +382,11 @@ def curate_pool(
             "by_tag": dict(Counter(t for x in selected for t in x[4]).most_common()),
             "by_slice": dict(Counter(str((x[1].get("metadata") or {}).get("slice") or "") for x in selected)),
             "by_session_line": {str(x[3]): sum(1 for y in selected if y[3] == x[3]) for x in selected},
+            "by_source_kind": dict(Counter(str((x.get("metadata") or {}).get("source_kind") or "") for x in curated)),
+            "by_task_family": dict(Counter(str((x.get("metadata") or {}).get("task_family") or "") for x in curated)),
+            "by_primary_quota_group": dict(Counter(str((x.get("metadata") or {}).get("primary_quota_group") or "") for x in curated)),
+            "by_task_tier": dict(Counter(str((x.get("metadata") or {}).get("task_tier") or "") for x in curated)),
+            "by_effort": dict(Counter(str((x.get("metadata") or {}).get("effort") or "") for x in curated)),
         },
         "caps": {
             "sessions_capped": capped_sessions, "examples_dropped": capped_examples, "mega_cap_hits": mega_cap_hits,
@@ -384,10 +395,24 @@ def curate_pool(
         },
         "sessions": sorted(sessions_out, key=lambda x: x["line"]),
         "items": [
-            {"pool_index": idx, "session": sid, "session_line": line, "tokens": int((ex.get("metadata") or {}).get("tokens") or 0),
-             "slice": (ex.get("metadata") or {}).get("slice"), "content_tags": tags,
-             "benchmark": line in benchmark}
-            for idx, ex, sid, line, tags, _ in selected
+            {
+                "pool_index": idx,
+                "session": sid,
+                "session_line": line,
+                "tokens": int((ex.get("metadata") or {}).get("tokens") or 0),
+                "slice": (ex.get("metadata") or {}).get("slice"),
+                "content_tags": tags,
+                "benchmark": (ex.get("metadata") or {}).get("source_kind") == "benchmark",
+                "benchmark_pack": (ex.get("metadata") or {}).get("benchmark_pack"),
+                "source_kind": (ex.get("metadata") or {}).get("source_kind"),
+                "task_tier": (ex.get("metadata") or {}).get("task_tier"),
+                "tier_phase": (ex.get("metadata") or {}).get("tier_phase"),
+                "tier_transition": (ex.get("metadata") or {}).get("tier_transition"),
+                "effort": (ex.get("metadata") or {}).get("effort"),
+                "task_family": (ex.get("metadata") or {}).get("task_family"),
+                "primary_quota_group": (ex.get("metadata") or {}).get("primary_quota_group"),
+            }
+            for (idx, _orig, sid, line, tags, _), ex in zip(selected, curated)
         ],
         "notes": [
             "This is a deterministic filtered/tagged candidate pool, not a completed final dataset.",

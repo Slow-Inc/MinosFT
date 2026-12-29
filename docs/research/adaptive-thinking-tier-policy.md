@@ -1,6 +1,7 @@
 # Adaptive Thinking Tier Policy — v5.2 Behavioral SFT (2026-12-29)
 
 - **สถานะ:** `CANONICAL AGREEMENT` (single source of truth สำหรับ Adaptive Thinking, Tier, source roles, Taste/SWE และ evaluation policy ของ v5.2)
+- **ภาษา:** ไทย (research policy report; identifiers/fields เป็น English ตาม code/config; developer chat/report language)
 - **เจ้าของการตัดสินใจ:** developer (ยืนยัน 2026-12-29 หลัง `/grill-me`)
 - **เอกสารที่เกี่ยวข้อง:** [v5.2 plan](../superpowers/plans/2026-12-29-v5.2-behavioral-sft-plan.md) · [behavioral taxonomy](frontier-vs-qwen4-behavioral-taxonomy.md) · [Fable/Opus run policy](../../Obsidian-MinosFT/project/fable-52-priority-and-language.md)
 - **หลักการ:** ถ้าเอกสารอื่นขัดกับไฟล์นี้ ให้ถือไฟล์นี้เป็น canonical และให้แก้เอกสารนั้นตาม ไม่เก็บข้อตกลงกระจายหลายที่
@@ -51,12 +52,24 @@ Qwen4 ต้อง **คิดสั้นในงานง่ายแม้�
   - `source_kind`: `real_project | benchmark`
   - `task_family`: `swe_deep_codebase | taste_frontend_3d | other_weak_area`
   - `source_model` / `source_effort` / `benchmark_pack` (เมื่อมี)
+  - `primary_quota_group`: `swe_behavior | taste_frontend_3d`; `tier_turns` (label ต่อ assistant turn); `effort_evidence`
 - **Level calibration:** behavior gate เป็นหลัก + **envelope/guardrail จากข้อมูลจริง** (ไม่ใช่ median เป็นเป้าหมาย):
   - ใช้ distribution ของ converted thinking ทุก model/effort จัดกลุ่มตาม `task_tier` × `effort` เพื่อกำหนด envelope
   - T0/T1 ใช้ ceiling เดียวกันทุก effort (High/xHigh ไม่ทำให้ยาวขึ้น)
   - T2/T3 จึงเปิด ceiling ตาม effort ที่สูงขึ้น
   - รายงาน `effort=unknown` แยก ไม่ปนเป็นข้อสรุป
 - **Effort reality (2026-12-29):** Fable 5.2 = High; Opus 5.6 = High (o01–o05) และ xHigh (o06–o35, Awwwards, Underspecified); Opus 5.5 = Medium เป็นส่วนมากใน repo + High บางครั้ง — **ไม่ fix model ต่อ Tier**; ทุก model ใช้ได้หลาย Tier ตาม task/effort/evidence
+
+### 2.3 Initial deterministic annotator (2026-12-29)
+
+- **Implementation:** `scripts/v5_distill/adaptive_tier.py`; `curate_pool` เรียก `annotate_example` แล้วเก็บ field ลง `metadata` ของตัวอย่าง + `manifest.items` + `coverage.by_*`; `tier_turns` เก็บ `message_index`/`train`/`task_tier`/`tier_phase`/`tier_transition` ต่อ assistant turn; field ระดับตัวอย่างสรุปจาก taught turn ที่มี tier สูงสุด (ถ้าไม่มี taught ใช้ทุก turn)
+- **Tier rules:** T0 = no-tool direct/trivial; T1 = routine read-only/short command (รวม read-only ใน session ใหญ่); T2 = mutation/edit/verify command/error recovery; T3 = architecture/migration/refactor/multi-file cue ใน prompt **หรือ** 3+ structured Write/Edit files ใน turn เดียว (shell path tokens ไม่ทำให้เป็น T3); read-only ยัง T1; prompt-complexity heuristic คืนได้ T0/T2/T3 เท่านั้น — T1 เกิดขึ้นที่ action level (routine read-only)
+- **Phase/transition rules:** `initial_plan` = turn แรกของงาน T3 (ถ้า turn แรกเป็น routine read, tier ยังเป็น T1 แต่ phase เป็น `initial_plan`) หรือ planning-only T2; `recover` = contiguous tool results ก่อนหน้าเป็น error; อื่น ๆ = `execute`; `tier_transition` เทียบ assistant turn ก่อนหน้า (`escalate`/`de-escalate`/`none`); final reply หลัง tools เป็น routine T1 (de-escalate)
+- **Task family/quota:** pack labels `Frontend-Benchmark`/`Awwwards-Benchmark`/`Underspecified-Benchmark`/`STRATA Architectural` หรือ real-project prompt ที่มี web/UI/3D/taste evidence ชัดเจน → `taste_frontend_3d`; `Reasoning-Benchmark`/`Claude Creativity-Benchmark` → `other_weak_area`; `Fable 5.2 Benchmark`/real project/unknown named pack ที่ไม่ใช่ taste → `swe_deep_codebase`; prompt ที่เป็น repo/review/security context ชัดเจนถูกกันออกจาก taste; `primary_quota_group` = `taste_frontend_3d` สำหรับ taste และ `swe_behavior` สำหรับที่เหลือ — ตอนนี้ `other_weak_area` นับใน `swe_behavior` เพื่อให้ครบ 2 primary groups และรายงาน `task_family` แยกให้ตรวจ
+- **Effort mapping:** Fable 5.2 = `high` (policy); Opus 5.6 Frontend `o01–o05` = `high`, `o06–o35` = `xhigh`; Awwwards/Underspecified = `xhigh`; `Reasoning-Benchmark` = `unknown`; Opus 5.5 = `unknown` ต่อ example (แม้ภาพรวมส่วนมาก Medium + High บางครั้ง; ต้องมี source config/`source_effort` จึงระบุ); real project ที่ไม่มีหลักฐาน = `unknown`; **ใช้เฉพาะ `metadata.source_effort` ที่ระบุชัด; ไม่ใช้ `reasoning_effort` หรือ `metadata.effort` ของ training tag เป็น source effort**; เก็บ `effort_evidence`
+- **Benchmark inventory first pass (v8_2):** `BENCHMARK_PACK_PATTERNS`/`BENCHMARK_PROMPT_RE` อยู่ที่ `extractor.py` ที่เดียว (ใช้ร่วมกับ annotator) และจับ `Opus 5.6\Frontend-Benchmark`, `Underspecified-Benchmark`, `Reasoning-Benchmark`, `Awwwards-Benchmark` (ต้องมี `Opus 5.6\` path; ไม่จับข้อความ `Awwwards Benchmark` ลอย ๆ), Fable benchmark, Creativity, STRATA; probe = **first four user messages** (กรอง `role=user` ก่อน) จับ benchmark ได้ **144 records** = 53 Fable + 35 Frontend + 29 Underspecified + 14 Awwwards + 12 Reasoning + 1 Claude Creativity (Gemini; เดิม generic Awwwards pattern จับปน) — เทียบกับ 68 เดิม เพิ่ม **76 Claude Opus 5.6 records**; 2 path-mention records (project bootstrap และ Fable work session) ไม่ถูก flag เพราะไม่ใช่ task prompt
+- **Upstream provenance (03):** `03_filter_rebalance.py` ตรวจ benchmark pack/effort จาก raw messages **ก่อน** `_clean` แทนที่ benchmark path เป็น `workspace`; เขียน `source_kind`/`benchmark_pack`/`source_effort`/`effort`/`effort_evidence` ลง example metadata; `curate_pool`/`annotate_example` ใช้ metadata เหล่านี้ก่อน fallback ไป prompt path/audit lines; มี end-to-end test ว่า metadata รอดหลัง path ถูก sanitize
+- **Limitations:** heuristic นี้ยังต้อง manual audit sample ก่อน freeze final dataset; `task_family`/`primary_quota_group` mapping และ tier thresholds อาจปรับได้; held-out eval ยังเป็น suite ใหม่ภายนอก
 
 ## 3. Source roles และข้อมูลที่ใช้ train
 
@@ -105,11 +118,14 @@ Qwen4 ต้อง **คิดสั้นในงานง่ายแม้�
 - [x] `configs/filter_rules_v5_2.yaml`: `exclude_benchmark: false` สำหรับ training (comment ชี้ report นี้); pinned SHA-256 `f3746b77da7ef439079895ea591af1428a52ad5eb90caea470650645bce3a982`; test อัปเดตแล้ว
 - [x] `extractor.extract_queue` / `_extract_opus55_long_horizon`: default `exclude_benchmark=False`; ยังรับ explicit `exclude_benchmark=True` สำหรับ eval/แยกชุด; CLI `06 extract --exclude-benchmark` เป็น opt-out สำหรับ eval/analysis
 - [x] `curate_v5_2.curate_pool`: เคารพ `cfg.exclude_benchmark`; default include benchmark; benchmark provenance: selected benchmark examples get `metadata.source_kind="benchmark"`, `benchmark` tag, manifest item/session `benchmark` flag and `audit.benchmark_selected` (moved out of hard `gates`); legacy `exclude_benchmark_eval_only` triage is ignored for benchmark rows in include mode and still excludes non-benchmark rows
-- [ ] Tier annotator (`task_tier` / `tier_phase` / `tier_transition` / effort / task_family) + manual audit
-- [ ] Taste/SWE quota tags, manifests, up-stream benchmark inventory/effort mapping
+- [x] deterministic Tier annotator (`task_tier` / `tier_phase` / `tier_transition` / `effort` / `task_family` / `primary_quota_group` / `tier_turns`) integrated in curation + unit/integration tests (2026-12-29)
+- [ ] manual audit sample of annotated turns + tune rules before final dataset freeze
+- [x] Taste/SWE quota metadata + manifests/coverage (`primary_quota_group`, `task_family`, `by_*` coverage)
+- [x] first-pass benchmark inventory/effort mapping: expanded prompt detection (+76 Opus 5.6 records; 144 probe matches in v8_2), path/policy effort evidence, `unknown` reported separately
+- [ ] full upstream benchmark/effort inventory audit (unknown-effort/edge cases) + manual spot-check
 - [ ] held-out eval suite selection/inventory (new external suites; MangaDock; v4/v5.1 holdouts) และ leakage audit
 - [ ] rebuild final dataset/validation after policy; existing previews are pre-policy
-- [x] verification: affected tests (`test_v5_2_curation.py`, `test_guided_thinking_rewrite.py`) 67 passed; full suite under Git Bash 611 passed / 1 skipped (2026-12-29)
+- [x] verification: affected suites (`test_adaptive_tier.py`, `test_v5_2_curation.py`, `test_guided_thinking_rewrite.py`, `test_filter_rebalance.py`) 417 passed; full suite under Git Bash 637 passed / 1 skipped (2026-12-29)
 
 ## 8. Governance
 

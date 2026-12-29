@@ -43,20 +43,34 @@ CUDA_RESEARCH_RE = re.compile(
     re.IGNORECASE,
 )
 THAI_RE = re.compile(r"[\u0E00-\u0E7F]")
+BENCHMARK_PACK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("Frontend-Benchmark", re.compile(r"Opus 5\.6[\\/]+Frontend-Benchmark[\\/]", re.I)),
+    ("Underspecified-Benchmark", re.compile(r"Opus 5\.6[\\/]+Underspecified-Benchmark[\\/]", re.I)),
+    ("Reasoning-Benchmark", re.compile(r"Opus 5\.6[\\/]+Reasoning-Benchmark[\\/]", re.I)),
+    ("Awwwards-Benchmark", re.compile(r"Opus 5\.6[\\/]+Awwwards-Benchmark[\\/]", re.I)),
+    ("Fable 5.2 Benchmark", re.compile(r"Fable 5\.2[\\/]+Benchmark[\\/]", re.I)),
+    ("Claude Creativity-Benchmark", re.compile(r"Claude-Creativity-Benchmark", re.I)),
+    ("STRATA Architectural", re.compile(r"STRATA - Architectural", re.I)),
+)
 BENCHMARK_PROMPT_RE = re.compile(
-    r"Fable 5\.2[\\/]+Benchmark[\\/]|Awwwards[- ]Benchmark|Claude-Creativity-Benchmark|STRATA - Architectural",
+    "|".join(f"(?:{pattern.pattern})" for _, pattern in BENCHMARK_PACK_PATTERNS),
     re.IGNORECASE,
 )
 
 
+def benchmark_probe_text(messages: list[dict[str, Any]]) -> str:
+    """The first four user messages; the single source for benchmark path detection."""
+    users = [
+        str(m.get("content") or "")
+        for m in messages
+        if isinstance(m, dict) and m.get("role") == "user"
+    ]
+    return "\n".join(users[:4])
+
+
 def is_benchmark_messages(messages: list[dict[str, Any]]) -> bool:
     """True when the first four user messages look like a benchmark/eval-path session."""
-    probe = "\n".join(
-        str(m.get("content") or "")
-        for m in messages[:4]
-        if isinstance(m, dict) and m.get("role") == "user"
-    )
-    return bool(BENCHMARK_PROMPT_RE.search(probe))
+    return bool(BENCHMARK_PROMPT_RE.search(benchmark_probe_text(messages)))
 
 
 FAILURE_HINT_RE = re.compile(

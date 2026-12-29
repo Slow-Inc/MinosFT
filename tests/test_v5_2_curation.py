@@ -110,9 +110,11 @@ def test_v5_2_curation_includes_benchmark_by_default():
     assert manifest["inputs"]["exclude_benchmark"] is False
     by_sid = {x["metadata"]["session"]: x for x in curated}
     assert by_sid["sidB"]["metadata"]["source_kind"] == "benchmark"
-    assert "source_kind" not in by_sid["sidA"]["metadata"]
+    assert by_sid["sidA"]["metadata"]["source_kind"] == "real_project"
+    assert by_sid["sidA"]["metadata"]["task_family"] == "swe_deep_codebase"
     item = next(i for i in manifest["items"] if i["session"] == "sidB")
     assert item["benchmark"] is True
+    assert item["source_kind"] == "benchmark"
     assert "benchmark" in item["content_tags"]
 
 
@@ -136,6 +138,84 @@ def test_v5_2_curation_legacy_benchmark_eval_only_triage_does_not_block_included
     assert {x["metadata"]["session"] for x in curated} == {"sidA", "sidB"}
     assert manifest["audit"]["benchmark_selected"] == 1
     assert manifest["excluded_counts"].get("triage_exclude_benchmark_eval_only") == 1
+
+
+def test_v5_2_curation_annotates_policy_metadata_from_prompt_path_and_excludes_on_request():
+    prompt = (
+        r"Build a multi-file Vite + React + TypeScript + Tailwind CSS developer documentation portal "
+        r"inside `<REPO>/Opus 5.6\Frontend-Benchmark\o17 - React + Tailwind Developer Documentation & API Reference Portal`."
+    )
+    ex = _example(
+        "sidFront", prompt, tool="Write",
+        args={"file_path": "src/App.tsx", "content": "export default function App() {}"},
+        final="Implemented the interactive portal and verified it.",
+    )
+    ex["metadata"]["model"] = "claude-opus-5-6"
+    rules = {"examples": {"max_tokens": 32768, "max_examples_per_session": 10}}
+    curated, manifest = curate_pool(
+        [ex], input_lines={"sidFront": 10}, rules=rules, triage_rows=[], benchmark_lines=set(),
+    )
+    assert len(curated) == 1
+    meta = curated[0]["metadata"]
+    assert meta["source_kind"] == "benchmark"
+    assert meta["benchmark_pack"] == "Frontend-Benchmark"
+    assert meta["task_family"] == "taste_frontend_3d"
+    assert meta["primary_quota_group"] == "taste_frontend_3d"
+    assert meta["effort"] == "xhigh"
+    assert meta["task_tier"] == "T3"
+    assert meta["tier_phase"] == "initial_plan"
+    assert manifest["audit"]["benchmark_selected"] == 1
+    item = manifest["items"][0]
+    assert item["benchmark"] is True and item["benchmark_pack"] == "Frontend-Benchmark"
+    assert item["task_family"] == "taste_frontend_3d" and item["effort"] == "xhigh"
+    assert manifest["coverage"]["by_primary_quota_group"].get("taste_frontend_3d") == 1
+
+    excluded_curated, excluded_manifest = curate_pool(
+        [ex], input_lines={"sidFront": 10},
+        rules={"examples": {**rules["examples"], "exclude_benchmark": True}},
+        triage_rows=[], benchmark_lines=set(),
+    )
+    assert excluded_curated == []
+    assert excluded_manifest["excluded_counts"]["benchmark"] == 1
+
+
+def test_v5_2_curation_consumes_upstream_benchmark_metadata_when_prompt_is_sanitized():
+    prompt = (
+        r"Build a multi-file Vite + React + TypeScript + Tailwind CSS developer documentation portal "
+        r"inside `E:/src/workspace\o17 - React + Tailwind Developer Documentation & API Reference Portal`."
+    )
+    ex = _example(
+        "sidSanitized", prompt, tool="Write",
+        args={"file_path": "src/App.tsx", "content": "export default function App() {}"},
+        final="Implemented the interactive portal and verified it.",
+    )
+    ex["metadata"].update({
+        "model": "claude-opus-5-6",
+        "source_kind": "benchmark",
+        "benchmark_pack": "Frontend-Benchmark",
+        "source_effort": "xhigh",
+        "effort": "xhigh",
+        "effort_evidence": "path:Frontend-Benchmark:o17",
+    })
+    rules = {"examples": {"max_tokens": 32768, "max_examples_per_session": 10}}
+    curated, manifest = curate_pool(
+        [ex], input_lines={"sidSanitized": 10}, rules=rules, triage_rows=[], benchmark_lines=set(),
+    )
+    meta = curated[0]["metadata"]
+    assert meta["source_kind"] == "benchmark"
+    assert meta["benchmark_pack"] == "Frontend-Benchmark"
+    assert meta["task_family"] == "taste_frontend_3d"
+    assert meta["effort"] == "xhigh"
+    assert meta["effort_evidence"] == "path:Frontend-Benchmark:o17"
+    assert manifest["audit"]["benchmark_selected"] == 1
+
+    excluded_curated, excluded_manifest = curate_pool(
+        [ex], input_lines={"sidSanitized": 10},
+        rules={"examples": {**rules["examples"], "exclude_benchmark": True}},
+        triage_rows=[], benchmark_lines=set(),
+    )
+    assert excluded_curated == []
+    assert excluded_manifest["excluded_counts"]["benchmark"] == 1
 
 
 def test_v5_2_curation_tag_example_and_input_line_map(tmp_path: Path):

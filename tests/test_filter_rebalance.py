@@ -68,6 +68,30 @@ def test_long_session_is_cut_at_an_assistant_turn_within_the_limit(rules):
     assert ex["messages"][0]["role"] == "user"
 
 
+def test_benchmark_metadata_is_preserved_before_path_sanitization(rules):
+    rules["examples"]["max_tokens"] = 200
+    rec = record(
+        user(
+            r"Create src/App.tsx with a multi-file Vite + React + TypeScript + Tailwind CSS app inside "
+            r"`<REPO>/Opus 5.6\Frontend-Benchmark\o17 - React + Tailwind Developer Documentation & API Reference Portal`."
+        ),
+        call(1, "build the app", '{"file_path": "src/App.tsx", "content": "x"}'),
+        result(1),
+        say("Implemented and verified the app.", "plan"),
+    )
+    rec["metadata"]["model"] = "claude-opus-5-6"
+    examples = fr.build_examples(rec, rules, count)
+    assert examples
+    meta = examples[0]["metadata"]
+    assert meta["source_kind"] == "benchmark"
+    assert meta["benchmark_pack"] == "Frontend-Benchmark"
+    assert meta["source_effort"] == "xhigh"
+    assert meta["effort_evidence"] == "path:Frontend-Benchmark:o17"
+    serialized = json.dumps(examples[0]["messages"], ensure_ascii=False)
+    assert "Frontend-Benchmark" not in serialized
+    assert "workspace" in serialized
+
+
 def test_only_the_last_turn_may_have_calls_without_results(rules):
     msgs = [user()] + [m for i in range(20) for m in (call(i), result(i))]
     [ex] = build(record(*msgs), rules)
