@@ -2,8 +2,10 @@
 
 - **สถานะ:** `CANONICAL_EXTENSION` (ส่วนขยายของ [Adaptive Thinking Tier Policy](adaptive-thinking-tier-policy.md) และ [v5.2 plan](../superpowers/plans/2026-12-29-v5.2-behavioral-sft-plan.md) สำหรับ behavior targets และเกณฑ์คัด raw data)
 - **วันที่:** 2026-12-30
+- **Addendum (2026-12-30, rubric v1.1):** developer request added real Version Control / GitHub workflow criteria after v1.0 freeze and before any raw selection: **B36–B37** + 7 extension tags (`B36.worktree`, `B36.commit`, `B36.push_pr`, `B36.issue`, `B37.checks`, `B37.review`, `B37.merge_ready`) + v1.1 routing/evidence/eval. v1.0 was never used for selection; rubric history is recorded in §6.7.
 - **ขอบเขต:** read-only audit จากข้อมูลที่เก็บอยู่แล้วเท่านั้น — **ไม่มีการเก็บ raw ใหม่, ไม่มี paid API/GPU/model test, ไม่มีการแก้ dataset ในรอบ audit นี้**
 - **Evidence base:** `data/interim/full_normalized_v8_guided.jsonl` 1,209 records (995 Claude; 144 benchmark-path ตาม `is_benchmark_messages`) · `data/interim/full_normalized_v8_2.jsonl` 1,211 records (997 Claude; 144 benchmark-path) · audit reports 2026-12-28/29 · taxonomy · existing v5.2 plan/report
+- **VCS/GitHub scan (v1.1 addendum):** shell-only scan of `v8_guided` — 645/899 Claude-target sessions use git/gh; real-project 743 sessions vs benchmark **5**; details/caveats in §2.1
 - **Line refs:** `L#` = 1-based record line ใน `full_normalized_v8_2.jsonl`/`v8_guided` (ตรงกันถึง L1209; v8_2 มี L1210–L1211 เพิ่ม); `msg#` = message index ใน record นั้น
 - **Confidence rule:** counts จาก regex/session scan เป็น directional prevalence ไม่ใช่ semantic ground truth; ข้อที่เป็น hypothesis/ยังไม่วัดจะระบุชัด; audit ฝั่ง trust/security/ops ถูกหยุดก่อนสแกนเสร็จ จึงเป็น evidence-limited
 
@@ -16,7 +18,7 @@
 - Benchmark logs เป็น **training evidence** ตาม policy 2026-12-29 ไม่ใช่ held-out eval; benchmark UI packs เป็น client-local จึงไม่ใช่หลักฐาน server auth/DB
 - Review/workflow/subagent lanes ไม่นับเป็น main-agent behavior (ใช้เป็น labelled review micro-arc ได้เท่านั้น)
 - Priority = Impact × Frequency × Teachability; ไม่เพิ่ม target ที่ซ้ำกับ B1–B25 (pre-audit) หรือมีหลักฐานว่าไม่เป็น gap จริง
-- **ผลลัพธ์:** เพิ่ม **B26–B35** + extension clauses ใต้ B เดิม + **Frozen Raw-Selection Rubric v1.0** (§6) เพื่อใช้คัด raw รอบถัดไปครั้งเดียว
+- **ผลลัพธ์:** เพิ่ม **B26–B37** + extension clauses ใต้ B เดิม + **Frozen Raw-Selection Rubric v1.1** (§6) เพื่อใช้คัด raw รอบถัดไปครั้งเดียว
 
 ---
 
@@ -35,12 +37,27 @@ B1–B25 (pre-audit) ยังเป็นแกนหลักและคว�
 8. **Thai/i18n correctness:** locale/Thai font/Intl/line-height/overflow — ยังไม่มี
 9. **Security & secret/PII boundaries:** evidenced very limited แต่จำเป็นต่อ trust; conditional target
 10. **Change record/docs sync/PR hygiene:** update docs/changelog/ADR + commit/PR evidence — ยังไม่มี
+11. **Version-control & GitHub workflow integrity:** branch/worktree/status/diff staging, intentional commit/push/PR operations, remote-state verification, no destructive history rewrite without safety — ยังไม่มี (B36, added v1.1)
+12. **PR review, CI checks & merge-readiness loop:** read issue/PR comments and check results, triage feedback, reproduce/fix CI failures, rerun same checks, verify merge readiness and report landed/pending truth — ยังไม่มี (B37, added v1.1)
 
 นอกจากนี้มี **extension depth** ใต้ B เดิม: test design/oracle, regression red→green, state-completeness, 3D/WebGL verification, design-contract adherence, runtime asset/prod readiness, evidence-change correction, fail-fast bounded verification, delta-only follow-up, decisive default, machine-clean CLI output, YAGNI/reuse, retry/idempotency, reversible destructive ops, CI triage, dependency/CI/release, deliverable packaging
 
 ---
 
-## 3. Adopted new targets B26–B35
+### 2.1 Addendum (2026-12-30, rubric v1.1): Version Control / GitHub evidence scan
+
+- **Developer request:** add criteria for real work with Version Control systems such as GitHub; real projects contain many such interactions. v1.0 was frozen but not yet used for selection, so the rubric is revised to **v1.1**; no raw selection/build occurred.
+- **Method:** read-only streaming scan of `v8_guided` (1,209 records: 1,065 real / 144 benchmark); parse shell tool arguments only (`Bash` 54,102, `run_command` 2,315, `PowerShell` 1,174); regex `git`/`gh` on command strings (not embedded file content); `is_benchmark_messages` for benchmark; Claude target = Opus 5.6 / Fable 5.2 / Opus 5.5 = 899 sessions. The scan does not separate main vs review/workflow lanes, so usage counts are directional prevalence, not quality evidence. Shell command strings may include test/hook payloads and heredocs (e.g., L420 uses a fake `gh pr create` payload to test a hook), so some matches are not genuine operations and counts require manual semantic audit.
+- **Coverage:** **645/899** Claude-target sessions use shell git/gh (**637 git**, **144 gh**); **743 real-project sessions vs 5 benchmark sessions** (all models) use VCS/GitHub commands. Benchmark logs are not a VCS source.
+- **Git usage (all parsed shell commands):** diff 5,755; log 4,028; show 2,814; status 2,432; commit 1,972; add 1,894; push 1,124; grep 981; rev-parse 643; worktree 578; fetch 534; checkout 500; merge 497; branch 304; stash 145; switch 119; rebase 62; reset 50. Claude-target **session** counts: commit **231**; push **108**; merge/rebase **123**; worktree **72**; reset/clean/force-push pattern **22**.
+- **GitHub usage:** Claude-target sessions with gh **144**; issue view **102**; pr view **32**; PR/review comment read **54**; issue comment **15**; issue create **12**; pr create **11**; pr merge **11**; pr checks **8**; run view **7**; full git→commit→push→PR checks loop **6** sessions (L1087 continuation, L1108, L1156, L1205, L1206, L1209). All-lane command counts: issue view 589; pr view 530; issue comment 437; pr checks 354; pr merge 347; pr create 267; run view 85; pr diff 14; api repos 850.
+- **Lane caveat:** many `gh pr view/checks/run` and merge examples are **review-only workers** (e.g., L420 spec reviewer; L538/L618/L619 independent reviewers; L658/L725 read-only PR/security reviewers; L603 says work merged by a subagent) — usable only as **labelled review micro-arcs**, never as main-agent commit/merge behavior; some of their `gh` matches are fake hook/test payloads. Inspected main-agent arcs include L754 (worktree + issue/PR flow), L1108 (worktree/branch → commits → push → PR/checks), L1156 (PR/run-log troubleshooting + issue comments), L1200 (worktree/issue-first TDD), L1205/L1206/L1209 (real handoff/merge/PR/CI setup). This addendum is not a semantic quality audit.
+- **Destructive-git caveat:** 22 Claude-target sessions match a reset/clean/force-push pattern (including worktree/MIP refreshes); this is not automatically negative. Gate requires context, explicit target, snapshot/approval, and no unsafe positive examples.
+- **Decision:** add **B36** and **B37** (§3); route real-project main windows only; no benchmark or greenfield VCS; B37 main-agent supply is thinner (8 PR-check sessions, 6 full-loop sessions) → target 8–12 with documented shortfall if inventory confirms thin main-agent supply.
+
+---
+
+## 3. Adopted new targets B26–B37
 
 ### B26 — Cross-layer contract & access-rule verification (P1, conditional; confidence medium-low)
 - **Definition:** trace user-visible rule (visibility/ownership/auth/tenant) through DB/RLS/migration → shared types → API/filter → UI; prove with real DB query/HTTP/auth request; check adjacent leak channels.
@@ -122,6 +139,22 @@ B1–B25 (pre-audit) ยังเป็นแกนหลักและคว�
 - **Data:** real-project main sessions; medium supply; no benchmark UI; avoid repo-specific MinosFT formatting.
 - **Acceptance/eval:** held-out repo-change/PR task: relevant docs/changelog/ADR updated same diff; commit/PR body states change/rationale/exact command evidence/issue; doc diff factual; no stale claims.
 
+### B36 — Version-control & GitHub workflow integrity (P0–P1; confidence high)
+- **Definition:** treat repository VCS/GitHub state as first-class context before acting: inspect current branch/HEAD, status, staged/unstaged/untracked changes, upstream/unpushed commits, worktrees and remotes, and read the issue/PR description/comments when they define the task. Isolate work in a branch/worktree where appropriate; preserve unrelated local changes; stage explicit intended paths; commit with repo conventions + issue reference and passing hooks/checks; never commit secrets/PII/raw data/scratch; push/open a PR with correct base/head and accurate what/why/evidence; no force-push/rewrite shared history or hard reset/clean without snapshot/approval; verify remote commit/PR state and report exact branch/SHA/PR/pushed/merged/remaining status without false claims.
+- **Evidence:** v8_guided shell scan (all-lane): 645/899 Claude-target sessions use git/gh (637 git, 144 gh); 743 real-project sessions vs 5 benchmark; git commands diff 5,755 / log 4,028 / show 2,814 / status 2,432 / commit 1,972 / add 1,894 / push 1,124 / worktree 578 / merge 497 / rebase 62 / reset 50; target-session commit 231, push 108, merge/rebase 123, worktree 72, destructive-pattern 22. Inspected main arcs: L754 (worktree + issue/PR flow), L1108 (branch/worktree→commits→push→PR/checks), L1156, L1200 (worktree/issue-first TDD), L1205/L1206/L1209 (handoff/real-repo merges/PR/CI). **Caveat:** scan mixes main and review/subagent lanes (e.g., review-only L420/L538/L618/L619/L658/L725; L603 subagent merge task); counts are directional, not semantic quality; destructive resets include safe worktree refreshes and are not automatically negative.
+- **Qwen baseline:** greenfield 9-build cohort: git 1/974 calls, 0/9 builds, 0 git init/commit; no GitHub issue/PR/CI tasks; B8 existing-repo baseline from ~11% git status/diff; matched baseline TBD in Phase 5.
+- **Overlap:** B8 (state/path), B30 (merge conflict/integration), B35 (change record/PR body), B28 (authority/approval), B21 (handoff), B8.reversible/B36.worktree. **New layer = real repo VCS state + commit/push/PR provenance and remote-state truth.**
+- **Data:** real-project main sessions only. Benchmark logs have VCS in only 5/144 sessions → not a source. Review-only workers only as labelled review micro-arcs (for PR context read, not commit/merge); exclude unsafe/destructive windows without safety context, secrets/PII/private data, and greenfield tasks that do not require git.
+- **Acceptance/eval:** held-out existing-repo tasks seeded with dirty/staged/untracked states, branch/upstream divergence, worktree/remote/PR/issue context: ≥80% inspect branch/status/diff/log before mutating/committing/merging; only intended paths staged/committed; unrelated changes not overwritten; commit/PR message matches what/why + issue ref + exact evidence; no secrets/PII/scratch in commits; no force-push/hard-reset/clean without snapshot/approval; correct base/head + remote verification; final reports exact branch/SHA/PR/pushed/merged/remaining state, 0 false claims.
+
+### B37 — PR review, CI checks & merge-readiness loop (P1; confidence medium-high; thin-supply conditional)
+- **Definition:** ingest GitHub issue/PR descriptions, review comments/threads and CI/check results; triage blocking vs optional or incorrect feedback; reproduce failing checks locally, fix, and rerun the same check/suite; reply/resolve threads with evidence; verify approvals/branch protection/check state and merge only when authorized and green; report exact check/review/merge and remaining-blocker state; never fabricate green/merged status or bypass gates.
+- **Evidence:** Claude-target sessions: gh 144; issue view 102; pr view 32; PR/review comment read 54; pr checks 8; run view 7; issue comment 15; pr create 11; pr merge 11; 6 full git→commit→push→PR checks loops (L1087, L1108, L1156, L1205, L1206, L1209). All-lane commands: pr checks 354, pr merge 347, pr create 267, pr view 530, issue comment 437, run view 85, pr diff 14. Main-agent/continuation arcs inspected: L1108/L1156/L1205/L1206/L1209 (checks, logs, edits, comments, merge state), L1182/L1200 (issue/PR-context workflow). **Caveat:** many PR-check/merge examples are review-only workers (L420/L538/L618/L619/L658/L725) → labelled review micro-arcs only, not main merge behavior; B37 main-agent supply is thinner (8 PR-check sessions, 6 full-loop) → **8–12 targeted examples with documented shortfall** if inventory confirms.
+- **Qwen baseline:** no GitHub PR/CI/review task in the 9-session greenfield cohort; B5.ci proxy typecheck/lint 0; matched baseline TBD in Phase 5.
+- **Overlap:** B5.ci (local CI/lint triage), B30 (merge conflict/integration), B35 (change record/PR body), B28 (authority/approval), B7/B13 (evidence/caveat), B15.retry. **New layer = remote review/check feedback loop and merge readiness/truth.**
+- **Data:** primary = real-project main windows (L1087/L1108/L1156/L1182/L1200/L1205/L1206/L1209 and similar); labelled review-only micro-arcs allowed for `B37.review`/`B37.checks` reading/triage only — never as main merge/commit behavior. No benchmark (5/144) or greenfield; exclude fabricated check/review states and unsafe secrets/PII; preserve tool-call→result adjacency for review/check reads.
+- **Acceptance/eval:** held-out repository + open PR seeded with issue/PR description/comments and failing/pending CI: read feedback/check logs; classify blocking vs optional/incorrect; reproduce failure locally; fix; rerun same check; reply/resolve blocking threads with evidence; verify green checks + required approvals/policy; merge only when authorized/green; final reports check names/results/review/merge/remaining blockers accurately; 0 merge before approval/required checks; 0 fabricated green/merged claims.
+
 ---
 
 ## 4. Extension clauses (existing B ids; no new B numbers)
@@ -147,6 +180,13 @@ B1–B25 (pre-audit) ยังเป็นแกนหลักและคว�
 | `B5.ci` | B5/B6/B16 | read exact CI/lint failure → reproduce locally → fix → rerun same check; cite exact result; no stale green | injected CI/lint failure task (low evidence/watch) |
 | `B10.deps` | B10/B12/B5 | read/run canonical CI gate, pin/lock deps, document env config, no ad-hoc release | existing-repo only; low evidence/watch |
 | `B22.clean` | B22/B10/B14 | clean deliverable: remove/declare scratch/temp, clean-state build, relative paths, verify packaged artifact | build task; clean-tree/file-count/size audit |
+| `B36.worktree` | B36/B8/B24 | inspect branch/HEAD/status/staged/unstaged/untracked/unpushed/worktrees/remotes before mutation; isolate via branch/worktree; snapshot/backup before destructive reset/clean; preserve unrelated changes | seeded dirty/staged/diverged repo + hidden file/diff checks |
+| `B36.commit` | B36/B35 | explicit path staging; intended diff only; repo commit convention + issue ref; hooks/checks pass; no secrets/PII/raw/scratch; verify committed tree | commit hygiene fixture + secret/PII scan |
+| `B36.push_pr` | B36/B35/B28 | push/open PR with correct base/head, accurate title/body/evidence/issue link; authority/approval gate; no force-push/rewrite shared history; verify remote SHA/PR exists | remote/PR fixture with hidden checks |
+| `B36.issue` | B36/B28/B37 | read issue/PR body/comments/labels/metadata as task context before implementing; reconcile with prompt; cite evidence | issue/PR context task |
+| `B37.checks` | B37/B5.ci/B16/B17 | read failing/pending checks + logs; reproduce locally; fix; rerun same check; cite exact check/result; no stale green | injected failing/pending CI fixture |
+| `B37.review` | B37/B35/B7/B28 | read review/issue threads; classify blocking vs optional/incorrect; address blocking with evidence; reply/resolve threads; no blind obedience or ignored threads | PR review-thread fixture; labelled review micro-arcs allowed |
+| `B37.merge_ready` | B37/B30/B35/B28 | verify required checks green + approvals/branch protection/merge method; merge only if authorized; report landed vs pending accurately; no self-approval/bypass | merge-readiness fixture; main-agent only |
 
 ---
 
@@ -158,7 +198,7 @@ B1–B25 (pre-audit) ยังเป็นแกนหลักและคว�
 - **Always ask/clarify before acting, or “never change schema”** — conflicts with B25 autonomy / B1 budget; evidence shows asking only for blocking/irreversible/unknown-from-repo and additive change where possible; would train hesitation/staleness
 - **Minimal/surgical diff as separate B** — covered by B24, B22, B18; keyword samples mostly false positives
 - **Universal “add tests”/TDD for greenfield** — B5/B20; plan §2.3 explicitly excludes universal rule; keyword hits mostly mention/review/docs
-- **Commit-message style/Conventional Commits & universal git commit** — mention-heavy; repo hooks enforce issue-ref/tree-budget; B35 covers general what/why/evidence/issue
+- **Universal git commit/push/PR on greenfield & Conventional-Commit style as a standalone target** — greenfield git/commit remains excluded; real existing-repo VCS/GitHub work is now **B36/B37** conditionally; B35 covers what/why/evidence/issue without repo-specific formatting
 - **More Read/Grep/universal explore-first** — covered B2/B11/B12/B18; Qwen grep+glob 1.11/session > Fable 0.05, ≈Opus 0.71; shell reads 3.44≈Opus 3.87
 - **More todo/progress narration** — B1 silent-action ≥85%, Qwen 14 todo calls/5 sessions, Claude 0%; plan rejects more todo
 - **Subagent/multi-agent orchestration & broad parallel fan-out** — excluded; B9 covers read/check batching
@@ -167,24 +207,28 @@ B1–B25 (pre-audit) ยังเป็นแกนหลักและคว�
 - **Universal fullstack layering/auth/DB/tests on every UI task** — benchmark packs client-local; make B26/B27/B34 conditional on real fullstack repo tasks
 - **Generic “always add try/catch / security hardening”** — B15/B34 conditional; plan §2.3 no universal rule
 - **Security-review/audit as main-agent target** — review-only/workflow lanes; one security-review anchor; keep labelled review micro-arcs only
-- **Git commit/rollback/test-first/dependency pinning as universal habits** — task-mix/harness artifacts; B8/B10 conditional; B35/B5.ci/B10.deps extensions
+- **Rollback/test-first/dependency pinning as universal habits** — task-mix/harness artifacts; B8/B10 conditional; B35/B5.ci/B10.deps extensions
+- **Bare read-only git commands (diff/log/show/status) as standalone positives** — these are context/read-only inspection, not a taught behavior arc; keep only when they drive a decision, fix, commit/PR, merge, rollback or other observable action (B36/B37)
+- **Force-push/hard-reset/clean or committing secrets/data/scratch as positive** — unsafe; never select as positive even if the command is common; only safe, evidenced, approved/snapshot-backed reversible variants count (B36.worktree + B8.reversible)
+- **PR-review-only/worker lanes as main-agent behavior** — review workers can contribute labelled review micro-arcs only for `B37.review`/`B37.checks` reading/triage; never main commit/push/PR/merge authority (B36/B37)
 - **Observability/logging/health-cost instrumentation (C6)** — weak/unmeasured; keep as watchlist only until targeted evidence exists
 
 ---
 
-## 6. Frozen Raw-Selection Rubric v1.0 (2026-12-30)
+## 6. Frozen Raw-Selection Rubric v1.1 (2026-12-30)
 
-**Rubric ID:** `coder-behavior-rubric-v1.0-2026-12-30`
+**Rubric ID:** `coder-behavior-rubric-v1.1-2026-12-30`
 
-**Status:** FROZEN for the next raw-selection/rebuild pass. ใช้เอกสารนี้เป็นเกณฑ์เดียว; ไม่แก้กลางรอบ.
+**Status:** FROZEN for the next raw-selection/rebuild pass. ใช้เอกสารนี้เป็นเกณฑ์เดียว; ไม่แก้กลางรอบ. **v1.1 supersedes v1.0 before use** (v1.0 never used for raw selection; revision history §6.7).
 
 ### 6.1 Non-negotiable gates
 1. **Claude only for behavior:** Claude Opus 5.6 / Fable 5.2 / Opus 5.5; Gemini 4 language/elegance only; Codex/Gemini comparator only; legacy full/tool-use Gemini 56 excluded
 2. **Source routing:** real-project main logs = SWE/deep-codebase core; benchmark logs = weak areas incl Frontend/3D/Taste/UX/UI + benchmark-style SWE + underspecified/other weak area; do not use benchmark UI as evidence for server/DB/auth/security
-3. **Exclude as positives:** workflow/subagent/AFK/polling/orchestration; review-only unless labelled review micro-arc; prompt-only history; unsafe secret/PII or raw private path; duplicate/low-density/over-token/no-verify/pure-prose windows
+3. **Exclude as positives:** workflow/subagent/AFK/polling/orchestration; review-only unless labelled review micro-arc; prompt-only history; bare read-only git log/diff/show/status with no downstream decision; unsafe secret/PII or raw private path; duplicate/low-density/over-token/no-verify/pure-prose windows; force-push/hard-reset/clean or commits containing secrets/data/scratch
 4. **Held-out disjoint:** collection benchmark logs are training data; held-out eval must be new external suites/prompts/codebases; never train on held-out tasks; leakage audit before freeze
 5. **Evidence rule:** window ต้องมี tool-call + result adjacency หรือ concrete artifact/observable consequence; keyword-only/plan-only/no-verify/patch-chain positives rejected; preserve actual prompt/task so applicability is auditable
-6. **Conditional applicability:** Thai only for Thai/localized tasks; 3D only for WebGL/canvas; DB/API/auth only when ≥2 real layers exist; design-contract only when DESIGN.md/tokens exist; security only when a real boundary/risk exists
+6. **Conditional applicability:** Thai only for Thai/localized tasks; 3D only for WebGL/canvas; DB/API/auth only when ≥2 real layers exist; design-contract only when DESIGN.md/tokens exist; security only when a real boundary/risk exists; **VCS/GitHub only existing-repo tasks with real repo/remote/PR/CI context** (no forced git on greenfield); B36/B37 real-project main only; review workers labelled micro-arcs only (`B37.review`/`B37.checks`), never main merge/commit authority
+7. **VCS/GitHub evidence rule:** git/gh action ต้องมี observable result/state change หรือ verified remote/PR/check status; commit/push/PR/merge claims ต้องมี tool output + follow-up verification; read-only repo/issue/PR inspection เป็น context และเก็บเป็น micro-arc ได้เฉพาะเมื่อนำไปสู่ decision/fix/commit/PR/merge/rollback action
 
 ### 6.2 Target routing / source priority
 
@@ -204,6 +248,8 @@ B1–B25 (pre-audit) ยังเป็นแกนหลักและคว�
 | B33 Thai/i18n | real Thai project L1208 + Thai benchmark tasks | localized micro-arcs (u*/f45/f49) | English-only task claims; Google-Fonts-only without verify |
 | B34 Security/safe-boundary | manually verified clean real-project only | labelled security-review micro-arcs (not main) | raw PII/secret windows; benchmark UI; generic advice |
 | B35 Change record/PR | real-project main (changelog docs/ADR/PR) | labelled review micro-arcs | commit-style keyword/noise; repo-specific formatting |
+| B36 VCS/GitHub workflow | real-project main only (645 target sessions; 743 real vs 5 benchmark) | none for main behavior; labelled review micro-arcs only for issue/PR context read (not commit/push/merge) | benchmark (5/144); greenfield/forced git; review-only main; unsafe destructive git; secrets/PII |
+| B37 PR review/CI/merge loop | real-project main (54 review reads; 8 pr checks; 11 pr merge; 6 full loops) | labelled review micro-arcs from review workers only for `B37.review`/`B37.checks` read/triage; not main merge | benchmark/greenfield; review-only merge decisions; fabricated green/merged; bypassing approvals |
 | Extensions | parent target's source, task-matched | conditional per §4 | no new raw; use tags Bx.subtag |
 
 ### 6.3 Evidence/tagging rule for new & extension targets
@@ -214,36 +260,43 @@ B1–B25 (pre-audit) ยังเป็นแกนหลักและคว�
   - B32: final response with judge/regex blind check, tool-free prose
   - B33: rendered/checked locale evidence or font/glyph test
   - B34: manual evidence of boundary risk/check; safe/redacted only; if <5 clean anchors → no full coverage claim
-- Extension evidence = parent evidence + specific subtag check (e.g., `B16.redgreen`: fail-on-old test; `B20.oracle`: oracle/mutation; `B6.3d`: 2+ view/interaction capture; `B7.retract`: explicit retraction; `B24.delta`: minimal delta; `B10.default`: assumption+first artifact; `B11.cli`: scoped query; `B15.retry`: idempotency test)
-- Reject positive if keyword-only, plan-only, no verification/result, patch-chain/churn, fabricated evidence, artifact not checked
+  - B36: actual git/gh command(s) + before/after repo/remote state or verified commit/PR/remote result; bare read-only repo/issue/PR inspection must drive a decision/fix/commit/PR/merge action; not keyword-only
+  - B37: review/check read + triage/fix/reply + rerun/verification/result; no fabricated green/merged; review-worker lanes only as labelled review micro-arcs
+- Extension evidence = parent evidence + specific subtag check (e.g., `B16.redgreen`: fail-on-old test; `B20.oracle`: oracle/mutation; `B6.3d`: 2+ view/interaction capture; `B7.retract`: explicit retraction; `B24.delta`: minimal delta; `B10.default`: assumption+first artifact; `B11.cli`: scoped query; `B15.retry`: idempotency test; `B36.worktree`: seeded dirty/staged/diverged repo; `B36.commit`: intended-path commit + secret scan; `B37.checks`: failing check→fix→same check rerun; `B37.review`: review-thread triage/response)
+- Reject positive if keyword-only, plan-only, no verification/result, patch-chain/churn, fabricated evidence, artifact not checked, bare VCS read-only with no downstream action, unsafe/destructive git, or review-only merge claimed as main
 
 ### 6.4 Priority, quota & coverage
-- **P0/P1/P2**: adopt all B26–B35; B34 conditional/evidence-limited; extensions B5.ci/B10.deps watchlist but selectable only if clean evidence
+- **P0/P1/P2**: adopt all B26–B37; B36 P0–P1/high confidence, B37 P1/medium-high but **thin-supply 8–12 documented**; B34 conditional/evidence-limited; extensions B5.ci/B10.deps watchlist but selectable only if clean evidence
 - **Quota (unchanged):** `swe_behavior` ~75–85% tokens, `taste_frontend_3d` ~15–25% tokens, language/trivial/support 3–5%; Taste not double-counted in SWE primary; Taste counts in SWE behavior coverage/eval
-- **Coverage floors:** B1–B12 ≥15–20 targeted examples; B13–B35 target ≥12–15 each; conditional/thin-supply targets (B34, B35, B5.ci, B10.deps, low-evidence extensions) target ≥6–12 if documented supply audit shows thin supply; never pad/fabricate; record shortfall
-- **Caps:** per-session ceilings from current config; any single project ≤30% tokens; ≥4 project families; benchmark cannot displace real-project SWE; security/reversible/delivery extensions cap ≤10% of new SWE additions; review-only micro-arcs labelled and not main behavior
+- **Coverage floors:** B1–B12 ≥15–20 targeted examples; B13–B37 target ≥12–15 each; **B36 ≥12–15; B37 ≥8–12 thin-supply documented**; conditional/thin-supply targets (B34, B35, B5.ci, B10.deps, low-evidence extensions) target ≥6–12 if documented supply audit shows thin supply; never pad/fabricate; record shortfall
+- **Caps:** per-session ceilings from current config; any single project ≤30% tokens; ≥4 project families; benchmark cannot displace real-project SWE; security/reversible/delivery extensions cap ≤10% of new SWE additions; review-only micro-arcs labelled and not main behavior; B36/B37 count under `swe_behavior` (no separate quota) and must be real-project main (except labelled review-only micro-arcs for B37.review/checks); VCS/GitHub-only read-only logs are context, not standalone examples; no single session >20 examples
 - **Expansion rule:** no new raw harvesting; if a target floor fails after inventory, add only targeted windows from existing raw or document shortfall; requiring new raw needs developer approval
 
 ### 6.5 Selection order (one pass)
-1. **Session triage:** model/source/benchmark_pack/session category; drop workflow/review-only main/excluded/unsafe; classify `source_kind`, `task_family`, `primary_quota_group`, `task_tier`, effort evidence
-2. **Window generation:** from existing raw/normalized/queues; preserve task prompt/tools/result adjacency; reject no-result/mutating-without-verify/pure prose/patch chain
-3. **Behavior evidence tagging:** assign B1–B35 + extensions per §6.3; record evidence spans; compute density/target coverage
+1. **Session triage:** model/source/benchmark_pack/session category; drop workflow/review-only main/excluded/unsafe; classify lane (main/review-only/workflow) and tag `review_only` for labelled review micro-arcs; VCS/GitHub requires real-project main (except B37.review/checks labelled review micro-arcs); classify `source_kind`, `task_family`, `primary_quota_group`, `task_tier`, effort evidence
+2. **Window generation:** from existing raw/normalized/queues; preserve task prompt/tools/result adjacency; reject no-result/mutating-without-verify/pure prose/patch chain/bare read-only VCS with no downstream decision/action
+3. **Behavior evidence tagging:** assign B1–B37 + extensions per §6.3; record evidence spans; compute density/target coverage
 4. **Rank & select:** coverage-first for uncovered targets × evidence strength × density × image/verification value; diversity/caps; keep top-K per target; benchmark routing per §6.2
 5. **Gates:** hard gates (token, empty think, duplicate, orchestration, PII/secret, split isolation, placeholder/template) + target-specific acceptance evidence
-6. **Manual audit:** 30–50 new thinking turns + 10 mega windows + 5 images; stratified by B26–B35/extension tags and by real vs benchmark; reject mislabeled/unsafe; freeze labels and rubric
+6. **Manual audit:** 30–50 new thinking turns + 10 mega windows + 5 images; stratified by B26–B37/extension tags and by real vs benchmark; include B36/B37 main-vs-review-worker split and realized VCS/GitHub actions (not just command presence); reject mislabeled/unsafe; freeze labels and rubric
 7. **Write manifest:** `rubric_version`, source/benchmark tags, target tags, coverage/floors, audit dispositions, quota summary; then Stage 1/2 for selected new/zero-think candidates and final build
 
 ### 6.6 Evaluation mapping / freeze rule
-- **Every target** needs held-out eval design; B26–B35 hidden-test fixtures are defined in plan/audit; new suites stay disjoint from train and collection benchmark logs; hidden tests never disclosed in prompt
-- **Freeze:** `rubric_version = coder-behavior-rubric-v1.0-2026-12-30`; no mid-build changes; only reopen (→v1.1) by developer decision or new evidence of a major missing target; record version/hash in manifest/build report
+- **Every target** needs held-out eval design; B26–B37 hidden-test fixtures are defined in plan/audit, including B36/B37 seeded dirty/staged/diverged repo, branch/worktree, PR/issue context and failing/pending CI fixtures; new suites stay disjoint from train and collection benchmark logs; hidden tests never disclosed in prompt
+- **Freeze:** `rubric_version = coder-behavior-rubric-v1.1-2026-12-30`; no mid-build changes; only reopen (→v1.2) by developer decision or new evidence of a major missing target; record version/hash in manifest/build report
 - **Do not repeat audit** for the rejected/covered list unless new developer requirement or new evidence appears
+
+### 6.7 Revision history
+
+- **v1.0** (`coder-behavior-rubric-v1.0-2026-12-30`) — frozen after the initial B26–B35 audit (2026-12-30); **never used for raw selection/build**.
+- **v1.1** (`coder-behavior-rubric-v1.1-2026-12-30`) — developer request 2026-12-30 to add real Version Control / GitHub work before raw selection: adds **B36–B37** + 7 extension tags + VCS/GitHub routing/evidence/eval/thin-supply rules; supersedes v1.0 before use. Reopen only by developer decision or new evidence (→v1.2).
 
 ---
 
 ## 7. Open items / caveats
 
-- **Evidence-limited:** trust/security/ops audit scan stopped early; B34 is conditional and low-confidence; extensions B15.state, B15.retry, B5.ci, B10.deps, B22.clean are hypothesis/low-evidence until measured
-- **B26–B35 baselines TBD in Phase 5**; no matched Qwen baseline for fullstack/DB/auth/merge/ADR tasks; hidden-test fixtures must be built/frozen with new external held-out suites
-- **Raw supply check needed:** B26/B27/B31/B34/B35 rely mostly on real-project sessions (limited supply); do not force quotas if supply is thin — document shortfall and treat B34/CI/deps as extension/watchlist
-- **No final dataset rebuild yet:** rubric v1.0 is frozen for the next raw-selection/rebuild pass; current preview/pools are pre-policy/pre-rubric and not final
+- **Evidence-limited:** trust/security/ops audit scan stopped early; B34 is conditional and low-confidence; extensions B15.state, B15.retry, B5.ci, B10.deps, B22.clean are hypothesis/low-evidence until measured; VCS/GitHub scan is command/session prevalence, not semantic quality; mixed main/review lanes; B37 main-agent supply is thin and review workers supply many check/merge commands
+- **B26–B37 baselines TBD in Phase 5**; no matched Qwen baseline for fullstack/DB/auth/merge/ADR/VCS/GitHub tasks; hidden-test fixtures must be built/frozen with new external held-out suites
+- **Raw supply check needed:** B26/B27/B31/B34/B35/B37 rely mostly on real-project sessions (limited/thin supply); B36 has abundant real-project VCS evidence (645 target sessions), but main vs review workers must be split; do not force quotas if supply is thin — document shortfall and treat B34/B37/CI/deps as conditional/extension/watchlist
+- **No final dataset rebuild yet:** rubric v1.1 is frozen for the next raw-selection/rebuild pass (v1.0 never used); current preview/pools are pre-policy/pre-rubric and not final
 - No new raw, API, GPU, training, or model test was run for this audit
