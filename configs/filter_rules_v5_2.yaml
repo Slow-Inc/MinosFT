@@ -1,0 +1,377 @@
+# MinosFT v5.2 immutable rules (fork of filter_rules_v5.yaml; v5 config stays untouched)
+# Deltas: unteach_bash_file_writes off, density 0.10, readonly budget 1600, per-session mega caps.
+# Issue #2: Read-only multi-source audit & teacher selection contract.
+
+version: 1
+
+# Models globally excluded across ALL sources (never use as tool-use or reasoning teachers).
+# Pre-4 Gemini has one narrow exception: language_policy.language_only_models.
+global_model_denylist:
+  - "deepseek*"
+  - "glm*"
+  - "*glm*"
+  - "qwen3.8*"
+  - "qwen38*"
+  - "gpt-*"
+  - "space-bunny*"
+  - "muse-spark*"
+  - "kimi*"
+  - "gemini-1*"
+  - "gemini-2*"
+  - "gemini-3*"
+  - "<synthetic>"
+  - "<unknown>"
+
+# Verified local teacher log sources
+sources:
+  antigravity:
+    enabled: true
+    path: "~/.gemini/antigravity/brain"
+    extra_paths:
+      - "~/.gemini/antigravity-cli/brain"
+    format: "antigravity_jsonl"
+    description: "Gemini 4 sessions (Neon = Argon > Helium > Hydrogen). Language data since #86: prose answers are taught, thinking is not (examples.thinking_models)"
+    model_allowlist:
+      - "gemini-4-*"
+      - "gemini-helium-*"
+    model_weights:
+      "gemini-4-neon-*": 1.5
+      "gemini-4-argon-*": 1.5
+      "gemini-helium-*": 1.0
+      "gemini-4-helium-*": 1.0
+      "gemini-4-hydrogen-*": 0.6
+      # Language-only records (see language_policy.language_only_models)
+      "gemini-[123]*": 0.5
+    rebalance_weight: 2.0
+
+  # Generated Gemini 4 prose (Neon/Argon/Carbon/Hydrogen) collected via Gemini Enterprise and validated under
+  # data/interim. This is NOT a session log: provenance stays "gemini_enterprise"; never relabel it as antigravity.
+  gemini_enterprise:
+    enabled: true
+    format: "generated_jsonl"
+    description: "Gemini 4 generated prose collected via Gemini Enterprise (language/trivial candidates; no tools, no logs)"
+    model_allowlist:
+      - "gemini-4-*"
+    model_weights:
+      "gemini-4-neon-*": 1.5
+      "gemini-4-argon-*": 1.5
+      "gemini-4-carbon-*": 1.0
+      "gemini-4-hydrogen-*": 0.6
+    rebalance_weight: 1.5
+
+  claude:
+    enabled: true
+    path: "~/.claude/projects"
+    format: "claude_jsonl"
+    description: "Claude Code main and subagent session logs (high recovery signal)"
+    model_allowlist:
+      - "claude-fable-*"
+      - "claude-opus-*"
+      - "claude-sonnet-*"
+    # Tier hierarchy (2026-12-25): Fable 5.2 = Opus 5.6 (co-Tier 1, 2.0, Keep-All) > Opus 5.5 / Sonnet 5.6 (1.0)
+    # Benchmarks: Opus 5.6 leads FrontierCode 2.0 (57.6% vs 49.1%) & Terminal-Bench 4.1 (73.0% vs 66.2%) + Frontend Design
+    model_weights:
+      "claude-fable-*": 2.0
+      "claude-opus-5-6*": 2.0
+      "claude-opus-*": 1.0
+      "claude-sonnet-*": 1.0
+    rebalance_weight: 1.5
+    project_rebalance_weights:
+      # Downweight heavy C++/CUDA research skew (81.0% of raw Claude bytes)
+      mip-research: 0.45
+      Dynamic-KVCache: 0.45
+      # Upweight underrepresented engineering/tooling domains
+      OrionFX: 1.4
+      Lynos: 1.4
+      Agentic-Management: 1.5
+      xeno-skills: 1.6
+      default: 1.0
+
+  codex:
+    enabled: false
+    path: "~/.codex/sessions"
+    format: "codex_jsonl_zst"
+    description: "Disabled (2026-12-25): GPT dropped so dataset is 100% Claude + Gemini 4"
+    model_allowlist: []
+    rebalance_weight: 0.0
+
+  opencode:
+    enabled: false
+    path: "~/.local/share/opencode/opencode.db"
+    format: "opencode_sqlite"
+    description: "Disabled (2026-12-25): GPT dropped so dataset is 100% Claude + Gemini 4"
+    model_allowlist: []
+    rebalance_weight: 0.0
+
+  gemini_cli:
+    enabled: false
+    path: "~/.gemini/tmp"
+    format: "gemini_cli_json"
+    description: "Disabled: all 5,102 files are a2a-serv metadata with 0 chat sessions"
+    model_allowlist: []
+    rebalance_weight: 0.0
+
+# Reasoning quality rules:
+# Keep long, progressive planning chains (no flat character cap).
+# Flag only repetitive self-check loops via marker density and n-gram collapse.
+reasoning_quality:
+  max_thinking_chars: null
+  # A shorter thought counts as 1,000 characters, or one "wait" in 300 would already be a loop (#72)
+  max_self_check_markers_per_1k_chars: 2.5
+  min_unique_4gram_ratio: 0.55
+  min_chars_for_loop_check: 300
+  self_check_patterns:
+    - '\bwait\b'
+    - '\bactually\b'
+    - '\bhold on\b'
+    - '\bdouble[- ]?check\b'
+    - '\bre[- ]?check\b'
+    - '\bcheck again\b'
+    - '\bwait a (?:second|moment)\b'
+
+# Truncation and bloat control for downstream normalization (02/03 scripts)
+truncation:
+  max_tool_result_chars: 20000
+  strategy: "head_tail_errors"
+  head_chars: 8000
+  tail_chars: 8000
+  preserve_error_lines: true
+  drop_base64_images: true
+  max_image_edge: 1024
+  drop_record_types:
+    - "progress"
+    - "file-history-snapshot"
+    - "api-request-blob"
+    - "api-request-shape"
+
+# Language & prose quality policy:
+# Natural Thai prose comes from Gemini 4 (antigravity, gemini_enterprise) and, by model, from Fable 5.2 and Opus 5.6.
+# Thai prose of the other Claude models is dropped (they stay for tool calls and English turns). codex and opencode are
+# disabled sources; their names below have no effect while they are.
+language_policy:
+  thai_prose_allowed_sources:
+    - "antigravity"
+    - "gemini_enterprise"
+  # Model-level Thai prose exceptions (2026-12-25): Fable 5.2 (Tier 1) and Opus 5.6 (Tier 2)
+  thai_prose_allowed_models:
+    - "claude-fable-*"
+    - "claude-opus-5-6*"
+  drop_thai_prose_from_sources:
+    - "claude"
+    - "codex"
+    - "opencode"
+  # Denylisted as teachers, but their standalone prose (no tool call since the user prompt)
+  # is kept as separate records marked training_use: language_only.
+  language_only_models:
+    antigravity:
+      - "gemini-1*"
+      - "gemini-2*"
+      - "gemini-3*"
+  # Drops one-token probes such as "PONG" and injection-test answers
+  language_only_min_chars: 200
+  thai_script_regex: '[\u0E00-\u0E7F]'
+  cjk_leakage:
+    enabled: true
+    reject_in_non_chinese_prompts: true
+    # Han, Kana and Hangul (#21): Korean and Japanese leak into Thai/English answers as well
+    cjk_regex: '[\u4E00-\u9FFF\u3040-\u30FF\u1100-\u11FF\u3130-\u318F\uAC00-\uD7AF]'
+
+# Safety & privacy guardrails
+safety:
+  never_commit_paths:
+    - "data/"
+    - "*.jsonl"
+    - "*.jsonl.zst"
+    - "*.db"
+  excluded_project_patterns:
+    - "*MinosFT*"
+    - "C--Users-*"
+  # Tools whose pictures `02 --images-dir` extracts. Redaction reads text and cannot see what a picture shows, so only
+  # a picture file that the session itself read is taken: what the agent rendered. Never a picture that the user pasted
+  # (in v6 they showed real names, e-mail addresses and a home folder) and never a screenshot of the real browser
+  # (it was on signed-in dashboards). Look at the pictures before a set that holds them leaves this machine (#98)
+  image_tools: ["Read"]
+  redact_local_user_paths: true
+  redact_secrets: true
+  audit_report_no_raw_logs: true
+  audit_report_no_local_paths: true
+
+# Training examples (scripts/03_filter_rebalance.py)
+examples:
+  # Raised from 16384 -> 32768 (2026-12-26) so big Fable 5.2 High (up to ~27.1k tok, e.g. f19) and Opus 5.6 xHigh
+  # (~21k tok) single design+Write turns are never dropped; train on 80GB-class GPU or gradient-checkpointed QLoRA.
+  max_tokens: 32768
+  # A later user turn shorter than this ("go on", "do it") needs the turns before it, so no example starts there
+  min_anchor_chars: 80
+  # Tighter than truncation.max_tool_result_chars, so that an example holds more assistant turns
+  max_tool_result_chars: 3000
+  planning_min_chars: 600
+  # Every example declares this many of its source's most used tools, whether it calls them or not
+  declared_tools: 12
+  # A long task goes on in a further example, which shows every earlier call but only this many of the latest results
+  keep_results: 3
+  # An example shows its latest pictures, at most this many; an older one is replaced by "[Earlier image cleared]", and
+  # the turn that answers a cleared picture is not taught. Without this key, or with 0, an example is text only.
+  # A turn often reads several screenshots at once: of the 1,381 turns that answer pictures, 78% answer at most 3 and
+  # 95% at most 6. With 6 instead of 3, the sessions with pictures teach 200 more of those turns in 3% fewer tokens,
+  # because fewer examples have to start again from the middle of a task (#99)
+  keep_images: 6
+  max_old_argument_chars: 400
+  # When a session has more examples than max_examples_per_session, a call of a shell tool counts for at most this many
+  # characters in the order they are kept in, so that a script written into a shell call does not put its example first.
+  # It is not used for min_taught_chars_per_token: there it left out 103 of 585 examples of v3.1 and added no Edit (#99)
+  max_density_call_chars: 1500
+  # Turns with more than bloated_plan_think_chars of thinking and less than bloated_plan_max_action_chars of action stay context_only (#99)
+  bloated_plan_think_chars: 20000
+  bloated_plan_max_action_chars: 2000
+  # --- v5 efficiency policy (2026-12-28 Qwen4-35B-A3B DSH audit) ---
+  # Base Qwen4 spent a p90 of 5,687 thinking characters before read-only calls (191/643 read-only steps above
+  # 1,500 chars) and 77/959 steps over 10,000 thinking chars. A routine read-only turn above the budget stays
+  # context only; complex edits, writes and error recovery keep their progressive depth.
+  efficiency:
+    readonly_think_chars: 1600
+    # Summarised-thinking teachers (Opus 5.6 / Fable 5.2) are taught only on-policy rewrites marked by
+    # `v5_source` from `06 apply`; the original narrator summaries ("I'm ...ing") are never taught.
+    rewritten_only_models:
+      - "claude-opus-5-6"
+      - "claude-fable-5-2"
+    # Qwen4's template renders missing reasoning_content as <think></think>, and empty blocks in history teach
+    # skipping thinking (vLLM #72149: empty prior reasoning more than doubled the first-token skip probability in
+    # 6 of 8 comparisons). In a thinking-mode example `fill` inserts a minimal action-grounded line into
+    # non-taught context turns (masked from loss); `drop` would reject the example. 79% of the baseline v5
+    # thinking-mode examples contain at least one empty block, so drop is not viable for this build.
+    empty_thinking_context: fill
+    # Do not teach shell heredoc / inline-python file-write hacks as target actions; keep as context only (#110).
+    # v5.2: off. Shell writes are allowed as actions; failed writes are marked bad_call. Do not mask 896 taught turns.
+    unteach_bash_file_writes: false
+  # The effort that an example with thinking is taught at, by its longest taught thought (#99): "xhigh" over xhigh_above
+  # characters from a model of xhigh_models, "low" under low_below, "high" otherwise. Without this key all are "high".
+  # In Round 2g v3.1 that is 205 xhigh, 342 high and 49 low of 596 examples; Qwen4 in Deepseek Harness runs at high.
+  effort_gears:
+    # v5: Deepseek Harness runs Qwen4 at effort "high"; concise thinking must be taught at high, not re-labelled low.
+    low_below: 0
+    xhigh_above: 4000
+    xhigh_models: ["claude-opus-5-6", "claude-fable-5-2"]
+  min_resumed_turns: 3
+  # Tools that only drive the display of one harness (or Claude.ai artifacts MCP). Their calls are removed, because no target harness has them
+  bookkeeping_tools: ["update_focus", "update_steps", "todowrite", "TodoWrite", "mcp__claude-artifacts__*"]
+  # A longer answer without tools or thinking is not a trivial request, and its missing thinking matters
+  trivial_max_tokens: 1500
+  # Since #80 the tool-use slices take every example that passes the three rules below, so target_tokens and the
+  # tool, recovery and planning shares no longer set their size: min_taught_chars_per_token does. They still set the
+  # targets of the slices without tools, the size of max_session_share, and the `short_by` figures of the manifest
+  target_tokens: 10000000
+  slice_shares:
+    tool: 0.45
+    recovery: 0.25
+    planning: 0.15
+    reasoning: 0.05
+    trivial: 0.05
+    language: 0.05
+  # Count-based floors for short prose/trivial slices (#27)
+  slice_min_examples:
+    trivial: 300
+    language: 300
+  # Largest share of tokens from examples with no recorded thinking (trained as reasoning effort "off").
+  # Lowered 0.50 -> 0.20 (2026-12-26): Round 2g+ now has ~15-16M high-effort Claude + Gemini 4 tokens with real
+  # thinking summaries, so keeping >=80% high-effort avoids spending half of LoRA updates on old Opus 5.5 logs
+  # that only lacked thinking because showThinkingSummaries was off.
+  # Since #80 (tool_slices_need_thinking) only prose and short answers can be trained without thinking, so this share
+  # is far from binding (2.4% of the tokens in the 2026-12-26 trial); it binds again if that rule is turned off.
+  max_off_share: 0.20
+  # Largest share of a slice target that examples with thinking may take before the others, by slice (#41). No slice is
+  # bounded (#47): `recovery: 0.5` gave 55 more error->fix->verify loops and cost 196 of 2,322 taught turns with thinking,
+  # and base Qwen4 already recovers from failed calls; what it lacks is a short thought before the action
+  high_pass_share: {}
+  # Largest share of target_tokens from one session (ADR 0001 asks for a per-session cap). 0.06, up from 0.03: seven
+  # Claude sessions with thinking were above the cap, and Claude's thinking is the first thing this set must teach.
+  # Selected taught turns with thinking 2,322 -> 2,637 (Claude 1,300 -> 1,498); the top three sessions hold 19.7%
+  # Since #80 a session has at most max_examples_per_session tool-use examples (10 x 32,768 tokens), below this cap.
+  max_session_share: 0.06
+  # One name per line; each becomes a made-up name. Git-ignored, because this repository is public
+  private_names_file: data/private_names.txt
+  # Weight of an example whose taught calls all change files or run tests is this many times higher, plus one
+  action_boost: 10
+  # Ordered complete-loop boosts (#27): edit -> verify, error -> fix -> verify, and 3+ taught steps
+  edit_verify_boost: 4.0
+  error_fix_verify_boost: 6.0
+  multistep_boost: 2.0
+  # Cap single-step (<=1 taught turn) share in tool-bearing slices (tool/recovery/planning) when multi-step exists (#27)
+  max_single_step_share: 0.25
+  # Cap examples sharing the same opening user prompt (#40). Since #80 only for examples without tools, where a repeated
+  # prompt is a repeated task; 28 antigravity sessions with different requests shared a preamble and counted as one prompt
+  max_examples_per_prompt: 5
+  # Three rules for the tool-use slices (tool, recovery, planning), applied before the selection (#80). The developer
+  # asked for a set that is small, dense and balanced; the 2026-12-26 build had 44.3M tokens, 45% of them in 7 sessions.
+  # 1. An example trained at reasoning effort "off" stays out: thinking before the action is what this set teaches
+  tool_slices_need_thinking: true
+  # 2. Least taught text (thinking, answer and calls of the taught turns) in characters per token of the example. A Claude
+  #    real-work example had a median of 0.13, an antigravity one 0.53, a benchmark one 1.0 to 2.0. This is the size
+  #    control: 0.3 gave 19.2M tokens and 210 taught turns with thinking per million, 0.5 gave 16.7M and 213
+  min_taught_chars_per_token: 0.10
+  # H6/benchmark gate: do not build v5.2 examples from Fable/Awwwards/benchmark-path sessions.
+  # Existing all_train queue contains benchmark-path turns; v5.2 build fails closed on them unless explicitly disabled.
+  exclude_benchmark: true
+  # 3. Most tool-use examples of one session, for every model; those that teach the most for their size are kept
+  max_examples_per_session: 10
+  # v5.2 per-session ceilings for curated mega sessions (session IDs from the collision-resistant fingerprint).
+  # Lines: 784/842/935/1011/1015/1018/1092/1093/1101/1134/1156/1178/1194/1204/1205/1206/1207/1208.
+  mega_examples_per_session:
+    "386642af06d2bd44": 6    # v7 784
+    "a23a428f88a3ecdd": 6    # v7 842
+    "f2062cc683e11fbd": 3    # v7 935
+    "fbaf92d1a9fb84d7": 8    # v7 1011
+    "92cf9630d354355f": 8    # v7 1015
+    "2c669662ff636a8f": 8    # v7 1018
+    "aa9136c2a7f5a9a1": 10   # v7 1092
+    "92bace1fb4b4c6b9": 10   # v7 1093
+    "84d16d67fccce5ec": 5    # v7 1101
+    "d2bc12be0b53db93": 4    # v7 1134
+    "174637a7ba6733ca": 4    # v7 1156
+    "9c9191ac3798eba7": 15   # v7 1178 (Strata merge)
+    "c231bd7ffde852a8": 3    # v7 1194
+    "3f7e21e26ddb7ce6": 20   # v7 1204 (OrionFX)
+    "12dd7f3c597fabee": 12   # v7 1205 (mip-research)
+    "234043bb911cda70": 8    # v7 1206 (mip-research continuation)
+    "a13a79e01ddd7ac9": 20   # v7 1207 (Narze redesign)
+    "5275c1d9e83e15d6": 20   # v7 1208 (Dynamic KVCache)
+  # Preview/curation floors used when a global mega quota trim (--max-selected) is applied.
+  mega_min_examples:
+    "24f38ff158e3d92f": 2    # v7 752
+    "386642af06d2bd44": 4    # v7 784
+    "a23a428f88a3ecdd": 4    # v7 842
+    "f2062cc683e11fbd": 2    # v7 935
+    "fbaf92d1a9fb84d7": 6    # v7 1011
+    "92cf9630d354355f": 5    # v7 1015
+    "2c669662ff636a8f": 6    # v7 1018
+    "0a9d2718104d4291": 5    # v7 1031
+    "aa9136c2a7f5a9a1": 6    # v7 1092
+    "92bace1fb4b4c6b9": 6    # v7 1093
+    "84d16d67fccce5ec": 3    # v7 1101
+    "9c9191ac3798eba7": 12   # v7 1178
+    "3f7e21e26ddb7ce6": 20   # v7 1204
+    "12dd7f3c597fabee": 8    # v7 1205
+    "234043bb911cda70": 5    # v7 1206
+    "a13a79e01ddd7ac9": 20   # v7 1207
+    "5275c1d9e83e15d6": 15   # v7 1208
+  # Keep-All protected frontier teachers: bypass max_session_share, the per-prompt cap and the single-step cap (still
+  # subject to max_overlap dedup). Since #80 they are under max_examples_per_session like every other model.
+  # Opus 5.5 joined on 2026-12-26 (#73): the three are the main teachers of behaviour.
+  # Its Thai prose stays out (language_policy.thai_prose_allowed_models).
+  protected_models:
+    - "claude-fable-*"
+    - "claude-opus-5-6*"
+    - "claude-opus-5-5*"
+  # Models whose thinking is taught (#86). The developer wants no reasoning from any teacher but Claude; Gemini 4 joins
+  # for language. The thinking of a turn by any other model is removed: its prose answer without tools is still taught
+  # (reasoning effort "off"), and its tool-use examples stay out of the set (`left_out.thinking_not_taught` in the
+  # manifest), whatever tool_slices_need_thinking says. Without this key every model's thinking is taught.
+  thinking_models:
+    - "claude-*"
+  # Two examples that share more than this of their first taught turn count as copies, and one is left out
+  max_overlap: 0.6
+  validation_share: 0.10
+  # Rewritten v5/v5.1 sessions were extracted strictly from v4 train (hash >= 0.10 under seed 3407), so they need
+  # their own validation holdout seed to populate v5/val.jsonl without moving the unrewritten off-mode split (#110).
+  rewritten_validation_seed: 20261228
+  seed: 3407

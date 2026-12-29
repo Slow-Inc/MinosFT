@@ -12,7 +12,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .blindness import sanitize_obj_for_blind_teacher, sanitize_text_for_blind_teacher
 from .gates import ELLIPSIS_PROGRESS_RE, PERIOD_STATUS_LINE_RE, max_narrator_prefix_run
@@ -35,7 +35,7 @@ BOOKKEEPING_OR_NOISE_TOOLS = {
     "ReadNotifications",
 }
 POLL_BASH_RE = re.compile(
-    r"\b(?:until|while)\s+[^\n]{0,200}do\s+sleep\s+\d+|\bsleep\s+\d+|^\s*echo ok\s*$",
+    r"^(?:\s*sleep\s+\d+(?:\.\d+)?\s*;?\s*)+$|\b(?:until|while)\s+[^\n]{0,200}\bdo\s+sleep\s+\d+|^\s*echo ok\s*$",
     re.IGNORECASE,
 )
 CUDA_RESEARCH_RE = re.compile(
@@ -43,6 +43,10 @@ CUDA_RESEARCH_RE = re.compile(
     re.IGNORECASE,
 )
 THAI_RE = re.compile(r"[\u0E00-\u0E7F]")
+BENCHMARK_PROMPT_RE = re.compile(
+    r"Fable 5\.2[\\/]+Benchmark[\\/]|Awwwards[- ]Benchmark|Claude-Creativity-Benchmark|STRATA - Architectural",
+    re.IGNORECASE,
+)
 FAILURE_HINT_RE = re.compile(
     r"(?:<tool_use_error>|Traceback \(most recent call last\)|Error:|Exception:|exit code:? [1-9]|FAILED\b)",
     re.IGNORECASE,
@@ -50,7 +54,31 @@ FAILURE_HINT_RE = re.compile(
 
 
 def compute_session_id(messages: list[dict[str, Any]]) -> str:
-    """Exact same 16-hex session hash used in scripts/03_filter_rebalance.py."""
+    """Exact same collision-resistant 16-hex session fingerprint used in scripts/03_filter_rebalance.py."""
+    if not messages:
+        return "0000000000000000"
+    users, assts = [], []
+    for m in messages:
+        role = m.get("role")
+        if role == "user":
+            c = m.get("content") or ""
+            if not isinstance(c, str):
+                c = json.dumps(c, ensure_ascii=False)
+            users.append(c[:4000])
+        elif role == "assistant":
+            c = m.get("content") or ""
+            if not isinstance(c, str):
+                c = json.dumps(c, ensure_ascii=False)
+            tcs = m.get("tool_calls") or []
+            assts.append((c[:1200], json.dumps(tcs, ensure_ascii=False)[:2000], len(tcs)))
+        if len(users) >= 3 and len(assts) >= 3:
+            break
+    payload = [len(messages), users[:3], assts[:3]]
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def compute_legacy_session_id(messages: list[dict[str, Any]]) -> str:
+    """The pre-v5.2 SHA-256(first user message)[:16] id used by v5/v5.1 queues and v4 split files."""
     if not messages:
         return "0000000000000000"
     first_content = messages[0].get("content") or ""
@@ -109,15 +137,59 @@ def _is_polling_or_empty_shell(tool_calls: list[dict[str, Any]]) -> bool:
             continue
         if name in ("Bash", "PowerShell", "bash", "exec_command", "shell_command", "run_command"):
             args = fn.get("arguments")
-            arg_str = json.dumps(args, ensure_ascii=False) if isinstance(args, dict) else str(args or "")
-            if arg_str.strip() and not POLL_BASH_RE.search(arg_str):
+            command = _command_text(args)
+            if command.strip() and not _is_bash_polling(command):
                 return False
         else:
             return False
     return True
 
 
-BASH_FILE_HACK_RE = re.compile(r"sed\s+-i|python\s+-c|cat\s+<<|Set-Content|Out-File", re.IGNORECASE)
+BASH_FILE_HACK_RE = re.compile(
+    r"sed\s+-i\b|cat\s+<<|Set-Content|Out-File|"
+    r"python(?:3)?\s+-c\s+[^\n]*(?:open\([^)]*['\"](?:w|a|wb|ab)|write_text\(|write_bytes\(|Path\([^)]*\)\.write(?:_text|_bytes)?\()",
+    re.IGNORECASE,
+)
+SCRATCH_PATH_RE = re.compile(
+    r"(?:^|[\s'\"=])(?:[^\s'\"=]*[\\/](?:tmp|temp|scratch|agent-work)[\\/]|"
+    r"(?:tmp|temp|scratch|agent-work)[\\/]|[^\s'\"=]*\.output\b)",
+    re.IGNORECASE,
+)
+
+
+def _command_text(args: Any) -> str:
+    """The command a shell tool was given, whether arguments are a mapping or serialized JSON."""
+    if isinstance(args, dict):
+        for key in ("command", "cmd", "script"):
+            value = args.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+        return json.dumps(args, ensure_ascii=False)
+    if isinstance(args, str):
+        stripped = args.strip()
+        if stripped.startswith("{"):
+            try:
+                parsed = json.loads(stripped)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, dict):
+                for key in ("command", "cmd", "script"):
+                    value = parsed.get(key)
+                    if isinstance(value, str) and value.strip():
+                        return value
+        return args
+    return json.dumps(args, ensure_ascii=False)
+
+
+def _is_bash_polling(args: Any) -> bool:
+    """Only a standalone sleep/wait loop is polling; a real command with a sleep prefix is work."""
+    return bool(POLL_BASH_RE.search(_command_text(args)))
+
+
+def _is_bash_file_hack(args: Any) -> bool:
+    """A repo mutation through a shell, not a probe command or a write into scratch/temp output."""
+    command = _command_text(args)
+    return bool(BASH_FILE_HACK_RE.search(command)) and not bool(SCRATCH_PATH_RE.search(command))
 
 
 def _extract_opus55_long_horizon(
@@ -134,8 +206,11 @@ def _extract_opus55_long_horizon(
     rank_by_roi: bool = False,
     source_batch: str = "v5_1_star_backfill",
     scope_label: str = "opus55_long_horizon",
+    model_matcher: Callable[[str], bool] | None = None,
+    allow_thai_prose: bool = False,
+    exclude_benchmark: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Whole-session structured-Edit selector for zero-thinking Opus 5.5 coding sessions.
+    """Whole-session structured-Edit selector for zero-thinking Opus 5.5/5.6/Fable coding sessions.
 
     Golden Rule (Zero Empty `<think></think>` Prefix Gaps):
     - Selects COMPLETE, cleanly-finished zero-think Opus 5.5 sessions (`<= 70` assistant turns)
@@ -151,11 +226,13 @@ def _extract_opus55_long_horizon(
     """
     train_s, val_s = load_v4_split_sessions(v4_dir)
     target_budget = max_turns if (max_turns is not None and max_turns > 0) else 1000
+    matches_model = model_matcher or is_opus55_model
 
     sessions_scanned = 0
     sessions_opus55 = 0
     sessions_eligible = 0
     sessions_held_out_val = 0
+    sessions_excluded_benchmark = 0
     session_bundles: list[dict[str, Any]] = []
     seen_keys: set[str] = set()
 
@@ -168,10 +245,18 @@ def _extract_opus55_long_horizon(
             rec = json.loads(line)
             meta = rec.get("metadata") or {}
             model = str(meta.get("model") or "")
-            if not is_opus55_model(model):
+            if not matches_model(model):
                 continue
             sessions_opus55 += 1
             msgs = rec.get("messages") or []
+            if exclude_benchmark:
+                user_probe = "\n".join(
+                    str(m.get("content") or "") for m in msgs[:4]
+                    if isinstance(m, dict) and m.get("role") == "user"
+                )
+                if BENCHMARK_PROMPT_RE.search(user_probe):
+                    sessions_excluded_benchmark += 1
+                    continue
             assts = [m for m in msgs if isinstance(m, dict) and m.get("role") == "assistant"]
             if not assts or len(assts) > max_session_turns:
                 continue
@@ -180,12 +265,15 @@ def _extract_opus55_long_horizon(
                 continue
 
             sid = compute_session_id(msgs)
-            if exclude_sessions and sid in exclude_sessions:
+            legacy_sid = compute_legacy_session_id(msgs)
+            if exclude_sessions and (sid in exclude_sessions or legacy_sid in exclude_sessions):
                 continue
-            if sid in val_s:
+            if sid in val_s or legacy_sid in val_s:
                 sessions_held_out_val += 1
                 continue
-            split = "v5_1_val" if _is_v51_val_session(sid) else ("train" if sid in train_s else "opus55_train")
+            split = "v5_1_val" if _is_v51_val_session(legacy_sid) else (
+                "train" if sid in train_s or legacy_sid in train_s else "opus55_train"
+            )
             if train_only and split == "v5_1_val":
                 sessions_held_out_val += 1
                 continue
@@ -194,7 +282,10 @@ def _extract_opus55_long_horizon(
             last_asst = assts[-1]
             last_tcs = [str((tc.get("function") or {}).get("name") or "") for tc in (last_asst.get("tool_calls") or []) if isinstance(tc, dict)]
             last_vis = str(last_asst.get("content") or "").strip()
-            finished = ("SubagentHandback" in last_tcs) or (len(last_vis) >= 40 and "[Request interrupted" not in last_vis)
+            finished = (
+                any(name in ("SubagentHandback", "StructuredOutput") for name in last_tcs)
+                or (len(last_vis) >= 40 and "[Request interrupted" not in last_vis)
+            )
             if not finished:
                 continue
 
@@ -236,13 +327,15 @@ def _extract_opus55_long_horizon(
                         grep_calls += 1
                     elif fn in ("Bash", "PowerShell", "bash"):
                         bash_calls += 1
-                        if BASH_FILE_HACK_RE.search(arg_str):
+                        if _is_bash_file_hack(args):
                             bash_file_hacks += 1
 
-            # Filter 2: Structured Edit discipline (no bash-heavy or sed/python-c file-hack sessions)
-            if ew_calls < 2 or edit_calls < min_edits:
+            # Filter 2: Structured Edit discipline. Narrow repo-mutating Bash calls count as
+            # mutation evidence, but a session where shell hacks outnumber structured edits is dropped.
+            mutation_evidence = ew_calls + bash_file_hacks
+            if mutation_evidence < 2 or mutation_evidence < min_edits:
                 continue
-            if bash_file_hacks >= ew_calls:
+            if bash_file_hacks > ew_calls:
                 continue
             bash_ratio = bash_calls / max(1, tot_tool_calls)
             if bash_ratio > max_bash_ratio:
@@ -256,12 +349,12 @@ def _extract_opus55_long_horizon(
                 if not isinstance(m, dict) or m.get("role") != "assistant":
                     continue
                 t_model = str(m.get("model") or model)
-                if not is_opus55_model(t_model):
+                if not matches_model(t_model):
                     continue
                 tcs = m.get("tool_calls") or []
                 vis = str(m.get("content") or "").strip()
                 # Skip turns with Thai visible prose (03 marks Opus 5.5 Thai prose failed: policy)
-                if vis and THAI_RE.search(vis):
+                if vis and THAI_RE.search(vis) and not allow_thai_prose:
                     continue
                 if tcs:
                     if _is_polling_or_empty_shell(tcs):
@@ -405,6 +498,8 @@ def _extract_opus55_long_horizon(
         "sessions_opus55": sessions_opus55,
         "sessions_eligible_whole_clean": sessions_eligible,
         "sessions_held_out_val": sessions_held_out_val,
+        "sessions_excluded_benchmark": sessions_excluded_benchmark,
+        "exclude_benchmark": exclude_benchmark,
         "selected_sessions": len(chosen_sessions),
         "selected_turns": len(selected),
         "edit_turns": sum(1 for c in selected if c["is_edit"]),
@@ -859,6 +954,7 @@ def extract_queue(
       - `all`: All eligible Opus 5.6 + Fable 5.2 thinking turns
       - `opus55_long_horizon`: Cluster-aware selective STaR backfill turns from zero-think Opus 5.5 coding sessions
       - `opus55_behavioral_roi`: High-ROI whole-session Edit + Error-Recovery backfill from remaining Opus 5.5 sessions
+      - `zerothink_target`: Zero-think Opus 5.6 / Fable 5.2 sessions queued for Stage 1/2 backfill
     """
     excluded = _load_excluded_sessions(exclude_queues)
     if scope == "opus55_long_horizon":
@@ -867,7 +963,23 @@ def extract_queue(
             v4_dir=v4_dir,
             train_only=train_only,
             max_turns=max_turns,
+            max_session_turns=200,
+            min_edits=2,
             exclude_sessions=excluded,
+        )
+    if scope == "zerothink_target":
+        return _extract_opus55_long_horizon(
+            input_jsonl=input_jsonl,
+            v4_dir=v4_dir,
+            train_only=train_only,
+            max_turns=max_turns,
+            max_session_turns=200,
+            exclude_sessions=excluded,
+            min_edits=2,
+            source_batch="v5_2_zerothink",
+            scope_label="zerothink_target",
+            model_matcher=is_target_model,
+            allow_thai_prose=True,
         )
     if scope == "opus55_behavioral_roi":
         return _extract_opus55_long_horizon(
@@ -875,7 +987,7 @@ def extract_queue(
             v4_dir=v4_dir,
             train_only=train_only,
             max_turns=max_turns or 900,
-            max_session_turns=130,
+            max_session_turns=200,
             max_bash_ratio=0.78,
             max_cuda_share=0.75,
             exclude_sessions=excluded,
@@ -904,12 +1016,13 @@ def extract_queue(
                 continue
             msgs = rec.get("messages") or []
             sid = compute_session_id(msgs)
+            legacy_sid = compute_legacy_session_id(msgs)
 
             split = "unknown"
             if train_s or val_s:
-                if sid in val_s:
+                if sid in val_s or legacy_sid in val_s:
                     split = "val"
-                elif sid in train_s:
+                elif sid in train_s or legacy_sid in train_s:
                     split = "train"
                 else:
                     split = "unused_in_v4"

@@ -2,7 +2,7 @@
 
 Implements every deterministic gate specified in the v5 PRD:
 - Substance floor (NO upper length cap)
-- Anti-copy check (word Jaccard < 0.85 against Stage 1)
+- Anti-copy check (word Jaccard < 0.95 for longer Stage 1; exact short copies <= 400 chars allowed)
 - Zero summarizer progress lines & repeated 2-word narrator prefix runs
 - Zero loops / mental code simulation (4-gram ratio, self-check markers,
   paragraph Jaccard, exact sentence repeats, brainstorming list-enumeration loop,
@@ -43,15 +43,16 @@ NARRATOR_PREFIX_RE = re.compile(
 
 # Self-check / hesitation markers (mirrors #72 with 1,000-char floor)
 SELF_CHECK_RE = re.compile(
-    r"\b(?:wait|hold on|actually,\s*let me|let me double[- ]check|let me reconsider|hmm|wait a second|on second thought)\b",
+    r"\b(?:wait\s*[,!.?—]|hold on\b|actually,\s*let me\b|let me double[- ]check\b|let me reconsider\b|hmm\b|wait a second\b|on second thought\b)",
     re.IGNORECASE,
 )
 
 # Meta / prompt-leakage tokens that must NEVER appear inside rewritten `<think>`
 META_LEAK_RE = re.compile(
-    r"\b(?:stage\s*1|key_points|above\s+reference|reference\s+rationale|brief\s+decision\s+notes|"
+    r"\b(?:stage\s*1\s+(?:reasoning|notes?|points?|reference|output|prompt|draft|text|analysis)|"
+    r"(?:above|given|original)\s+stage\s*1|key_points|above\s+reference|reference\s+rationale|brief\s+decision\s+notes|"
     r"decision\s+notes\s+above|teacher\s+model|student\s+model|rewrit(?:e|ing)\s+the\s+thinking|"
-    r"summarized\s+thinking|rubric\s+score|claude\s+code|claude)\b",
+    r"summarized\s+thinking|rubric\s+score|claude\s+code|claude(?!\s+glass\b))\b",
     re.IGNORECASE,
 )
 
@@ -65,12 +66,11 @@ PROMPT_SCAFFOLD_RE = re.compile(
     r"^[ \t]{0,3}#{2,6}[ \t]+\S|\b(?:revision required|engineering foundation|required (?:key )?points|failed review|gate failed|previous draft)\b",
     re.IGNORECASE | re.MULTILINE,
 )
-# The floor follows the length of the Stage 1 text up to here. A longer Stage 1 text does not make a complete rewrite short:
-# of 673 second attempts refused as too short, 480 were 400 characters or longer. Whether every point is there is the judge's question.
-TOO_SHORT_FLOOR_CAP = 350
+# The floor follows the length of the Stage 1 text up to here; a longer Stage 1 text does not make a complete rewrite short.
+TOO_SHORT_FLOOR_CAP = 180
 # Routine steps are where Qwen4-35B-A3B spends most of its wasted reasoning tokens (DSH logs: p90 5,687 chars
 # before a read-only call). Cap only routine action kinds; complex edits and recovery keep progressive depth.
-ROUTINE_ACTION_MAX_CHARS: dict[str, int] = {"inspect": 700, "command": 1000}
+ROUTINE_ACTION_MAX_CHARS: dict[str, int] = {"inspect": 700, "command": 2500}
 BULLET_LINE_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(.+)$")
 DISMISSAL_BULLET_RE = re.compile(r"\?\s*(?:No|Yes|Maybe|Skip|Nope|Not really)\.?\s*$", re.IGNORECASE)
 
@@ -366,18 +366,18 @@ def run_tier1_gates(
     kind = (action_kind or "").strip().lower()
 
     # 1. Substance floor (explicitly NO fixed upper length cap; supports crisp 1-2 sentence inspect turns)
-    if ref and len(ref) < 160:
-        min_chars = max(45, int(0.50 * len(ref)))
+    if ref:
+        min_chars = max(45, int(round(0.35 * len(ref))))
     else:
-        min_chars = max(80, int(0.50 * len(ref))) if ref else 80
+        min_chars = 80
     min_chars = min(min_chars, TOO_SHORT_FLOOR_CAP)
     if len(text) < min_chars:
         reasons.append(f"too_short ({len(text)} < floor {min_chars} chars)")
 
     # 2. Anti-copy check (only meaningful when stage1_reasoning is provided)
     jac = word_jaccard(text, ref) if ref else 0.0
-    if ref and jac >= 0.85:
-        reasons.append(f"verbatim_copy (word_jaccard={jac:.2f} >= 0.85)")
+    if ref and len(ref) > 400 and jac >= 0.95:
+        reasons.append(f"verbatim_copy (word_jaccard={jac:.2f} >= 0.95)")
 
     # 2b. Routine-action efficiency cap (no cap for complex edit/write or error recovery)
     cap = ROUTINE_ACTION_MAX_CHARS.get(kind)

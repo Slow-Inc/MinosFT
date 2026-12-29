@@ -868,6 +868,17 @@ def test_a_turn_of_another_model_than_the_first_says_so(tmp_path: Path):
     assert [m.get("model") for m in rec["messages"] if m["role"] == "assistant"] == [None, "claude-fable-5-2"]
 
 
+def test_claude_normalization_carries_the_source_session_uuid(tmp_path: Path):
+    """v5.2 registry joins raw transcripts by UUID; keep it on the normalized record without changing existing keys."""
+    mod = load_norm_module()
+    fp = _claude_session(tmp_path / "11111111-2222-3333-4444-555555555555.jsonl",
+                         ("claude-opus-5-5", "Look first.", "ls"))
+    [rec] = mod.normalize_claude_file(fp, load_rules(), mod.new_manifest_stats())
+    assert rec["metadata"]["source_session_uuid"] == "11111111-2222-3333-4444-555555555555"
+    assert {"source", "model", "model_weight", "has_recovery", "parallel_tool_calls",
+            "has_thai_prose", "thinking_tier", "training_use"} <= set(rec["metadata"])
+
+
 def test_a_turn_that_quotes_cjk_keeps_its_call_and_its_result(tmp_path: Path):
     mod = load_norm_module()
     fp = _claude_session(tmp_path / "s.jsonl", ("claude-fable-5-2", "The sign reads ホテル.", "make sign"), ("claude-fable-5-2", "Check it.", "make check"))

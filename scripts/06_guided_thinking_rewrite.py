@@ -411,7 +411,7 @@ def build_parser() -> argparse.ArgumentParser:
     pe = sub.add_parser("extract", help="Extract deduplicated target turns into queue.jsonl")
     pe.add_argument("--input", required=True, help="Normalized sessions JSONL (e.g. data/interim/full_normalized_v7_translated.jsonl)")
     pe.add_argument("--out-dir", required=True, help="Output directory for queue.jsonl and run state")
-    pe.add_argument("--scope", choices=("pilot30", "tier_a", "all", "opus55_long_horizon", "opus55_behavioral_roi"), default="pilot30")
+    pe.add_argument("--scope", choices=("pilot30", "tier_a", "all", "opus55_long_horizon", "opus55_behavioral_roi", "zerothink_target"), default="pilot30")
     pe.add_argument("--v4-dir", default="data/processed_r2g_v4", help="Processed v4 dir for train/val split guard")
     pe.add_argument("--include-val", action="store_true", help="Include val sessions (never enabled for pilot30)")
     pe.add_argument("--max-turns", type=int, default=None)

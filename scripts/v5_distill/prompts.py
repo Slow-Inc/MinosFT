@@ -176,7 +176,7 @@ ACTION_KIND_HINTS: dict[str, str] = {
     ),
     "command": (
         "Action type at this step: COMMAND EXECUTION. Keep it concise (1-2 sentences, target <= 450 chars, hard "
-        "ceiling 1,000): state clearly what hypothesis, build, or verification check this exact command tests "
+        "ceiling 2,500): state clearly what hypothesis, build, or verification check this exact command tests "
         "based strictly on prior state, then STOP."
     ),
     "reply": (
@@ -540,7 +540,7 @@ EFFICIENCY_HINTS: dict[str, str] = {
     ),
     "command": (
         "Efficiency target: routine command. Write at most 2 sentences (target <= 450 characters, hard ceiling "
-        "1,000) stating what this command tests or verifies and why, then stop."
+        "2,500) stating what this command tests or verifies and why, then stop."
     ),
     "reply": (
         "Efficiency target: direct reply. State only the verified outcome the reply reports and stop."
@@ -630,7 +630,7 @@ JUDGE_SYSTEM_PROMPT = (
     "on the reference foundation AND the trace is as short as the action allows; when two traces cover the "
     "same points, the shorter, action-first one scores higher. Deduct immediately for roundabout/verbose prose "
     "that adds no new signal, for reciting the task history or checklist, and for over-explaining a routine "
-    "inspection or command (roughly more than 700/1,000 characters respectively) once the next action is clear.\n\n"
+    "inspection or command (roughly more than 700/2,500 characters respectively) once the next action is clear.\n\n"
     "EFFICIENCY IS PART OF QUALITY: the author of this trace runs on a short-budget agent (Qwen4-35B-A3B) whose "
     "known failure is spraying tokens and circling instead of acting. Reward a trace that reaches the action in "
     "the fewest tokens that still justify it; a short trace with complete premise_coverage must not be failed for "

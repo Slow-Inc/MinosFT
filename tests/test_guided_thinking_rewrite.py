@@ -312,7 +312,10 @@ def test_tier1_allows_valuable_longer_extension_without_upper_cap():
 def test_tier1_catches_verbatim_copy_code_blocks_progress_lines_and_meta_leaks():
     stage1 = (
         "The parser drops the last row when EOF has no newline, so I will read parser.py first "
-        "to confirm the exact slice condition before patching."
+        "to confirm the exact slice condition before patching. After that I will run the focused "
+        "parser tests, inspect any failure output, and only then adjust the loop boundary. The "
+        "change must preserve the existing empty-input behavior and the trailing-delimiter path, "
+        "so I will compare both fixtures before and after the edit and keep the fix narrowly scoped."
     )
     # Verbatim copy
     assert not run_tier1_gates(stage1, stage1).passed
@@ -636,7 +639,8 @@ def test_full_autonomous_pipeline_retry_dpo_lang_review_calibration_resume_and_a
     out_norm = tmp_path / "full_normalized_v8_guided.jsonl"
     app_stats = apply_accepted_rewrites(input_jsonl=inp, accepted_jsonl=out_dir / "accepted.jsonl", output_jsonl=out_norm)
     assert app_stats == {"sessions_total": 2, "sessions_modified": 1, "turns_replaced": 2, "turns_backfilled": 0,
-                         "rewrites_naming_sanitised_names": 0, "rewrites_unapplied": 0, "rewrites_applied_twice": 0}
+                         "rewrites_naming_sanitised_names": 0, "rewrites_unapplied": 0, "rewrites_applied_twice": 0,
+                         "legacy_matches": 0}
     rebuilt = [json.loads(l) for l in out_norm.read_text(encoding="utf-8").splitlines() if l.strip()]
     assert rebuilt[0]["messages"][0] == sessions[0]["messages"][0]
     assert rebuilt[0]["messages"][1]["tool_calls"] == sessions[0]["messages"][1]["tool_calls"]
@@ -1346,7 +1350,50 @@ def test_tier1_floor_stops_growing_with_a_long_reference():
                     ("alpha", "bravo", "charlie", "delta", "echo", "foxtrot"))
     assert 400 < len(cand) < 0.5 * len(ref)
     assert not any(r.startswith("too_short") for r in run_tier1_gates(cand, ref).reasons)
-    assert any(r.startswith("too_short") for r in run_tier1_gates(cand[:200], ref).reasons)
+    assert any(r.startswith("too_short") for r in run_tier1_gates(cand[:170], ref).reasons)
+    assert not any(r.startswith("too_short") for r in run_tier1_gates(cand[:200], ref).reasons)
+
+
+def test_tier1_v52_short_exact_copy_is_allowed_but_long_copied_text_is_not():
+    short = "Read parser.py to confirm the header before editing."
+    assert run_tier1_gates(short, short).passed
+    long_ref = (
+        "The parser drops the last row when EOF has no newline, so I will read parser.py first "
+        "to confirm the exact slice condition before patching. After that I will run the focused "
+        "parser tests, inspect any failure output, and only then adjust the loop boundary. The "
+        "change must preserve the existing empty-input behavior and the trailing-delimiter path, "
+        "so I will compare both fixtures before and after the edit and keep the fix narrowly scoped."
+    )
+    assert len(long_ref) > 400
+    assert not run_tier1_gates(long_ref, long_ref).passed
+
+
+def test_tier1_v52_self_check_requires_hesitation_syntax_not_the_noun_wait():
+    noun_wait = (
+        "The network-idle wait lets the worker drain its queue before the retry begins. "
+        "A second wait covers the uploader while it flushes pending chunks. "
+        "The scheduler records each wait so the supervisor can see the idle interval. "
+        "Finally, the idle wait ends when the socket reports ready again."
+    )
+    res = run_tier1_gates(noun_wait, "Check the network-idle wait in the worker and verify the retry path.")
+    assert res.passed, res.reasons
+    hesitation = noun_wait + " Wait! The first socket is still open."
+    assert any(r.startswith("excessive_self_check_markers") for r in run_tier1_gates(hesitation, "x").reasons) is False
+    repeated = " ".join(["Wait, I should check that."] * 4) + " " + noun_wait
+    assert any(r.startswith("excessive_self_check_markers") for r in run_tier1_gates(repeated, "x").reasons)
+
+
+def test_tier1_v52_meta_leak_allows_claude_glass_and_stage_1_as_a_process_phase():
+    glass = (
+        "The landscape study references a Claude glass, the dark convex mirror painters used to "
+        "check tonal values, before I adjust the color tokens for the gallery panel."
+    )
+    assert run_tier1_gates(glass, "Check the gallery color tokens against the reference.").passed
+    process = (
+        "We are in stage 1 of the build pipeline, so I will run the parser tests before changing "
+        "the boundary condition and then verify the build."
+    )
+    assert run_tier1_gates(process, "Run parser tests before changing the boundary condition.").passed
 
 
 def test_verify_refuses_outputs_that_belong_to_another_folder(tmp_path: Path):
@@ -1389,7 +1436,7 @@ def test_a_retry_record_survives_an_interrupted_verification(tmp_path: Path):
 
 
 def test_a_dpo_pair_needs_a_draft_that_was_really_rejected(tmp_path: Path):
-    """A copy of the Stage 1 text and a draft the judge gave 9 are no negatives (docstring: rejected < 7)."""
+    """A judge-9 draft is no negative. Under v5.2 a short exact Stage 1 copy passes the gates, so it is accepted here."""
     inp, out_dir, queue, cfg = _verify_folder(tmp_path)
 
     def judge(call: dict[str, Any]) -> str:
@@ -1402,7 +1449,7 @@ def test_a_dpo_pair_needs_a_draft_that_was_really_rejected(tmp_path: Path):
                      {"turn_key": queue[0]["turn_key"], "attempt": 1, "base_think": REF_1},
                      {"turn_key": queue[1]["turn_key"], "attempt": 1, "base_think": "The margins look slightly off around the hero heading in the preview, so the stylesheet is next."})
     run = verify_stage2_batch(input_jsonl=inp, out_dir=out_dir, stage2_outputs_jsonl=first, judge_provider=provider, config=cfg)
-    assert run["accepted"] == 0 and run["stage3_batch_run"]["queued_for_retry"] == 2
+    assert run["accepted"] == 1 and run["stage3_batch_run"]["queued_for_retry"] == 1
     second = _outputs(tmp_path / "att2.jsonl",
                       {"turn_key": queue[0]["turn_key"], "attempt": 2, "base_think": GOOD_1},
                       {"turn_key": queue[1]["turn_key"], "attempt": 2, "base_think": GOOD_2})
@@ -1563,15 +1610,21 @@ def test_tier1_caps_overlong_reasoning_for_routine_actions_only():
     ref = "Read index.html to check the current heading markup before editing it."
     long_think = _unique_routine_text()
     assert len(long_think) > 700
+    very_long = long_think + "\n\n" + "\n\n".join(
+        f"Checking module {i} shows handler {i} keeps its own queue state while worker {i} drains batch {i} through the scheduler."
+        for i in range(30)
+    )
+    assert len(very_long) > 2500
 
-    inspect = run_tier1_gates(long_think, ref, expected_lang="en", action_kind="inspect")
+    inspect = run_tier1_gates(very_long, ref, expected_lang="en", action_kind="inspect")
     assert not inspect.passed
     assert any(r.startswith("overlong_for_routine_action") for r in inspect.reasons), inspect.reasons
     assert inspect.metrics["routine_cap_chars"] == 700
 
-    command = run_tier1_gates(long_think, ref, expected_lang="en", action_kind="command")
+    command = run_tier1_gates(very_long, ref, expected_lang="en", action_kind="command")
     assert not command.passed
     assert any(r.startswith("overlong_for_routine_action") for r in command.reasons), command.reasons
+    assert command.metrics["routine_cap_chars"] == 2500
 
     # Complex edits and error recovery keep progressive depth with no routine cap.
     edit = run_tier1_gates(long_think, ref, expected_lang="en", action_kind="edit_write")
@@ -1606,6 +1659,13 @@ def test_stage_prompts_require_decision_first_concision_and_action_kind_budget()
     # Without an action kind the prompts still carry the general decision-first rule.
     _, plain_user = build_stage1_messages("history", "action", "notes", "en")
     assert "Stop once the next action is justified" in plain_user
+    _, stage1_cmd = build_stage1_messages(
+        "history", "Tool Calls:\nBash({'command': 'npm test'})", "notes", "en", action_kind="command")
+    assert "hard ceiling 2,500" in stage1_cmd
+    _, stage2_cmd = build_stage2_messages(
+        "history", "Tool Calls:\nBash({'command': 'npm test'})", "Run the suite and inspect the failure.",
+        ["Bash npm test"], "en", action_kind="command")
+    assert "hard ceiling 2,500" in stage2_cmd
 
 
 def test_opus55_behavioral_roi_ranks_by_edit_recovery_density_and_excludes_existing_queue(tmp_path):
@@ -1676,3 +1736,149 @@ def test_opus55_behavioral_roi_ranks_by_edit_recovery_density_and_excludes_exist
     assert compute_session_id(s_excl["messages"]) not in all_sids
     assert compute_session_id(s_low["messages"]) not in all_sids
     assert stats_all["selected_sessions"] == 2
+
+
+def test_v5_2_extractor_narrows_bash_hacks_and_uses_mutation_evidence(tmp_path: Path):
+    from scripts.v5_distill import extractor as ex
+
+    # A plain python probe is not a file-write hack; sed on a scratch path is not a repo mutation.
+    assert ex._is_bash_file_hack('python -c "import sys; print(sys.version)"') is False
+    assert ex._is_bash_file_hack("sed -i 's/a/b/' /tmp/scratch.txt") is False
+    assert ex._is_bash_file_hack("sed -i 's/a/b/' src/parser.py") is True
+    assert ex._is_bash_polling('{"command": "sleep 5 && npm test"}') is False
+    assert ex._is_bash_polling('{"command": "sleep 5"}') is True
+    assert ex._is_bash_polling('{"command": "while [ ! -f out ]; do sleep 2; done"}') is True
+
+    def tool(i: int, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"role": "assistant", "reasoning_content": "", "content": "",
+                "tool_calls": [{"id": f"c{i}", "type": "function",
+                                "function": {"name": name, "arguments": args}}]}
+
+    def result(i: int, text: str = "ok") -> dict[str, Any]:
+        return {"role": "tool", "tool_call_id": f"c{i}", "content": text}
+
+    # Session A: two real edits plus two harmless python probes. Old BASH_FILE_HACK_RE counted the
+    # probes as hacks and rejected the whole session (bash_file_hacks >= ew_calls).
+    a = {"metadata": {"source": "claude", "model": "claude-opus-5-5"}, "messages": [
+        {"role": "user", "content": "Fix the parser bug in src/parser.py and run checks."},
+        tool(1, "Read", {"file_path": "src/parser.py"}), result(1, "def parse(x): return x"),
+        tool(2, "Bash", {"command": 'python -c "import sys; print(sys.version)"'}), result(2, "3.11"),
+        tool(3, "Edit", {"file_path": "src/parser.py", "old_string": "x", "new_string": "y"}), result(3),
+        tool(4, "Bash", {"command": 'python -c "print(123)"'}), result(4, "123"),
+        tool(5, "Edit", {"file_path": "src/parser.py", "old_string": "y", "new_string": "z"}), result(5),
+        {"role": "assistant", "reasoning_content": "", "content": "The parser fix is complete and all checks pass cleanly."},
+    ]}
+
+    # Session B: one Edit + one sed mutation satisfies min_edits=2 when Bash mutations count as
+    # edit evidence; StructuredOutput is a valid clean finish.
+    b = {"metadata": {"source": "claude", "model": "claude-opus-5-5"}, "messages": [
+        {"role": "user", "content": "Repair the route handler in src/app.py and format it."},
+        tool(6, "Read", {"file_path": "src/app.py"}), result(6, "handler"),
+        tool(7, "Edit", {"file_path": "src/app.py", "old_string": "a", "new_string": "b"}), result(7),
+        tool(8, "Bash", {"command": "sed -i 's/b/c/' src/app.py"}), result(8),
+        tool(9, "StructuredOutput", {"result": "done"}), result(9),
+    ]}
+
+    inp = tmp_path / "norm.jsonl"
+    inp.write_text("\n".join(json.dumps(s) for s in (a, b)) + "\n", encoding="utf-8")
+    q, stats = extract_queue(input_jsonl=inp, scope="opus55_long_horizon", v4_dir=None, train_only=False)
+    assert stats["selected_sessions"] == 2, stats
+    assert {x["session_id"] for x in q} == {compute_session_id(a["messages"]), compute_session_id(b["messages"])}
+
+
+def test_v5_2_zerothink_target_scope_selects_opus56_and_fable(tmp_path: Path):
+    """Zero-think Opus 5.6/Fable sessions need Stage 1/2 backfill instead of being dropped by the thinking-only extractor."""
+    def tool(i: int, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"role": "assistant", "reasoning_content": "", "content": "",
+                "tool_calls": [{"id": f"c{i}", "type": "function",
+                                "function": {"name": name, "arguments": args}}]}
+
+    def result(i: int) -> dict[str, Any]:
+        return {"role": "tool", "tool_call_id": f"c{i}", "content": "ok"}
+
+    sessions = []
+    for model, prompt in (("claude-opus-5-6", "Fix the parser in src/parser.py and verify."),
+                          ("claude-fable-5-2", "Repair the route in src/app.py and verify.")):
+        sessions.append({"metadata": {"source": "claude", "model": model}, "messages": [
+            {"role": "user", "content": prompt},
+            tool(1, "Read", {"file_path": "src/parser.py"}), result(1),
+            tool(2, "Edit", {"file_path": "src/parser.py", "old_string": "a", "new_string": "b"}), result(2),
+            tool(3, "Edit", {"file_path": "src/parser.py", "old_string": "b", "new_string": "c"}), result(3),
+            {"role": "assistant", "reasoning_content": "", "content": "The fix is complete and the checks pass cleanly."},
+        ]})
+    benchmark = {"metadata": {"source": "claude", "model": "claude-fable-5-2"}, "messages": [
+        {"role": "user", "content": "In `<REPO>/Fable 5.2\\Benchmark\\f05 - Cron Parser`, implement the parser."},
+        tool(1, "Read", {"file_path": "src/parser.py"}), result(1),
+        tool(2, "Edit", {"file_path": "src/parser.py", "old_string": "a", "new_string": "b"}), result(2),
+        tool(3, "Edit", {"file_path": "src/parser.py", "old_string": "b", "new_string": "c"}), result(3),
+        {"role": "assistant", "reasoning_content": "", "content": "The parser is complete and the checks pass cleanly."},
+    ]}
+    inp = tmp_path / "zerothink_target.jsonl"
+    inp.write_text("\n".join(json.dumps(s) for s in sessions + [benchmark]) + "\n", encoding="utf-8")
+    q, stats = extract_queue(input_jsonl=inp, scope="zerothink_target", v4_dir=None, train_only=False)
+    assert stats["scope"] == "zerothink_target"
+    assert stats["selected_sessions"] == 2, stats
+    assert stats["sessions_excluded_benchmark"] == 1
+    assert {x["session_id"] for x in q} == {compute_session_id(s["messages"]) for s in sessions}
+    assert all(x["source_batch"] == "v5_2_zerothink" for x in q)
+
+
+def test_v5_2_apply_accepts_legacy_turn_keys_from_v5_and_v51_queues(tmp_path: Path):
+    from scripts.v5_distill.extractor import compute_legacy_session_id, compute_session_id, make_turn_key
+    rec = {
+        "metadata": {"source": "claude", "model": "claude-opus-5-6"},
+        "messages": [
+            {"role": "user", "content": "Fix the parser header and verify the failing test."},
+            {"role": "assistant", "reasoning_content": "old thought one", "content": "", "tool_calls": [
+                {"id": "a", "type": "function", "function": {"name": "Read", "arguments": json.dumps({"path": "parser.py"})}}]},
+            {"role": "tool", "tool_call_id": "a", "content": "header"},
+            {"role": "assistant", "reasoning_content": "old thought two", "content": "done", "tool_calls": []},
+        ],
+    }
+    legacy = compute_legacy_session_id(rec["messages"])
+    assert legacy != compute_session_id(rec["messages"])
+    inp = tmp_path / "legacy_sess.jsonl"
+    inp.write_text(json.dumps(rec) + "\n", encoding="utf-8")
+    accepted = _outputs(tmp_path / "legacy_accepted.jsonl", {
+        "turn_key": make_turn_key(legacy, 1, "old thought one"),
+        "final_think": "The parser header is understood, so I will fix and verify the failing test.",
+        "score": 10,
+    })
+    out = tmp_path / "legacy_applied.jsonl"
+    stats = apply_accepted_rewrites(input_jsonl=inp, accepted_jsonl=accepted, output_jsonl=out)
+    assert (stats["turns_replaced"], stats["legacy_matches"], stats["rewrites_unapplied"]) == (1, 1, 0)
+    assert _rows(out)[0]["messages"][1]["reasoning_content"].startswith("The parser header is understood")
+
+
+def test_v5_2_extractor_exclusion_and_v4_split_guards_accept_legacy_ids(tmp_path: Path):
+    from scripts.v5_distill.extractor import compute_legacy_session_id, compute_session_id
+    def tool(i: int, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"role": "assistant", "reasoning_content": "", "content": "",
+                "tool_calls": [{"id": f"c{i}", "type": "function",
+                                "function": {"name": name, "arguments": args}}]}
+
+    def result(i: int) -> dict[str, Any]:
+        return {"role": "tool", "tool_call_id": f"c{i}", "content": "ok"}
+
+    rec = {"metadata": {"source": "claude", "model": "claude-opus-5-5"}, "messages": [
+        {"role": "user", "content": "Repair the parser bug in src/parser.py and run checks."},
+        tool(1, "Read", {"file_path": "src/parser.py"}), result(1),
+        tool(2, "Edit", {"file_path": "src/parser.py", "old_string": "a", "new_string": "b"}), result(2),
+        tool(3, "Edit", {"file_path": "src/parser.py", "old_string": "b", "new_string": "c"}), result(3),
+        {"role": "assistant", "reasoning_content": "", "content": "The parser repair is complete and all checks pass cleanly."},
+    ]}
+    legacy = compute_legacy_session_id(rec["messages"])
+    assert legacy != compute_session_id(rec["messages"])
+    inp = tmp_path / "legacy_extract.jsonl"
+    inp.write_text(json.dumps(rec) + "\n", encoding="utf-8")
+    excl = tmp_path / "legacy_queue.jsonl"
+    excl.write_text(json.dumps({"session_id": legacy}) + "\n", encoding="utf-8")
+    q, stats = extract_queue(input_jsonl=inp, scope="opus55_long_horizon", v4_dir=None, train_only=False,
+                             exclude_queues=[excl])
+    assert stats["selected_sessions"] == 0 and not q
+    v4 = tmp_path / "v4"
+    v4.mkdir()
+    (v4 / "train.jsonl").write_text("", encoding="utf-8")
+    (v4 / "val.jsonl").write_text(json.dumps({"metadata": {"session": legacy}}) + "\n", encoding="utf-8")
+    q2, stats2 = extract_queue(input_jsonl=inp, scope="opus55_long_horizon", v4_dir=v4, train_only=True)
+    assert stats2["selected_sessions"] == 0 and not q2

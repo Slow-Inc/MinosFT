@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from .blindness import SANITIZE_RULES, BlindnessViolationError, assert_teacher_blind, find_blindness_leaks
-from .extractor import build_causal_turn_context, compute_session_id, make_turn_key
+from .extractor import build_causal_turn_context, compute_legacy_session_id, compute_session_id, make_turn_key
 from .gates import detect_unexpected_scripts, detect_unseen_symbols, run_tier1_gates
 from .prompts import (
     HINDSIGHT_AUDIT_SCHEMA,
@@ -1252,7 +1252,10 @@ def apply_accepted_rewrites(
             if tkey not in rewrites and fb:
                 rewrites[tkey] = {"think": fb, "score": 7, "sft_weight": 0.5, "source": "stage1_fallback"}
 
-    stats = {"sessions_total": 0, "sessions_modified": 0, "turns_replaced": 0, "turns_backfilled": 0, "rewrites_naming_sanitised_names": 0}
+    stats = {
+        "sessions_total": 0, "sessions_modified": 0, "turns_replaced": 0, "turns_backfilled": 0,
+        "rewrites_naming_sanitised_names": 0, "legacy_matches": 0,
+    }
     matched: Counter[str] = Counter()
     output_jsonl.parent.mkdir(parents=True, exist_ok=True)
     with input_jsonl.open("r", encoding="utf-8", errors="replace") as fin, output_jsonl.open("w", encoding="utf-8") as fout:
@@ -1264,6 +1267,7 @@ def apply_accepted_rewrites(
             rec = json.loads(raw)
             msgs = rec.get("messages") or []
             sid = compute_session_id(msgs)
+            legacy_sid = compute_legacy_session_id(msgs)
             changed = False
             real_text = json.dumps(msgs, ensure_ascii=False)
             new_msgs = []
@@ -1271,9 +1275,13 @@ def apply_accepted_rewrites(
                 if isinstance(m, dict) and m.get("role") == "assistant":
                     orig_rc = str(m.get("reasoning_content") or "").strip()
                     tkey = make_turn_key(sid, m_idx, orig_rc)
-                    rw = rewrites.get(tkey)
-                    if rw is not None:
-                        matched[tkey] += 1
+                    legacy_tkey = make_turn_key(legacy_sid, m_idx, orig_rc)
+                    used_key = tkey if tkey in rewrites else (legacy_tkey if legacy_tkey in rewrites else None)
+                    rw = rewrites.get(used_key) if used_key is not None else None
+                    if used_key is not None and rw is not None:
+                        matched[used_key] += 1
+                        if used_key == legacy_tkey and legacy_tkey != tkey:
+                            stats["legacy_matches"] += 1
                     if rw is not None and any(n in rw["think"] and n not in real_text for n in SANITISED_NAMES):
                         stats["rewrites_naming_sanitised_names"] += 1  # the turn keeps the thinking it had
                     elif rw is not None:
