@@ -6,6 +6,8 @@ LoRA SFT / Post-Training (และ conditional Stage 2 DPO/ORPO) pipeline ส�
 
 > **ที่มาของชื่อ:** อ้างอิงจาก **Minos** ในตำนานกรีก (ผู้พิพากษาชี้ขาดและเจ้าแห่งเขาวงกต) สะท้อนเป้าหมายสองอย่างของโปรเจกต์คือ *ตัดสินผลจากหลักฐานจริงที่ Tool คืนกลับมา* และ *พาโมเดลออกจากเขาวงกตของการคิดวน*
 
+> **Canonical update (2026-12-29) — [Adaptive Thinking Tier Policy](docs/research/adaptive-thinking-tier-policy.md):** the fixed-model 3-tier mapping in §1 below is superseded in part. Tier is task-demand **T0–T3 per assistant turn** (task + prompt + context); **effort is a ceiling/trigger**, so easy tasks stay short even at High/xHigh; no teacher model is fixed to a Tier. Benchmark logs are training data for work behavior and weak areas (not held-out eval); `swe_behavior` and `taste_frontend_3d` use separate primary quotas. Detailed rules live only in the canonical report.
+
 ---
 
 ## 1. เป้าหมายหลัก 5 ข้อ (5 Core Goals)

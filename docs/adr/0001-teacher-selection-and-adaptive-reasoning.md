@@ -1,6 +1,6 @@
 # ADR 0001: Teacher Selection, Progressive Reasoning Filter, and Two-Stage Training Strategy
 
-- **Status:** Accepted (pre-4 Gemini exclusion and Gemini 4 tier order amended by [ADR 0002](0002-pre4-gemini-language-only.md))
+- **Status:** Accepted (pre-4 Gemini exclusion and Gemini 4 tier order amended by [ADR 0002](0002-pre4-gemini-language-only.md); fixed-model adaptive Tier mapping superseded in part by [Adaptive Thinking Tier Policy](../research/adaptive-thinking-tier-policy.md), 2026-12-29)
 - **Date:** 2026-12-22
 - **Area:** Data Curation, Model Architecture & Training Pipeline
 - **Related artifacts:** `configs/filter_rules.yaml`, `scripts/01_audit_logs.py`, `docs/audit_report.md`, `PRODUCT.md`, `docs/superpowers/plans/2026-12-22-minosft-master-plan.md`
@@ -26,6 +26,7 @@ MinosFT optimizes and evaluates `Qwen4-35B-A3B` against five non-negotiable goal
 
 1. **Tool-first & iterative execution + parallel tool batching:** Invoke real tools (`write -> observe -> edit -> verify`) instead of simulating execution in `<think>`, and batch independent tool calls (`len(tool_calls) >= 2`) in a single turn.
 2. **Adaptive Reasoning (3-tier calibration):**
+   > **Superseded in part (2026-12-29):** fixed-model Tier mapping and absolute chat-length calibration here are historical; the current policy is [Adaptive Thinking Tier Policy](../research/adaptive-thinking-tier-policy.md) — task-demand **T0–T3 per assistant turn**, dynamic escalation/de-escalation, **effort as a ceiling/trigger** (easy work stays short even at High/xHigh), no fixed teacher per Tier, and evidence-derived envelopes rather than a single global length target.
    - **Tier 1 — Trivial prompts** (e.g., `"สวัสดี"`, short factual/acknowledgment turns): empty or `< 50` chars `<think>`.
    - **Tier 2 — Routine tool calls:** concise `100–600` chars `<think>` stating intent and emitting the tool call.
    - **Tier 3 — Complex planning / architecture:** unrestricted progressive planning depth (`max_thinking_chars: null`) with zero redundant self-check loops.

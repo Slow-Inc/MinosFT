@@ -184,6 +184,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
         train_only=not args.include_val,
         max_turns=args.max_turns,
         exclude_queues=[Path(p) for p in (args.exclude_queue or [])],
+        exclude_benchmark=args.exclude_benchmark,
     )
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -416,6 +417,10 @@ def build_parser() -> argparse.ArgumentParser:
     pe.add_argument("--include-val", action="store_true", help="Include val sessions (never enabled for pilot30)")
     pe.add_argument("--max-turns", type=int, default=None)
     pe.add_argument("--exclude-queue", action="append", default=[], help="Existing queue.jsonl whose session_ids are excluded")
+    pe.add_argument(
+        "--exclude-benchmark", action="store_true",
+        help="Exclude benchmark-path sessions (eval/analysis only; training includes benchmark logs by default)",
+    )
     pe.set_defaults(func=cmd_extract)
 
     pv = sub.add_parser("verify-blindness", help="Verify 0 forbidden identity leaks across 100%% of queued Stage 1 payloads")

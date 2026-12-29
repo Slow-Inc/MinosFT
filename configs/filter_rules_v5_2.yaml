@@ -309,9 +309,11 @@ examples:
   #    real-work example had a median of 0.13, an antigravity one 0.53, a benchmark one 1.0 to 2.0. This is the size
   #    control: 0.3 gave 19.2M tokens and 210 taught turns with thinking per million, 0.5 gave 16.7M and 213
   min_taught_chars_per_token: 0.10
-  # H6/benchmark gate: do not build v5.2 examples from Fable/Awwwards/benchmark-path sessions.
-  # Existing all_train queue contains benchmark-path turns; v5.2 build fails closed on them unless explicitly disabled.
-  exclude_benchmark: true
+  # Adaptive Thinking Tier Policy (2026-12-29): benchmark logs are training data
+  # for work behavior, Frontend/3D/Taste, and weak areas. Evaluation uses new
+  # external held-out suites, not these benchmark logs. Keep this option for
+  # eval-only/filtered analysis runs; training default is false.
+  exclude_benchmark: false
   # 3. Most tool-use examples of one session, for every model; those that teach the most for their size are kept
   max_examples_per_session: 10
   # v5.2 per-session ceilings for curated mega sessions (session IDs from the collision-resistant fingerprint).
