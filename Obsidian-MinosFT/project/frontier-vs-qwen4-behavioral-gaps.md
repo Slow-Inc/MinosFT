@@ -1,25 +1,27 @@
 ---
 name: frontier-vs-qwen4-behavioral-gaps
 type: project
-description: 2026-12-28 empirical cross-Frontier behavioral invariants across 3 families (Claude + Gemini 4 + Codex/GPT ref) for both SWE and General Style vs Base Qwen4-35B-A3B, plus A/B proof that unteach_bash_file_writes destroyed 45.8% of v5.
+description: 2026-12-28 Claude-referenced behavioral invariants (Gemini 4 + Codex/GPT are comparison references only) for both SWE and General Style vs Base Qwen4-35B-A3B, plus A/B proof that unteach_bash_file_writes destroyed 45.8% of v5.
 ---
 
-# Frontier Behavioral Invariants (SWE + General Style) vs Base Qwen4-35B-A3B (2026-12-28)
+# Claude-Referenced Behavioral Invariants (SWE + General Style) vs Base Qwen4-35B-A3B (2026-12-28)
 
 Empirical synthesis across **3 Frontier families** — **Claude** (`Opus 5.6`, `Fable 5.2`, `Opus 5.5`, `Sonnet`, 58,513 turns), **Gemini 4** (`Neon/Argon`, 3,615 turns) in `data/interim/full_normalized_v7_translated.jsonl`, and **Codex / GPT-5.x** (426 sessions / 355 final replies in `data/interim/full_normalized_v3.jsonl` as read-only reference) — compared directly against **Base `Qwen4-35B-A3B`** (`data/analysis/qwen4_logs/`, 10 DSH sessions / 661 steps / 974 tool calls) and official/Artificial Analysis benchmarks.
 
-> **Why this generalizes without overfitting:** All **25 habits** below (16 SWE Execution + 4 Shell/Tool Craft + 5 General Style) are **domain-agnostic execution & communication invariants** verified across **3 Frontier families** (`Claude` + `Gemini 4` + `Codex/GPT-5.x` ref) regardless of repo or programming language. Training `Qwen4-35B-A3B` on these habits upgrades its universal SWE + daily-use policy without memorizing specific repos.
+> **Why this generalizes without overfitting:** This note covers 25 habits (16 SWE Execution + 4 Shell/Tool Craft + 5 General Style), all **Claude-referenced** execution & communication targets; `Gemini 4` and `Codex/GPT-5.x` are comparison references only — never behavioral teachers or target averages. Fable 5.2 and Opus 5.6 also supply language/explanatory prose (coding/tradeoffs). The canonical reconciled 28-row table is `docs/research/frontier-vs-qwen4-behavioral-taxonomy.md`. Training `Qwen4-35B-A3B` on these habits is intended to upgrade its SWE + daily-use policy without memorizing specific repos.
 
 **Related:**
+- **Canonical Master Comparison Table (reconciled 1–28 + `B1–B23` map + Negative Evidence):** `docs/research/frontier-vs-qwen4-behavioral-taxonomy.md`
 - Audit brief for Deepseek subagent deep-dive: `docs/reports/2026-12-28-claude-vs-qwen4-behavioral-audit-brief.md`
+- Deepseek 8-subagent audit report: `docs/reports/2026-12-28-claude-vs-qwen4-behavioral-audit-report.md`
 - Efficiency policy: [[project/qwen4-efficiency-dataset-policy]]
 - North star: [[project/sharp-progressive-reasoning]]
 
 ---
 
-## 1. Ten Universal Frontier Invariants Where Base Qwen4-35B-A3B Does the Opposite
+## 1. Ten Claude-Referenced Invariants Where Base Qwen4-35B-A3B Does the Opposite
 
-| # | Universal Frontier Habit (Claude + Gemini 4) | Base `Qwen4-35B-A3B` (Measured Opposite / Gap) | Measured Cost / SWE Impact |
+| # | Claude-Referenced Habit | Base `Qwen4-35B-A3B` (Measured Opposite / Gap) | Measured Cost / SWE Impact |
 |---|---|---|---|
 | **1** | **Explore-Before-Plan:** Turn-1 immediate action **97–100%**; Turn-1 inspect-first **94.3–96.4%**; inspect before 1st edit **71.0–100.0%** | **Plan-Before-Look:** **9/10 sessions** did zero `read`/`grep` before 1st `write` (**10%**); Turn 1–2 burned **19.6k–137k thinking chars** (`JP2 137k`, `Frontend 136k`, `VP3 114k`, `Nocturne 19.6k`) | Wrong initial assumptions, 30–50k wasted output tokens before touching real files |
 | **2** | **Measure, Don't Simulate:** `?`/1k think = **0.00–0.02**; conjecture/1k = **0.01–0.11**; **61–66%** of Claude `cat <<'EOF'`/redirect are `/tmp` probe scripts | **Mental Simulation:** `?`/1k think = **2.99** (**150–300× higher**); conjecture/1k = **0.75** (**7–75× higher**); **60.1% of all thinking (1.29M chars)** is in-head simulation | Wrong in-head estimates (47k predicted vs 15k actual voxels) at massive token cost |
@@ -40,9 +42,9 @@ Empirical synthesis across **3 Frontier families** — **Claude** (`Opus 5.6`, `
 
 ---
 
-## 1B. Four Universal Shell & Tool Engineering Craft Invariants (Rounds 1–4)
+## 1B. Four Claude-Referenced Shell & Tool Engineering Craft Invariants (Rounds 1–4)
 
-| # | Universal Frontier Craft Invariant | Measured Cross-Frontier Evidence | Why Qwen4 Needs This |
+| # | Claude-Referenced Craft Invariant | Measured Cross-Frontier Evidence | Why Qwen4 Needs This |
 |---|---|---|---|
 | **17** | **Scoped Inner-Loop Testing & Scoped `git diff`:** Runs ONLY affected test files during iteration (**Opus 5.5 = 62.2%** of 2,110 test runs, **Gemini 4 = 58.1%**) and scopes `git diff` with `-- <path>` / `--stat` / `-U0` (**Opus 5.6 = 80.0%** of 2,234 diffs, **Codex = 41.3%**, **Opus 5.5 = 32.1%**) | Fast feedback loops without waiting on full suites or flooding context with 50KB diffs | Keeps context lean and speeds up debug iterations |
 | **18** | **Surgical Output Slicing (`sed -n`, `grep -n/-C`, `head`/`tail`, `git log -n`):** **Opus 5.5 = 64.5%** (of 35,843 shell calls!), **Opus 5.6 = 59.1%** (of 17,221), **Fable 5.2 = 34.0%** | Almost never dumps unbounded file/log output into context | Directly prevents context bloat & truncation bugs |
@@ -51,11 +53,11 @@ Empirical synthesis across **3 Frontier families** — **Claude** (`Opus 5.6`, `
 
 ---
 
-## 1C. Five Universal Frontier General-Style Invariants (Applies to ALL Tasks: SWE, Q&A, Thai & English)
+## 1C. Five Claude-Referenced General-Style Invariants (Applies to ALL Tasks: SWE, Q&A, Thai & English)
 
 Measured across **681 final replies + 178 pure prose/Q&A replies** from **all 3 Frontier families** (`Claude Fable 5.2`, `Opus 5.6`, `Opus 5.5`, `Gemini 4 Neon/Argon`, `Gemini 4 Enterprise`, `Codex GPT-5.x`):
 
-| # | Universal Frontier General-Style Invariant | Measured Cross-Frontier Rate | Why It Matters for General Style Dataset |
+| # | Claude-Referenced General-Style Invariant | Measured Cross-Frontier Rate | Why It Matters for General Style Dataset |
 |---|---|---|---|
 | **21** | **100.0% Zero-Sycophancy Opening:** Jumps straight into the answer/fact; zero flattery ("Great question!", "Certainly!", "ยอดเยี่ยม!") | **681 / 681 = 100.0%** across Claude + Gemini 4 + Codex (`0` sycophantic starts!) | Keeps direct, adult, engineering-grade tone; matches why pre-4 Gemini was filtered out |
 | **22** | **100.0% Zero Chatbot-Filler Closing:** Stops cleanly when the content ends; zero generic closings ("Let me know if you need anything else!", "Hope this helps!") | **681 / 681 = 100.0%** across Claude + Gemini 4 + Codex (`0` filler closings!) | Eliminates cheap chatbot fluff on every task |
@@ -118,7 +120,7 @@ Measured across **58,513 Claude turns** (`full_normalized_v7_translated.jsonl`):
   - **Rewrite-then-edit churn:** after first ≥10KB write, Qwen median **26 edits** vs Fable front 4.5 / Opus 5.6 front 9; 14/19 big writes edited before verify (63 edits); VP3 T2S3 46,172-char write → 14 edits at T2S4. Big-bang write itself not a gap (≥10KB in 94–100% all cohorts); problem is verify timing/churn.
   - **No durable verification harness:** Qwen **3/9** builds have a re-runnable check/verify script vs Fable front **14/20 (70%)**, Opus 5.6 front **62/70 (88.6%)**; 22 ad-hoc scripts, **0 test-framework runs in 201 pwsh calls**, 0/9 test files vs Opus front 29/70 authored (41.4%) / 14/70 ran (20%). Tests as *universal* gap rejected (Opus prompt asks tests 14/70; Fable front 3/20 test files / 1/20 runs; Qwen prompts ask 0/9) — **durable harness + one test file for multi-file apps = real; "no automated tests" = partial/task-mix**.
   - **Verification coverage gaps:** a11y evidence **2/9 (22.2%)** vs Fable front 10/20 (50%), Opus front 46/70 (65.7%); contrast/axe **0/9** vs 1/20, 15/70; mobile **5/9 (55.6%)** vs 16/20 (80%), 57/70 (81.4%); perf 1/9 (11.1%) vs 5/20 (25%), 28/70 (40%) while claiming `~60 fps` unmeasured; 0 typecheck/lint calls.
-  - **Parallel composition (corrected):** Qwen multi-call all-edit **65.2%** vs Fable front 2.0% / Opus front 1.1%; all-read 0.6% vs 51.7% / 57.5%; read+verify 0% vs 6.1% / 6.6%; **all-verify 7.7% > frontier 0.4–0.7% → not a gap** (the broad-Claude 29.8% figure was not task-matched). Multi-call share 24.0% vs 42.5–50.3%.
+  - **Parallel composition (corrected):** Qwen multi-call all-edit **65.2%** vs Fable front 2.0% / Opus front 1.1%; all-read 0.6% vs 51.7% / 57.5%; read+verify 0% vs 6.1% / 6.6%; **all-verify 7.7% vs Claude broad 29.8%**; a task-matched Claude all-verify value is not established — reconcile before calling it a non-gap. Multi-call share 24.0% vs 42.5–50.3%.
   - **State/path slips:** 12 file-state failures / 5 sessions (patch_rejected 4, file_changed 1, missing old_string 2, old==new 1, old_string_not_found 2, ReplaceFileW EIO 2) + 2 outside-roots screenshots; 14 write→edit within 3 steps / 7 sessions; wrong-root typo (`...3B\...` vs `...35B...`) at Aether T1S30. First visual step median **16** vs 6–7; mutations before first verify **8** vs Opus 5 / Fable front 2.
   - **Other measured additions:** scope under-delivery → full rework (VP3 turn 2: 52 steps = 53.1% of session, 113,876 out = 10.1% of all output; prompt follow-up adds scope, attribution medium); W1 first-pass; locality/portability (6/6 Vite finals lead with `http://localhost:PORT`, servers can die); dependency pinning 0 pinned / 32 caret ranges, 9/9 builds rely CDN/remote assets vs Opus UI local/pinned fonts (mild); planned thinking sink: 14 todo steps = 359,601 think chars = 16.8% of all thinking, 355,216 chars = 16.6% before first plan write (todo thrash itself negative: 0/33 items abandoned); caveat disclosure 3/9 vs Fable front 14/19, Opus front 26/61.
 - **Waste ledger:** 661 steps / 1.13M out / 2.14M think / 4.16h gen / 40.8min tool / 103.2M ctx. Overhead phases (setup+debug+env_ops+cleanup) = 212 steps (32.1%), 510.4k think (23.8%), 3,151s gen (21.0%), 30.8M ctx (29.8%); verify_loop 208 steps (31.5%) / 38.1M ctx (36.9%) / 1,586s tool (64.9%) — visual iteration is a strength but dominant cost; setup 98,537 out (8.7%) with 97% from JP2 T1S2 + Frontend T1S2; env/dependency/server 55 steps / 24 failed calls (24% of 99) / 18 installs 11 failed (61%); browser/tab/console contract **35 failures / 168 browse calls (20.8%) = 35% of all failures**, 35 steps, 8/10 sessions (harness contract; not cross-vendor comparable); 28 repeated pwsh signatures → 80 extra runs.

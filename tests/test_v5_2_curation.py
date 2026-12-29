@@ -241,3 +241,42 @@ def test_v5_2_config_loads_with_approved_deltas_and_pinned_hash():
     assert cfg["efficiency"]["unteach_bash_file_writes"] is False
     assert len(cfg["mega_examples_per_session"]) == 18
     assert len(cfg["mega_min_examples"]) == 17
+
+
+def test_v5_2_curation_keeps_claude_behavior_and_language_but_rejects_non_claude_behavior():
+    claude_behavior = _example("sidClaudeBehavior", "Fix parser behavior")
+    claude_behavior["metadata"]["model"] = "claude-opus-5-6"
+    gemini_behavior = _example("sidGeminiBehavior", "Fix parser as Gemini")
+    gemini_behavior["metadata"]["model"] = "gemini-4-neon-high"
+    gemini_language = {
+        "messages": [
+            {"role": "user", "content": "Explain Thai tone in this sentence."},
+            {"role": "assistant", "content": "ประโยคนี้ใช้ภาษาที่กระชับและสุภาพ", "reasoning_content": "", "train": True},
+        ],
+        "tools": [],
+        "reasoning_effort": "off",
+        "metadata": {"session": "sidGeminiLanguage", "tokens": 40, "slice": "language",
+                     "opening": False, "model": "gemini-4-neon-high"},
+    }
+    fable_language = {
+        "messages": [
+            {"role": "user", "content": "Explain latency versus memory tradeoff."},
+            {"role": "assistant", "content": "Lower latency usually trades memory headroom for caching; state the budget first.",
+             "reasoning_content": "", "train": True},
+        ],
+        "tools": [],
+        "reasoning_effort": "off",
+        "metadata": {"session": "sidFableLanguage", "tokens": 40, "slice": "language",
+                     "opening": False, "model": "claude-fable-5-2"},
+    }
+    pool = [claude_behavior, gemini_behavior, gemini_language, fable_language]
+    input_lines = {r["metadata"]["session"]: i for i, r in enumerate(pool, start=1)}
+    curated, manifest = curate_pool(
+        pool, input_lines=input_lines,
+        rules={"examples": {"max_tokens": 32768, "max_examples_per_session": 10}},
+        triage_rows=[], benchmark_lines=set(),
+    )
+    assert {x["metadata"]["session"] for x in curated} == {
+        "sidClaudeBehavior", "sidGeminiLanguage", "sidFableLanguage",
+    }
+    assert manifest["excluded_counts"]["non_claude_behavior"] == 1
