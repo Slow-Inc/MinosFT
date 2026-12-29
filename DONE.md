@@ -6,7 +6,27 @@
 
 ---
 
+## Cross-domain creative synthesis — B43 + rubric v1.6 (2026-12-30, #112/#119)
+
+**Why:** developer described Frontier behavior on a broad creative brief (voxel Japanese garden with pagoda/dragon/trees/clouds/falling pink petals/villagers): deliberate design questions (scale/sky/trees/petal motion/layout/palette/villagers count/clothing), record unknowns for research instead of guessing (Japanese scenery/tropes/clothing), research → design plan → implement → verify; asked to check actual data and add to plan.
+
+**Data inspected (existing `v8_guided`; no new raw):** exact prompt absent. Closest real: **L1098 Fable 5.2 `Voxel Pangoda 1`** (92 msgs; 200k-voxel pagoda garden/cherry blossoms; plans grid height 120/five-tier pagoda center 88,88/palette <255; Three.js vs hand-rolled WebGL2 tradeoff + pin three@0.170.0; splits modules + Node22 bounds/voxel check; 8 headless-Chrome screenshot args; final no console errors; **no WebSearch/WebFetch**). Fable 5.2 benchmark voxel tasks: **L1151 f13 Floating Voxel Lighthouse** (72 msgs; 5 screenshot args), **L1164 f15 Medieval Windmill & Canal Village** (64; 4), **L1166 f14 Cyberpunk Alley** (73; 6; verification table 0 console/shader errors, 190–280 fps, presets/interactions), **L1181 f45 3D Voxel Floating Tea House** (Thai/Japanese, 62; 4; no errors/warnings); all search 0. **L1202 AETHER** (Opus 5.6 Awwwards, 211 msgs): 41 pre-write design-keyword assistant msgs, Poly Haven CC0/Openverse asset research + lighting/material/composition tradeoffs. Interpretation: Frontier shows design/technical planning + visual verification; explicit unknown-queue/cultural research is partly the desired extension (best fit L1098/L1202/B38/B23); confidence medium; 8–12 thin-supply documented.
+
+**What was done:**
+- Added **B43 Cross-domain creative synthesis & research-backed design planning** + 5 tags (`B43.decompose`, `B43.unknowns`, `B43.research`, `B43.plan`, `B43.verify`) to plan (B1–B43), canonical policy §1/§5/§7/§8, README, PRODUCT, taxonomy, Obsidian, ledger, expanded audit and glossary.
+- B43 requires: decompose broad creative brief into design questions/dimensions; explicit unknown/research queue for absent/uncertain cultural/aesthetic/technical facts (no guessing); research authoritative/cultural/visual/technical references and synthesize constraints; design plan with alternatives/tradeoffs; implement; verify multi-angle visual (design intent) + console/shader errors + FPS/load + interaction/responsive + refinement; no plan/mood-board-only or cliché/copy/unbounded browsing.
+- Revised rubric to **`coder-behavior-rubric-v1.6-2026-12-30`**: B43 creative/voxel/design benchmark + real design sessions task-matched; benchmark creative training only, never auth/DB/functional production proof; B43 8–12 thin-supply documented; hidden-test/eval and rejected-list updates.
+- Updated plan §2.1/§2.5/§3.2/§3.4/§4.1/§4.4/Phase 4–5/§6/DoD and related docs; v1.0–v1.5 never used.
+
+**Validation:** docs-only; full suite 637 passed, 1 skipped (Git Bash); local Markdown links and plan table validated; `git diff --check` clean; CI passed.
+
+**Known limits:** B43 baseline TBD in Phase 5; evaluator/hidden-test fixtures/raw selection/build not implemented; exact prompt absent; explicit unknown-queue/cultural research is partly desired extension beyond observed voxel logs; B43 8–12 thin-supply; no new raw/data/training changes.
+
+---
+
 ## Relation-aware targeted exploration — B42 + rubric v1.5 (2026-12-30, #112/#119)
+
+> **Superseded before raw selection (same day):** revised to **v1.6** with the B43 cross-domain creative addendum; v1.5 was never used for selection.
 
 **Why:** developer clarified the goal: model must extrapolate from broad prompts using existing Frontier raw data; survey thoroughly before editing but **targeted, not read every file** — map file relationships/connections, read relevant chains deeply, consider alternatives/tradeoffs, lower tokens/noise while staying accurate; consistent with searching when unknown. Added before any raw selection; rubric moved **v1.4 → v1.5** (v1.0–v1.4 never used).
 
