@@ -1928,6 +1928,18 @@ def test_extract_cli_includes_benchmark_by_default_with_exclude_opt_out(tmp_path
     assert _rows(out_ex / "queue.jsonl") == []
 
 
+@pytest.mark.parametrize("prompt", [
+    r"Build a multi-file Vite + React + TypeScript + Tailwind CSS app inside `<REPO>/Opus 5.6\Frontend-Benchmark\o17 - React + Tailwind Developer Documentation & API Reference Portal`.",
+    r"Create a web app inside `<REPO>/Opus 5.6\Underspecified-Benchmark\u16 - Tactile Vinyl Record Collection App`. Go all out.",
+    r"Read `problems.jsonl` in `<REPO>/Opus 5.6\Reasoning-Benchmark\r05 - Problems r049-r060`.",
+])
+def test_v5_2_benchmark_prompt_detection_covers_opus_packs(prompt: str):
+    from scripts.v5_distill.extractor import is_benchmark_messages
+
+    assert is_benchmark_messages([{"role": "user", "content": prompt}])
+    assert not is_benchmark_messages([{"role": "user", "content": "<USER_REQUEST> ทำการ /t4-project-bootstrap </USER_REQUEST>"}])
+
+
 def test_v5_2_zerothink_target_marks_thai_source_lang_and_counts_thai_turns(tmp_path: Path):
     def tool(i: int, name: str, args: dict[str, Any]) -> dict[str, Any]:
         return {"role": "assistant", "reasoning_content": "", "content": "",
