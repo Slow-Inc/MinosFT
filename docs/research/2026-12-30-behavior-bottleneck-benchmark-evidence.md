@@ -1,6 +1,6 @@
 # Qwen4-35B-A3B Benchmark-Profile Evidence: Reasoning vs Long-Horizon Execution (2026-12-30)
 
-> **Status:** Evidence addendum for rubric v1.11 (`coder-behavior-rubric-v1.11-2026-12-30`); desk research on public sources accessed 2026-12-30. Canonical policy: [2026-12-30 coder behavior target audit](2026-12-30-coder-behavior-target-audit.md) §2.11.
+> **Status:** Evidence addendum for rubric v1.11 (`coder-behavior-rubric-v1.11-2026-12-30`); desk research on public sources accessed 2026-12-30. **Superseded before use:** rubric v1.12 (`coder-behavior-rubric-v1.12-2026-12-30`) supersedes v1.11 before use (v1.0–v1.11 were never used for raw selection); the evidence itself is retained as the 2026-12-30 snapshot. Canonical policy: [2026-12-30 coder behavior target audit](2026-12-30-coder-behavior-target-audit.md) §2.11.
 > **Question:** does the available evidence support focusing v5.2 on behavior/workflow/long-horizon execution rather than knowledge or parameter scale?
 > **Short answer:** **yes, as a working conclusion** — the verified profile is strong reasoning and self-contained code capability, weak long-horizon agentic execution, and high token/time spend. Two boundaries stay attached: benchmark scores are outcome profiles, not causal proof; and a real raw-capability/architecture ceiling remains.
 > **Scope:** no new raw collection, paid API, GPU, training, or model run. These are public leaderboards/model-card pages, not a matched-harness experiment.
@@ -49,7 +49,7 @@ Boundaries: the questions are a **fixed public set** (released 2023), so post-20
 
 ## 5. Implications for v5.2 and Phase 5 evaluation
 
-1. Keep the **behavior/workflow SFT focus (B1–B43)**; do not pivot to knowledge injection or parameter-scale work. The v1.11 gate records the evidence basis.
+1. Keep the **behavior/workflow SFT focus (B1–B43)**; do not pivot to knowledge injection or parameter-scale work. Gate 17 (introduced in v1.11, carried into v1.12) records the evidence basis.
 2. Treat **GPQA/equivalent** as a **closed-book scientific-reasoning guardrail**; keep search-enabled knowledge-unknown evaluation separate. Do not reject the knowledge-asymmetry policy because GPQA is “Google-proof.”
 3. Add a **benchmark-profile diagnostic** in Phase 5: compare matched held-out (a) self-contained reasoning/coding and (b) long-horizon agentic/terminal/real-repo tasks; report token/time per success and a failure taxonomy (read/scope/state/tool/verify/drift). Do not compare raw scores across benchmarks as one scale; record source/version/effort/harness.
 4. The key diagnostic: if v5.2 reduces behavior noise and raises long-horizon agentic outcomes while the reasoning guardrail holds, the behavior-bottleneck thesis is supported; if behavior improves but long-horizon outcomes stay flat, report a capability/architecture ceiling rather than claiming success.
