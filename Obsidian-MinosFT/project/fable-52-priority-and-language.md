@@ -20,7 +20,7 @@ description: Revised teacher & language hierarchy (2026-12-25): Fable 5.2 is #1 
 
 ## Developer Decision
 
-### 1. Language / Prose Quality Ranking (Thai + English)
+### 1. Language / Prose Quality Ranking (Thai + English — language quality only, not Adaptive Thinking Tier)
 
 | Tier | Models | Rationale |
 |---|---|---|
@@ -31,7 +31,7 @@ description: Revised teacher & language hierarchy (2026-12-25): Fable 5.2 is #1 
 
 **Thai in `<think>` (developer, 2026-12-26):** thinking of `Fable 5.2` and `Opus 5.6` that holds Thai passes in full and is taught as written (#72). A stored English translation for such a turn is not applied (`05_translate_claude_thinking.py apply`, #78). `Opus 5.5` / `Sonnet` Thai thinking is still blanked by `03` and replaced by its translation before `03`. The old audit gate "Thai in `<think>` = 0" no longer holds: in the 2026-12-26 build, 858 of 6,632 taught turns with thinking hold Thai, 443 of them mostly Thai. No document gives a separate reason for the rule on thinking; it came from `_clean()` reusing the Thai-prose rule of ADR 0001.
 
-### 2. Adaptive Reasoning 3-Tier Teacher Role Mapping
+### 2. Historical: Adaptive Reasoning 3-Tier Teacher Role Mapping (superseded in part 2026-12-29)
 
 > **SUPERSEDED IN PART (2026-12-29) — see [Adaptive Thinking Tier Policy](../../docs/research/adaptive-thinking-tier-policy.md):** model is **no longer fixed to a Tier**. Tier is task-demand **T0–T3 per assistant turn** (task + prompt + context); **effort is a ceiling/trigger**, so easy tasks stay short even at High/xHigh. Fable 5.2 = High; Opus 5.6 = High/xHigh; Opus 5.5 = mostly Medium + occasional High; all may appear across Tiers. The table below is historical collection/role evidence, not current routing policy.
 

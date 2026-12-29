@@ -1,5 +1,8 @@
 # Qwen4-35B-A3B Efficient Behavior: Claim Verdicts, Verified Mechanisms, and Dataset/Training Implications
 
+> **Policy context (2026-12-29):** current Adaptive Thinking Tier/benchmark/Taste-SWE policy is [Adaptive Thinking Tier Policy](adaptive-thinking-tier-policy.md) (task-demand T0–T3 per turn, effort as ceiling, benchmark logs as training data for weak areas, separate `swe_behavior`/`taste_frontend_3d` primary quotas, new external held-out eval). Measurements/findings below remain historical evidence where they predate this policy.
+
+
 > **Status:** Research evidence note for MinosFT v5 dataset/training design
 > **Date:** 2026-12-28 (Asia/Bangkok). All URLs accessed 2026-12-28.
 > **Scope:** verify/refute the developer/lead Qwen4-35B-A3B claims; assemble primary/community evidence on concise, action-first, non-looping reasoning data.

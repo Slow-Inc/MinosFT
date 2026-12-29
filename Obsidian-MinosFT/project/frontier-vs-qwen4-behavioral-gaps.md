@@ -10,6 +10,8 @@ Empirical synthesis across **3 Frontier families** — **Claude** (`Opus 5.6`, `
 
 > **Why this generalizes without overfitting:** This note covers 25 habits (16 SWE Execution + 4 Shell/Tool Craft + 5 General Style), all **Claude-referenced** execution & communication targets; `Gemini 4` and `Codex/GPT-5.x` are comparison references only — never behavioral teachers or target averages. Fable 5.2 and Opus 5.6 also supply language/explanatory prose (coding/tradeoffs). The canonical reconciled 28-row table is `docs/research/frontier-vs-qwen4-behavioral-taxonomy.md`. Training `Qwen4-35B-A3B` on these habits is intended to upgrade its SWE + daily-use policy without memorizing specific repos.
 
+> **Policy update (2026-12-29):** current Adaptive Thinking Tier/benchmark/eval policy is [Adaptive Thinking Tier Policy](../../docs/research/adaptive-thinking-tier-policy.md): task-demand T0–T3 per turn, effort as a ceiling, no fixed teacher per Tier, benchmark logs are training data (not held-out eval), separate `swe_behavior`/`taste_frontend_3d` primary quotas. The measured behavioral gaps below remain valid targets.
+
 **Related:**
 - **Canonical Master Comparison Table (reconciled 1–28 + `B1–B23` map + Negative Evidence):** `docs/research/frontier-vs-qwen4-behavioral-taxonomy.md`
 - Audit brief for Deepseek subagent deep-dive: `docs/reports/2026-12-28-claude-vs-qwen4-behavioral-audit-brief.md`

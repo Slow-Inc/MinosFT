@@ -1,5 +1,8 @@
 # Audit Brief สำหรับ Deepseek: ค้นหาพฤติกรรมร่วมของ Frontier Models ที่ Base Qwen4-35B-A3B ขาดเต็มๆ
 
+> **Policy context (2026-12-29):** current Adaptive Thinking Tier/benchmark/Taste-SWE policy is [Adaptive Thinking Tier Policy](../research/adaptive-thinking-tier-policy.md) (task-demand T0–T3 per turn, effort as ceiling, benchmark logs as training data for weak areas, separate `swe_behavior`/`taste_frontend_3d` primary quotas, new external held-out eval). Measurements/findings below remain historical evidence where they predate this policy.
+
+
 - **สถานะเอกสาร:** `WORKING_BRIEF` (ส่งให้ Deepseek วางแผนแตก subagent เองตามความเหมาะสมเพื่อตรวจสอบ session จริงในเครื่อง)
 - **วันที่:** 2026-12-28
 - **เป้าหมายหลัก:** ค้นหาและพิสูจน์จาก raw logs จริงว่า **"พฤติกรรมร่วมของ Frontier SWE Models (`Claude Opus 5.6 / Fable 5.2 / Opus 5.5`, `Gemini 4 Neon / Argon / Helium`, และเปรียบเทียบเชิงพฤติกรรมกับ `Codex / GPT` ใน v3)"** มีอะไรบ้างที่ `Qwen4-35B-A3B` ขาดเต็มๆ, พฤติกรรมไหนที่เรา **มองข้ามหรือกำลังเผลอคัดทิ้ง** ใน pipeline `v5`, และพฤติกรรมไหนที่ถ่ายทอดให้โมเดล active 3B (LoRA SFT) ได้ ROI สูงที่สุด

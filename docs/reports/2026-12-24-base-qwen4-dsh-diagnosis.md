@@ -1,5 +1,8 @@
 # Base `Qwen4-35B-A3B` Failure Diagnosis on Deepseek Harness (2026-12-24)
 
+> **Policy context (2026-12-29):** current Adaptive Thinking Tier/benchmark/Taste-SWE policy is [Adaptive Thinking Tier Policy](../research/adaptive-thinking-tier-policy.md) (task-demand T0–T3 per turn, effort as ceiling, benchmark logs as training data for weak areas, separate `swe_behavior`/`taste_frontend_3d` primary quotas, new external held-out eval). Measurements/findings below remain historical evidence where they predate this policy.
+
+
 <!-- lang:en -->
 > **Purpose:** Permanent, evidence-backed record of how unmodified base `Qwen4-35B-A3B` (`reasoning_effort: high`) behaves in real Deepseek Harness coding sessions, why naive n-gram / marker gates fail to catch its worst thinking spirals, and what training + evaluation signals MinosFT targets.
 > **Data safety:** Local machine usernames and absolute paths are omitted; only session IDs, measured counts, and sanitized behavioral excerpts are recorded.

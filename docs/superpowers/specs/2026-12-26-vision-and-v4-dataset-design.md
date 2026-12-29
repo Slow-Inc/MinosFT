@@ -1,5 +1,8 @@
 # Unified Vision + Tool-First Round 2g v4 Dataset & VLM QLoRA Design (2026-12-26)
 
+> **Policy context (2026-12-29):** current Adaptive Thinking Tier/benchmark/Taste-SWE policy is [Adaptive Thinking Tier Policy](../../research/adaptive-thinking-tier-policy.md) (task-demand T0–T3 per turn, effort as ceiling, benchmark logs as training data for weak areas, separate `swe_behavior`/`taste_frontend_3d` primary quotas, new external held-out eval). Measurements/findings below remain historical evidence where they predate this policy.
+
+
 > Tracking PRD: #97 · Component issues: #98 (`02` redaction & images), #99 (`03` filtering, vision & Deepseek Harness alignment), #100 (`train/` & `eval/` VLM QLoRA), integrating #95, #96, #77, #38, and #92.
 
 ## 1. Intent & Constraints

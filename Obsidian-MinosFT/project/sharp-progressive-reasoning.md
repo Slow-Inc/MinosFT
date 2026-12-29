@@ -2,6 +2,8 @@
 
 Locked with the developer (2026-12-24). Every future session must follow this contract without drifting.
 
+> **Aligned with Adaptive Thinking Tier Policy (2026-12-29):** [canonical report](../../docs/research/adaptive-thinking-tier-policy.md) — task-demand T0–T3 per turn, effort as a ceiling, forward-only; this sharp/progressive target remains valid and is implemented by the deterministic Tier annotator (`scripts/v5_distill/adaptive_tier.py`, PR #125, `9b7d952`).
+
 ## 1. Five Non-Negotiable Behavioral Targets
 1. **Never simulate in `<think>` what a tool can answer immediately** — mental simulation/computation has a high error rate; call the tool directly and act on real output.
 2. **Never predict or guess tool outputs** — always read files, inspect state, or run commands directly instead of guessing what a file contains or what a command will return.

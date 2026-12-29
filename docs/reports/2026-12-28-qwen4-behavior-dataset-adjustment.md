@@ -1,5 +1,8 @@
 # ปรับ dataset v5 สำหรับนิสัยไม่มีประสิทธิภาพของ Qwen4-35B-A3B (2026-12-28)
 
+> **Policy context (2026-12-29):** current Adaptive Thinking Tier/benchmark/Taste-SWE policy is [Adaptive Thinking Tier Policy](../research/adaptive-thinking-tier-policy.md) (task-demand T0–T3 per turn, effort as ceiling, benchmark logs as training data for weak areas, separate `swe_behavior`/`taste_frontend_3d` primary quotas, new external held-out eval). Measurements/findings below remain historical evidence where they predate this policy.
+
+
 - **สถานะเอกสาร:** `SNAPSHOT`
 - **วันที่:** 2026-12-28
 - **ขอบเขต:** log ของ base `Qwen4-35B-A3B` ใน Deepseek Harness (10 session / 9 project ที่ยังอยู่ในโฟลเดอร์ `Deepseek Harness`), Claude log ทั้งเครื่อง, dataset `v4` / `v5` baseline / `v5` ที่ปรับแล้ว, prompts/gates/Judge ของ v5 และ `train/check_dataset.py`
