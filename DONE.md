@@ -6,7 +6,30 @@
 
 ---
 
+## Compaction, safe execution & craft criteria — B39–B40 + rubric v1.3 (2026-12-30, #112/#119)
+
+**Why:** developer requested post-compaction continuity and long-context stability/selective reading; no hanging commands or machine/risk damage; high-quality targeted/detailed verification; micro-interactions, user empathy, long-term maintainability, performance and edge cases; and stop-and-ask on high risk (requirement/data conflict, missing env/secret, hard-to-reverse/impossible choices). Added before any raw selection; per the freeze rule the rubric moved **v1.2 → v1.3** (v1.0, v1.1 and v1.2 were never used for selection).
+
+**Evidence (read-only scan of `v8_guided`; no new raw/API/GPU/model test):**
+- Claude target 899 sessions (non-flagged 756 / detected benchmark 143); continuation markers **3 real** (L1087, L1102, L1207; benchmark 0); long sessions **13 ≥500 msgs, 10 ≥1000, 7 ≥2000** (L1113 1,185; L1156 1,437; L1179 1,394; L1182 2,744; L1200 4,558; L1205 6,592; L1206 6,159; L1207 8,174; L1209 17,459).
+- Safe execution: **223/756** real sessions use `timeout`; **76** sessions use `TaskStop` (316 calls); benchmark 80/143 timeout, 40 TaskStop (not primary). Existing B14: Qwen background 9/9, TaskStop 0/9, port conflicts 2/9, cleanup 85.7%; B8 state failures 12/5; B11 Qwen read+grep 3.0%, 97 pipe calls; B21 context 319k; B28 38 AskUserQuestion in 8 real sessions; B6 a11y 2/9, mobile 5/9, perf 1/9; B19 perf 1/9; B15 try/catch 3/9.
+- Caveats: explicit compaction supply is thin (3 sessions) → B39 8–12 thin-supply; long sessions are long-context, not forced compaction; timeout/TaskStop counts are directional; no host-damage accident count; B28.risk_stop uses existing B28/B29/B34 evidence; verification/craft extensions are mostly hypothesis/low-evidence until measured.
+
+**What was done:**
+- Added **B39 Compaction resilience & long-context discipline** and **B40 Safe bounded execution & host protection** to plan §2.1 (B1–B40), canonical policy §1/§5/§7/§8, README, PRODUCT, taxonomy, Obsidian notes, ledger, expanded audit and glossary.
+- Added 13 extension tags: `B28.risk_stop`, `B21.compact`, `B11.longctx`, `B14.guard`, `B40.resource`, `B4.targeted`, `B6.depth`, `B20.boundary`, `B23.micro`, `B23.user`, `B10.maint`, `B15.edge`, `B19.perf`.
+- Revised rubric to **`coder-behavior-rubric-v1.3-2026-12-30`**: B39/B40 real-project main only (B39 benchmark 0 compaction markers not source; B40 task-matched benchmark command-safety micro-arcs only, never host/destructive proof); B39 8–12 thin-supply documented; B40 ≥12–15; B28.risk_stop high-risk stop/ask; extension coverage for verification precision and craft/sustainability; reject context dumps, handoff without resumed action, foreground/hanging jobs without cleanup, destructive host/system ops without approval/snapshot, generic polish advice without checks.
+- Updated plan §2.1/§2.5/§3.2/§3.4/§4.4/Phase 4–5/§6.1/§6.2/§6.4/DoD and all related docs; revision history v1.0 → v1.1 → v1.2 → v1.3; v1.0/v1.1/v1.2 never used.
+
+**Validation:** docs-only; full suite 637 passed, 1 skipped (Git Bash); local Markdown links and plan table validated; `git diff --check` clean; CI passed.
+
+**Known limits:** B39/B40 baselines TBD in Phase 5; evaluator/hidden-test fixtures/raw selection/build not implemented; B39 explicit compaction supply thin; B40 has no measured host-damage count; verification/craft extensions are conditional/low-evidence until measured; no new raw/data/training changes.
+
+---
+
 ## Epistemic calibration & docs-first research — B38 + rubric v1.2 (2026-12-30, #112/#119)
+
+> **Superseded before raw selection (same day):** revised to **v1.3** with the B39–B40 compaction/safety/craft addendum; v1.2 was never used for selection.
 
 **Why:** developer requested the behavior “เมื่อไม่รู้ ต้องค้นหาให้เจอหรืออ่าน docs ก่อนเริ่มงาน” — recognize a knowledge gap and resolve it from authoritative local docs or external documentation before depending on it. Added before any raw selection; per the freeze rule the rubric moved from **v1.1 → v1.2** (v1.0 and v1.1 were never used for selection).
 
