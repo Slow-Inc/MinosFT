@@ -6,6 +6,24 @@
 
 ---
 
+## Behavior-bottleneck benchmark evidence & source verification — rubric v1.11 (2026-12-30, #112/#119)
+
+**Why:** developer asked to record the verified public benchmark profile and the conclusion that focusing v5.2 on behavior is correct because the available data shows behavior/long-horizon execution is the main bottleneck; also to preserve corrected provenance for LiveBench, GPQA, and the supplied reasoning table.
+
+**What was done:**
+- Added `docs/research/2026-12-30-behavior-bottleneck-benchmark-evidence.md`: verified 2026-12-30 public profile (DeepSWE 61.8/NL2Repo 51.7; SWE-rebench 29.7% resolved, pass@3 49.0%, 29.9M tokens/problem; FrontierCode 16.1%; Terminal-Bench 21.2 vendor / 21.7 AA; LiveBench 2.0 Agentic 24.7, Coding 53.1, Reasoning 75.8, Research 77.5; AA xhigh 278k output tokens/task and 49.6 min/task; GPQA paper as Google-proof reasoning; AA MMMU-Pro 76.3; HF vision/3D/long-horizon claims) with source links and boundaries.
+- Recorded behavior-first focus as the evidence-supported highest-leverage conclusion; kept the raw-capability/architecture ceiling, benchmark harness/effort heterogeneity, and held-out requirement explicit.
+- Corrections: LiveBench Coding 77.8 not on official page (53.1); supplied AIME/Furniture Assembly/Physical Engineering's Last Exam/FrontierMath/CritPt/Mystery/Chess items unverified and excluded; GPQA 86.9 vendor-reported/public-2023; AA does not report GPQA/HumanEval; HumanEval 94.51 attribution disputed; AA headline is xhigh not default high.
+- Added audit report §2.11 + gate 17; plan §2.10 + §6.4 H9 benchmark-profile diagnostic; canonical policy §1/§5/§7/§8; GPQA reclassified as a closed-book scientific-reasoning guardrail; fixed stale rubric references; updated README, PRODUCT, taxonomy, Obsidian Home/frontier-gaps, open-work ledger, expanded audit, glossary, references, Qwen4 architecture notes, Fable note.
+- Revised rubric to **`coder-behavior-rubric-v1.11-2026-12-30`**: v1.11 supersedes v1.10; v1.0–v1.10 never used; no new target; B1–B43 unchanged.
+- Review fixes: wrapped the new PRODUCT/UBIQUITOUS addendum with `lang` markers and full Thai mirrors; added glossary entries **Behavior-bottleneck benchmark profile** and **Benchmark-profile diagnostic**; corrected B41/B42 addendum-version labels; propagated GPQA attribution caveats to README/architecture notes/Fable note; added source/date/effort/harness provenance labels to the evidence note; localized the canonical v1.11 policy bullet to Thai; fixed remaining stale current-state rubric references.
+
+**Validation:** docs-only; full suite 637 passed, 1 skipped (Git Bash); 204 local Markdown links, 0 broken; plan 43 contiguous B rows; `git diff --check` clean.
+
+**Known limits:** public benchmark snapshot only; not a matched-harness/effort experiment; no new raw/API/GPU/model test; benchmark scores are not causal proof; hidden fixtures/evaluator/raw selection/build remain TBD Phase 5; unverified supplied figures remain excluded.
+
+---
+
 ## Visual reference grounding & detail transfer — rubric v1.10 (2026-12-30, #112/#119)
 
 **Why:** developer observed that Frontier 3D/creative outputs are rich in detail because weights contain fine detail, while Qwen4-35B often produces bare/basic shapes with almost no surface detail — it knows rough shape, not detail. Qwen4-35B already has strong pure reasoning beyond its size; letting it **actually see real references from search** should make 3D quality jump significantly.
