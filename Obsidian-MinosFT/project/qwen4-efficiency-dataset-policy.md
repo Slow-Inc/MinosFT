@@ -8,6 +8,8 @@ description: 2026-12-28 dataset policy for Qwen4-35B's token spraying and circul
 
 Locked from the real Deepseek Harness audit of base `Qwen4-35B-A3B` (10 sessions / 9 projects under `D:\Github\Qwen 4 35B A3B\Deepseek Harness`, 661 steps) against all local Claude logs, and the primary-source evidence check.
 
+> **Policy update (2026-12-29):** current adaptive-thinking/benchmark/eval policy is [Adaptive Thinking Tier Policy](../../docs/research/adaptive-thinking-tier-policy.md): T0–T3 task-demand per turn, effort as ceiling, benchmark logs as training data for weak areas (not held-out eval), separate SWE/Taste primary quotas, deterministic Tier annotator (`scripts/v5_distill/adaptive_tier.py`, PR #125). The v5 efficiency caps below remain background for v5 and are not a fixed-model Tier mapping.
+
 **Evidence:**
 - Report: `docs/reports/2026-12-28-qwen4-behavior-dataset-adjustment.md`
 - Issue: [#111](https://github.com/Slow-Inc/MinosFT/issues/111)

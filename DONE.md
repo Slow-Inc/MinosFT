@@ -6,6 +6,21 @@
 
 ---
 
+## v5.2 Adaptive Thinking Tier policy, deterministic annotator, benchmark inventory, and docs sync (2026-12-29, #112/#119)
+
+**Why:** replace fixed teacher-model Tier mapping/benchmark exclusion with the developer-confirmed Adaptive Thinking Tier Policy and make v5.2 curation carry deterministic Tier/effort/quota/benchmark provenance.
+
+**What was done:**
+- PR #124 (`2a33ab7`, merge `05ba703`): canonical `docs/research/adaptive-thinking-tier-policy.md`; training default `exclude_benchmark: false`; benchmark provenance + `06 extract --exclude-benchmark`; aligned plan/taxonomy/ledger/Home/Fable note/README/ADR/glossary.
+- PR #125 (`83be4b5`, merge `9b7d952`): deterministic `scripts/v5_distill/adaptive_tier.py` (T0–T3 per turn, phase/transition, `tier_turns`, effort evidence, `task_family`/`primary_quota_group`, benchmark pack); curation metadata/manifest/coverage; benchmark prompt detection for Opus 5.6 Frontend/Underspecified/Reasoning (+76 records; 144 on v8_2); `03` pre-sanitization benchmark provenance; tests.
+- Docs sweep 2026-12-29: README/PRODUCT/DONE/plan/ledger/ADR/audit-report callouts and Obsidian notes aligned to canonical policy; historical records keep pre-policy/superseded labels.
+
+**Validation:** affected suites 417 passed; full suite `637 passed, 1 skipped`; CI test passed (PR #125); v8_2 benchmark audit 144 records; `git diff --check` clean; no GPU/API/training run.
+
+**Known limits:** manual audit sample, full upstream benchmark/effort inventory audit, held-out eval suites/leakage audit, final v5.2 dataset build (#119), and training/eval (#120) remain compute-gated; existing previews are pre-policy.
+
+---
+
 ## v5 dataset gets an efficiency policy for Qwen4-35B-A3B (2026-12-28, #111)
 
 **Why:** the developer asked to fix Qwen4's inefficient habits — token spraying and circular thinking before action — from real Deepseek Harness sessions (in-folder projects only), compared with all local Claude logs, and to adjust the MinosFT dataset.

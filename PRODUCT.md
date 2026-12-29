@@ -44,6 +44,8 @@ Evaluated before and after LoRA training on the same real-world task suite acros
 
 `eval/judge.py` turns these into eight pass/fail criteria: lookup and recovery tasks, the same tool as the teacher, thinking length, reasoning, direct questions, schema validity, cut-off replies and CJK characters, and hard tasks. The `build` tasks are not judged by a criterion of their own; they count in schema validity, cut-off replies and CJK characters.
 
+**Current policy (2026-12-29):** adaptive thinking depth follows the canonical [Adaptive Thinking Tier Policy](docs/research/adaptive-thinking-tier-policy.md): task-demand T0–T3 per assistant turn, effort as a ceiling (easy tasks stay short even at High/xHigh), no fixed teacher per Tier, benchmark logs as training data for weak areas incl. Frontend/3D/Taste, separate `swe_behavior` and `taste_frontend_3d` primary quotas, and held-out eval on new external suites. The eight-criteria judge remains the legacy v4 evaluation harness; v5.2 adds Tier/evidence/process metrics and new external held-out suites.
+
 ## Data Safety & Inclusion
 - Raw `data/` and `*.jsonl` session logs must never be committed to Git (credentials, private code, local paths).
 - Run redaction and inspect at least one diff/sample pass before sharing any dataset slice externally.
@@ -91,6 +93,8 @@ MinosFT **ประสบความสำเร็จเมื่อ** โม�
 - **Reasoning regression check:** เทียบงานใช้เหตุผลทั่วไปที่ไม่ต้องเรียก Tool เพื่อให้แน่ใจว่าไม่เรียก Tool พร่ำเพรื่อและคุณภาพคำตอบเดิมไม่ตก
 
 `eval/judge.py` แปลงตัวชี้วัดเหล่านี้เป็นแปดเกณฑ์ผ่าน/ไม่ผ่าน: งาน lookup และ recovery, เลือก tool ตรงกับครู, ความยาวของ thinking, reasoning, คำถามตรง, ความถูกต้องของ schema, คำตอบที่ถูกตัดและตัวอักษร CJK, และงานยาก (hard) ส่วนงาน `build` ไม่มีเกณฑ์ของตัวเอง แต่ถูกนับในความถูกต้องของ schema, คำตอบที่ถูกตัด และตัวอักษร CJK
+
+**นโยบายปัจจุบัน (2026-12-29):** ความลึกในการคิดตาม [Adaptive Thinking Tier Policy](docs/research/adaptive-thinking-tier-policy.md) — T0–T3 ต่อ assistant turn ตาม task demand, effort เป็นเพดาน (งานง่ายคิดสั้นแม้ High/xHigh), ไม่ fix teacher model ต่อ Tier, benchmark logs เป็น training data สำหรับจุดอ่อนรวม Frontend/3D/Taste, primary quotas แยก `swe_behavior` กับ `taste_frontend_3d`, held-out eval ใช้ชุดใหม่ภายนอก; 8-criteria judge เดิมเป็น evaluation harness ของ v4 ส่วน v5.2 เพิ่ม Tier/evidence/process metrics และ held-out suites ใหม่
 
 ## ความปลอดภัยของข้อมูลและข้อควรระวัง
 - ห้าม commit โฟลเดอร์ `data/` หรือไฟล์ `.jsonl` ดิบขึ้น Git (อาจมี credentials, โค้ด private และ local paths)

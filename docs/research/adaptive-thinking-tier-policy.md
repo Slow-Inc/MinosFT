@@ -3,6 +3,7 @@
 - **สถานะ:** `CANONICAL AGREEMENT` (single source of truth สำหรับ Adaptive Thinking, Tier, source roles, Taste/SWE และ evaluation policy ของ v5.2)
 - **ภาษา:** ไทย (research policy report; identifiers/fields เป็น English ตาม code/config; developer chat/report language)
 - **เจ้าของการตัดสินใจ:** developer (ยืนยัน 2026-12-29 หลัง `/grill-me`)
+- **Implementation refs:** policy PR [#124](https://github.com/Slow-Inc/MinosFT/pull/124) (`05ba703`); annotator/inventory PR [#125](https://github.com/Slow-Inc/MinosFT/pull/125) (`9b7d952`); docs sync 2026-12-29
 - **เอกสารที่เกี่ยวข้อง:** [v5.2 plan](../superpowers/plans/2026-12-29-v5.2-behavioral-sft-plan.md) · [behavioral taxonomy](frontier-vs-qwen4-behavioral-taxonomy.md) · [Fable/Opus run policy](../../Obsidian-MinosFT/project/fable-52-priority-and-language.md)
 - **หลักการ:** ถ้าเอกสารอื่นขัดกับไฟล์นี้ ให้ถือไฟล์นี้เป็น canonical และให้แก้เอกสารนั้นตาม ไม่เก็บข้อตกลงกระจายหลายที่
 
@@ -126,6 +127,7 @@ Qwen4 ต้อง **คิดสั้นในงานง่ายแม้�
 - [ ] held-out eval suite selection/inventory (new external suites; MangaDock; v4/v5.1 holdouts) และ leakage audit
 - [ ] rebuild final dataset/validation after policy; existing previews are pre-policy
 - [x] verification: affected suites (`test_adaptive_tier.py`, `test_v5_2_curation.py`, `test_guided_thinking_rewrite.py`, `test_filter_rebalance.py`) 417 passed; full suite under Git Bash 637 passed / 1 skipped (2026-12-29)
+- [x] docs sync 2026-12-29: README/PRODUCT/DONE/plan/ledger/ADR/audit reports/Obsidian notes aligned to this canonical report
 
 ## 8. Governance
 

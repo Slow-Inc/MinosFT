@@ -1,5 +1,8 @@
 # รายงาน Audit: Frontier Behaviors ที่ Base Qwen4-35B-A3B ขาด และกฎคัดกรอง v5 ที่กำลังทิ้งเพชร (2026-12-28)
 
+> **Policy context (2026-12-29):** current Adaptive Thinking Tier/benchmark/Taste-SWE policy is [Adaptive Thinking Tier Policy](../research/adaptive-thinking-tier-policy.md) (task-demand T0–T3 per turn, effort as ceiling, benchmark logs as training data for weak areas, separate `swe_behavior`/`taste_frontend_3d` primary quotas, new external held-out eval). Measurements/findings below remain historical evidence where they predate this policy.
+
+
 - **สถานะเอกสาร:** `FINAL_AUDIT` (read-only audit; ไม่มี paid API / GPU / network และไม่แก้โค้ดหรือ dataset)
 - **วันที่:** 2026-12-28
 - **โจทย์:** `docs/reports/2026-12-28-claude-vs-qwen4-behavioral-audit-brief.md`
