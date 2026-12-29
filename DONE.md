@@ -6,7 +6,25 @@
 
 ---
 
+## Strategic direction: capability & discipline first, knowledge compensated by search — rubric v1.8 (2026-12-30, #112/#119)
+
+**Why:** developer clarified that coding work does not always require huge parameter counts; **raw capability + work discipline + high-efficiency workflow** are primary, while moderate knowledge suffices for core coding domains (algorithms, logic, software concepts) and out-of-weight knowledge is compensated by **search/retrieval**. v1.7's “limited active params ⇒ search” framing was corrected: search must not replace capability/discipline or become a crutch.
+
+**What was done:**
+- Added **Strategic direction (v1.8)** to audit report §2.8, plan §2.7, canonical policy §1, and all supporting docs; corrected v1.7 framing.
+- Policy: keep behavior/workflow SFT focus B1–B43, no knowledge-injection/encyclopedic curriculum; rank/select by discipline/workflow + raw coding/algorithm/logic evidence over knowledge volume; knowledge guardrail (GPQA/reasoning) + held-out raw-capability (algorithm/logic/coding) + workflow efficiency eval; B38/B43 search-enabled knowledge-unknown eval + closed-book core-knowledge guardrail; reject search-as-crutch for weak coding/planning/verification, over-search on known/core tasks, under-search on unknown facts, fabricated sources, encyclopedic targets.
+- Revised rubric to **`coder-behavior-rubric-v1.8-2026-12-30`**: v1.8 supersedes v1.7 before use (v1.0–v1.7 never used); gate 14 capability/discipline priority & knowledge placement; B43 direction rationale; plan/hidden-test fixtures/DoD direction gate; revision history. No new target: active range remains **B1–B43**.
+- Updated audit report, plan, canonical policy, README, PRODUCT, taxonomy, Obsidian, ledger, expanded audit, glossary; no new raw/API/GPU/model test.
+
+**Validation:** docs-only; full suite 637 passed, 1 skipped (Git Bash); local Markdown links validated; plan 43 contiguous B rows; `git diff --check` clean; CI passed.
+
+**Known limits:** strategy/policy clarification only (no new target); raw-capability/workflow/knowledge-guardrail baselines and hidden eval fixtures remain TBD Phase 5; research-positive supply thin; evaluator/raw selection/build not implemented; no new raw/data/training changes.
+
+---
+
 ## Knowledge asymmetry & research compensation — rubric v1.7 (2026-12-30, #112/#119)
+
+> **Superseded before raw selection (same day):** revised to **v1.8** with the strategic-direction clarification; v1.7 was never used for selection.
 
 **Why:** developer clarified that the B43 research/unknown-queue component exists because Frontier has very large parameter counts and can sometimes answer without search, whereas **Qwen4-35B-A3B has limited active parameters (~3B)** and must compensate for ignorance with **real retrieved data** — web search and all other sources (repo docs/source/tests, official/package docs, reference images, local files, tool experiments, memory/handoff). We must not teach Qwen to imitate frontier “no-search” on unknown-dependent facts.
 
