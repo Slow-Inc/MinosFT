@@ -6,7 +6,27 @@
 
 ---
 
+## Relation-aware targeted exploration — B42 + rubric v1.5 (2026-12-30, #112/#119)
+
+**Why:** developer clarified the goal: model must extrapolate from broad prompts using existing Frontier raw data; survey thoroughly before editing but **targeted, not read every file** — map file relationships/connections, read relevant chains deeply, consider alternatives/tradeoffs, lower tokens/noise while staying accurate; consistent with searching when unknown. Added before any raw selection; rubric moved **v1.4 → v1.5** (v1.0–v1.4 never used).
+
+**Evidence (composite, no new scan):** B2 Qwen first read/visual median 16 (target ≤7), 82 conjecture-dense edit-only steps (12.4%, 9/10; 56/82 after observation); B11 Qwen read+grep 3.0%, 97 pipe calls, Claude scoped 59–65%; B12 0/9 project config read; B18 call-site audit; B25/B38/B39/B41; Narze L1208 multi-layer fullstack; Qwen matched relation baseline absent → TBD Phase 5; B42 composite/medium-high confidence; 8–12 thin-supply documented.
+
+**What was done:**
+- Added **B42 Relation-aware targeted exploration & pre-edit understanding** + 4 tags (`B42.map`, `B42.trace`, `B42.select`, `B42.tradeoff`) to plan (B1–B42), canonical policy §1/§5/§7/§8, README, PRODUCT, taxonomy, Obsidian, ledger, expanded audit and glossary.
+- B42 requires: relation map (entry points/callers/imports/routes→services→DB/UI/configs/tests); targeted deep trace of relevant chains; evidence-based file/line selection; skip unrelated; stop when sufficient; alternatives/tradeoffs before edit; no read-all/whole-repo/log dumps; no architecture monologue/unrequested refactor; hidden impact/regression accuracy plus token/read/noise efficiency.
+- Revised rubric to **`coder-behavior-rubric-v1.5-2026-12-30`**: B42 real-project main primary; task-matched benchmark SWE/UI micro-arcs secondary for exploration/read efficiency only; never auth/DB/scale proof; B42 8–12 thin-supply documented; hidden-test/eval and rejected-list updates.
+- Updated plan §2.1/§2.5/§3.2/§3.4/§4.1/§4.4/Phase 4–5/§6/DoD and related docs; v1.0–v1.4 never used.
+
+**Validation:** docs-only; full suite 637 passed, 1 skipped (Git Bash); local Markdown links and plan table validated; `git diff --check` clean; CI passed.
+
+**Known limits:** B42 baselines TBD in Phase 5; evaluator/hidden-test fixtures/raw selection/build not implemented; direct relation-map baseline absent/composite; B42 supply thin; no new raw/data/training changes.
+
+---
+
 ## Production architecture & NFR reasoning — B41 + rubric v1.4 (2026-12-30, #112/#119)
+
+> **Superseded before raw selection (same day):** revised to **v1.5** with the B42 relation-aware exploration addendum; v1.4 was never used for selection.
 
 **Why:** developer example: a requirement only says “production system must support multiple users” without saying how; the model must infer and design the production architecture itself per software-engineering principles (maintainability, high quality, performance, security, operability) on limited hardware. Added before any raw selection; rubric moved **v1.3 → v1.4** (v1.0, v1.1, v1.2 and v1.3 were never used for selection).
 
