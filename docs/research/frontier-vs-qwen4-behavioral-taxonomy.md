@@ -9,7 +9,7 @@
 - **หลักฐานต้นทาง:**
   - `docs/reports/2026-12-28-claude-vs-qwen4-behavioral-audit-report.md` (8-subagent audit & corrections)
   - `docs/reports/2026-12-29-qwen4-inefficiency-expanded-audit.md` (expanded `B13–B23` audit)
-  - `docs/superpowers/plans/2026-12-29-v5.2-behavioral-sft-plan.md` (`v5.2` execution plan, `B1–B23`)
+  - `docs/superpowers/plans/2026-12-29-v5.2-behavioral-sft-plan.md` (`v5.2` execution plan, `B1–B25`)
   - `Obsidian-MinosFT/project/frontier-vs-qwen4-behavioral-gaps.md` (team memory)
 
 > **หลักการสำคัญ (ทำไมไม่ Overfit):** ตารางทั้ง 28 ข้อด้านล่างคือ **นิสัยการทำงานและสไตล์การสื่อสารที่ยึด Claude (Opus 5.6 / Fable 5.2 / Opus 5.5) เป็นเป้าหมาย (Claude-referenced Execution & Communication Policy)** ไม่ใช่การท่องจำโค้ดหรือความรู้เฉพาะ repo — คอลัมน์ Gemini 4 & Codex เป็นเพียงตัวเทียบ (comparison reference only) ว่าพฤติกรรมของ Claude เหมือนหรือต่างจากอีกสองค่ายแค่ไหน ไม่ใช่ teacher/target และไม่นำมาหาค่าเฉลี่ยเป็นเป้าหมาย — Base `Qwen4-35B-A3B` (active ~3B) มีความรู้ดิบสูงอยู่แล้ว (`DeepSWE 61.8`, `GPQA 86.9`, `APEX-Agents 59.0`) แต่ถูกฉุดด้วยนิสัยเสียจน **ช้า 3.55× (`49.7` vs `14.0` min/task)**, **พ่น token 3.17× (`278k` tok/task)**, **Organization `7/100`**, **Terminal-Bench `21.2`**, และ **FrontierCode `16.1`**
@@ -102,3 +102,4 @@
 - **#21–#23** (Zero-Sycophancy Opening, Zero Chatbot-Filler Closing, BLUF Direct Start) apply to every reply, not only a support slice; **#24** requires plan B13 to add Markdown structure/backtick/exact-citation measurement; **#25** proportional effort needs a task-size ratio metric.
 - Gemini 4 and Codex values in this file are comparator evidence only; do not use them as training sources or average them into Claude targets. Fable 5.2/Opus 5.6 also supply language/explanatory prose; Gemini 4 supplies language/elegance prose only.
 - Legacy full/tool-use Gemini records in `v8_2`/`v8_guided` (56 records; not selected) are excluded from behavior and language-only extraction; Gemini 4's language role uses prose-only language records.
+- **B24–B25 extension (2026-12-30):** **B24 Root-cause resolution & low-churn editing** and **B25 Hidden bug/task discovery & autonomous extrapolation** were added to the v5.2 plan/report as composite behavior targets; they are not part of the original 28 measured invariants above. Definitions, metrics and hidden-test eval design are in v5.2 plan §2.1/§6.1 and canonical policy.

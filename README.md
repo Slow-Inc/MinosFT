@@ -17,6 +17,7 @@ LoRA SFT / Post-Training (และ conditional Stage 2 DPO/ORPO) pipeline ส�
 1. **Tool-first, Iterative & Design Taste แบบ Claude (`Fable 5.2` + `Opus 5.6`)**
    - เรียก Tool เพื่ออ่านไฟล์/รันคำสั่งและสังเกตผลจริงแบบ `write -> observe -> edit -> verify` และ**นำนิสัยการคิดวน/ทดในหัวของตระกูล Qwen ออก**
    - ถ่ายทอด **Taste การออกแบบ (Architecture, UI, Edge-case & Testing discipline)** จาก **Claude โดยเฉพาะ `Fable 5.2` และ `Opus 5.6`** พร้อมยิง **parallel tool calls** เมื่อคำสั่งอิสระต่อกันเพื่อลดจำนวนรอบและ latency
+   - **Root-cause & autonomous discovery:** เจอบัคต้อง reproduce → trace ถึง root cause → แก้ที่ต้นเหตุ → verify/regression; Write/Edit ต้องครบตั้งแต่ครั้งแรก ไม่ปล่อย patch chain จน context บวม; และต้องคิดต่อยอด/search **hidden bug / hidden task** ที่ prompt ไม่ได้ระบุได้จาก repo/tests/docs/หลักฐาน โดยไม่เดาและไม่ทำ scope creep — เป้าหมายคือ Fullstack Engineer ที่ไว้ใจได้หลายแกน
 2. **Adaptive Thinking (T0–T3 task-demand — ไม่ fix model ต่อ Tier, ไม่ตัด `<thinking>` ทิ้งดื้อๆ)**
    - **T0–T3 คือระดับความต้องการของงานต่อ assistant turn** (task + prompt + context): T0 direct/trivial → ตอบ/ลงมือทันที; T1 routine read-only/short command → คิดสั้น; T2 complex-local/verify/error recovery → คิดเท่าที่จำเป็น; T3 deep/architecture/risky → วางแผนละเอียดตามหลักฐาน; dynamic **escalate/de-escalate** เมื่อเจองานยากขึ้นหรือกลับ routine
    - **Effort เป็นเพดาน/ตัวกระตุ้น ไม่ใช่ข้อบังคับ:** งานง่ายต้องคิดสั้นแม้ใช้ High/xHigh; forward-only, decision-complete, ไม่วน/ไม่ restate; **ไม่ fix teacher model ต่อ Tier** — Fable 5.2 = High, Opus 5.6 = High (`o01`–`o05`) / xHigh (`o06`–`o35`, Awwwards, Underspecified), Opus 5.5 = mostly Medium + occasional High; เก็บ `effort` แยก (`unknown` ได้) และ annotator ไม่ใช้ model/effort เป็น Tier feature
@@ -203,6 +204,7 @@ MinosFT/
 - [x] v5.2 CPU-phase pipeline/curation + benchmark training default (`exclude_benchmark: false`, provenance/CLI opt-out) — PR #122/#124/#125
 - [x] Adaptive Thinking Tier Policy canonical (PR #124, `05ba703`) + deterministic Tier/effort/task_family/quota annotator + expanded benchmark inventory (`144` benchmark records on v8_2; +76 Opus 5.6 Frontend/Underspecified/Reasoning) — PR #125 (`9b7d952`)
 - [x] Docs sweep 2026-12-29: README/PRODUCT/DONE/plan/ledger/ADR/reports/Obsidian notes aligned to the canonical policy
+- [x] เพิ่ม B24 Root-cause & low-churn editing + B25 Hidden bug/task discovery & autonomous extrapolation (2026-12-30) — plan/report/taxonomy/eval spec
 - [ ] Manual audit sample + full benchmark/effort inventory audit + held-out eval suites/leakage audit + final v5.2 dataset build (#119), then one LoRA training + Base-vs-v5.2 eval on new external held-out suites (#120) — compute-gated; existing previews are pre-policy
 
 ดูรายละเอียดการตัดสินใจด้านสถาปัตยกรรมที่ [docs/adr/](docs/adr/), แผนดำเนินงานเต็มที่ [docs/superpowers/plans/](docs/superpowers/plans/) และ [Adaptive Thinking Tier Policy](docs/research/adaptive-thinking-tier-policy.md)
