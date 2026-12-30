@@ -5,6 +5,21 @@
 > `DONE-archive-period.md` and leave a redirect line here.
 
 ---
+## v5.2 targeted-fill round 1 + rubric v1.13/B44 — 609 rows / 15,036,613 tokens (2026-12-30, #151/#112/#119)
+
+**Why:** developer authorised filling only the missing behavior spots from existing raw, with quality/density over volume; raw collection is stopped and language/support is closed.
+
+**What was done (CPU/data-only):**
+- **Rubric v1.13 + B44 + role gate:** added `scripts/v5_distill/rubric_v1_13.py` (44 parents, 70 extensions, B44 floor 12) and [v1.13 addendum](docs/research/2026-12-30-coder-behavior-target-audit-v1.13.md); B44 extensions `brief/delegate/handback/integrate/stop`, real-project main-agent only, benchmark/review/worker lanes forbidden, worker rows labelled but retained. TDD: `tests/test_v5_2_rubric_v1_13.py` (5 tests); full suite **709 passed, 1 skipped**.
+- **Candidate selection:** `data/analysis/audit_2026-12-28/v5_2/targeted_fill_round1/curated_v5_2_targeted_fill1.jsonl` — **609 rows / 15,036,613 tokens**, sha256 `6e608f980d5a6d5c1e4dd155951e06f759208756827ac7e70a954fe655094886`; manifest sha256 `a57d47ae6fcceeda24a622993d5e3cbef2509f0aef0eb511e9d319a30df06613`. Base 563 / 13,698,069 unchanged in content.
+- **New rows: 46 / 1,338,544 tokens** — B44 13 / 402,779 (all real-project main-agent; 18 B44-tagged rows incl. 5 B28 rows); B28 8 / 211,895 (12/12 B28 primary rows have trainable `AskUserQuestion`; base 381 declined to B42, base 507/546/547 promoted); mega +13 (1204→20), +9 (1178→12), +1 each 1018→6, 784→3, 842→3 and 935→2 via B28 row 2058. B44 primary 13 (range 12–15), B28 12.
+- **Primary coverage:** **266 evidence-gated primary reassignments** + 4 manual B28 corrections; 201 real / 65 benchmark; score floors recorded. All 44 parent lower bounds met **except B25 at 3/12 (+9 short; no real-project main-agent B25 evidence — recorded, not padded)**. 37 targets remain below upper (152 row-equivalents). Tag floors all pass; 18 B44-tag rows, extensions: brief/delegate/handback/integrate 18 each, stop 5; B28.risk_stop 2. Natural-primary counts reported separately — reassignments are coverage primary, not natural.
+- **Composition/QA:** SWE 79.06% / Taste 20.94%; models Opus 5.5 313/8.57M, Opus 5.6 185/4.20M, Fable 5.2 59/1.24M, Sonnet 5.5 52/1.02M; roles main 467 / worker_handback 96 / brief 30 / area 16; 0 duplicates, 0 >32k, 0 empty thinking; 0 overlap pairs >0.6 under `03_filter_rebalance` metric (new-vs-base max 0.5785; new-vs-new 0.5645); 10 fresh control-start rows flagged. Session-cap exception: 1205 14/12, 1206 16/8, 1208 26/20; max session share 4.27% <6%.
+- **Residuals recorded:** B25 +9 primary; 49/70 extension tags zero; micro-arcs 38 (≤6k) vs 240–300; mega 784/842 1 short, 1101 2 short; 37 upper-bound gaps; full manual audit, queue rebuild/dedupe, CPU blindness, final `03` build + `check_dataset`, held-out/leakage and server/training approval pending. No API/GPU/server/training; language/support unchanged at 591/263,390.
+
+**Report:** [2026-12-30-v5.2-behavior-targeted-fill-round1.md](docs/reports/2026-12-30-v5.2-behavior-targeted-fill-round1.md); data artifacts are gitignored; scripts untracked. Refs #151, #112, #119.
+
+---
 ## v5.2 behavior gap register + raw-collection stop decision (2026-12-30, #112/#119/#151)
 
 **Why:** developer stopped further raw collection and asked us to manage the existing raw data, prioritize Full Stack SWE / B1–B44 over language, accept the language shortfall, and record how much still has to be added per criterion. Quality/density over volume is the rule.
