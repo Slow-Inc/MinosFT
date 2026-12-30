@@ -1,8 +1,10 @@
 """Deterministic v5.2 curation funnel over a scripts/03_filter_rebalance.py --pool file.
 
-The funnel filters and tags candidate windows; it does not fabricate or rewrite content.
-Its manifest records every exclusion, tag count, per-session cap hit, and gate result so a
-later Stage 1/2 + final split can be audited against the same input.
+Without annotations this emits the preview candidate pool. With ``--annotations``
+(and ``--require-rubric`` for final selection) the annotation file drives one-pass
+rubric v1.12 selection, adding behavior tags, primary behavior, keep/reject reasons,
+evidence spans and review-only lanes to the manifest and selected examples.
+The funnel filters/tags; it does not fabricate or rewrite content.
 """
 from __future__ import annotations
 
@@ -24,6 +26,14 @@ if str(ROOT) not in sys.path:
 
 from scripts.v5_distill.adaptive_tier import annotate_example
 from scripts.v5_distill.extractor import compute_session_id, is_benchmark_messages
+from scripts.v5_distill.rubric_v1_12 import (
+    RUBRIC_VERSION,
+    behavior_coverage,
+    load_rubric_document,
+    normalize_behavior_tags,
+    route_violation,
+    validate_primary_behavior,
+)
 
 ORCHESTRATION_TOOLS = {"Agent", "SendMessage", "Workflow", "ReadNotifications"}
 SHELL_TOOLS = ("Bash", "bash", "exec_command", "shell_command", "run_command")
@@ -63,6 +73,72 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
             if line.strip():
                 rows.append(json.loads(line))
     return rows
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _load_annotations(rows: list[dict[str, Any]] | None) -> dict[int, dict[str, Any]]:
+    """Load one rubric annotation per pool_index; duplicate/malformed rows fail closed."""
+    if rows is None:
+        return {}
+    if not isinstance(rows, list):
+        raise ValueError("annotations must be a list of annotation objects")
+    out: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("annotation row must be an object")
+        if "pool_index" not in row:
+            raise ValueError("annotation missing pool_index")
+        raw_idx = row["pool_index"]
+        if isinstance(raw_idx, bool) or not isinstance(raw_idx, int):
+            raise ValueError(f"annotation pool_index must be an integer: {raw_idx!r}")
+        idx = raw_idx
+        if idx < 0:
+            raise ValueError(f"annotation pool_index must be non-negative: {idx}")
+        if idx in out:
+            raise ValueError(f"duplicate annotation for pool_index {idx}")
+        if not isinstance(row.get("keep"), bool):
+            raise ValueError(f"annotation pool_index {idx} needs boolean keep")
+        out[idx] = row
+    return out
+
+
+def _normalize_annotation(row: dict[str, Any]) -> dict[str, Any]:
+    """Validate one annotation; semantic choices (keep/reject) and evidence are mandatory."""
+    idx = row["pool_index"]
+    if row["keep"] is False:
+        reason = str(row.get("reject_reason") or "").strip()
+        if not reason:
+            raise ValueError(f"annotation pool_index {idx} rejected without reject_reason")
+        raw_tags = row.get("behavior_tags")
+        tags = normalize_behavior_tags(raw_tags) if raw_tags else []
+        return {"keep": False, "reject_reason": reason, "pool_index": idx, "behavior_tags": tags}
+    tags = normalize_behavior_tags(row.get("behavior_tags"))
+    primary = validate_primary_behavior(row.get("primary_behavior"), tags)
+    keep_reason = str(row.get("keep_reason") or "").strip()
+    if not keep_reason:
+        raise ValueError(f"annotation pool_index {idx} kept without keep_reason")
+    spans = row.get("evidence_spans")
+    if not isinstance(spans, list) or not spans or any(not isinstance(s, str) or not s.strip() for s in spans):
+        raise ValueError(f"annotation pool_index {idx} kept without non-empty evidence_spans")
+    review_only = row.get("review_only", False)
+    if not isinstance(review_only, bool):
+        raise ValueError(f"annotation pool_index {idx} review_only must be boolean")
+    return {
+        "keep": True,
+        "pool_index": idx,
+        "behavior_tags": tags,
+        "primary_behavior": primary,
+        "keep_reason": keep_reason,
+        "evidence_spans": [s.strip() for s in spans],
+        "review_only": review_only,
+    }
 
 
 def load_input_line_map(input_jsonl: Path) -> dict[str, int]:
@@ -206,10 +282,47 @@ def curate_pool(
     benchmark_lines: set[int],
     status: str = "preview_filtered_pool",
     max_selected: int | None = None,
+    annotations: list[dict[str, Any]] | None = None,
+    require_rubric: bool = False,
+    rubric_meta: dict[str, str] | None = None,
+    provenance: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Filter/tag a candidate pool deterministically; returns examples and a curation manifest."""
     if triage_rows is None or benchmark_lines is None:
         raise ValueError("curate_pool requires explicit triage_rows and benchmark_lines; audit inputs cannot be skipped")
+    if rubric_meta is None:
+        rubric_meta = load_rubric_document()
+    if str(rubric_meta.get("version") or "") != RUBRIC_VERSION:
+        raise ValueError(f"rubric metadata version mismatch: {rubric_meta.get('version')!r}")
+    prov = dict(provenance or {})
+    if "pool_sha256" not in prov:
+        digest = hashlib.sha256()
+        for example in pool:
+            digest.update((json.dumps(example, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
+        prov["pool_sha256"] = digest.hexdigest()
+    if annotations is not None and "annotations_sha256" not in prov:
+        digest = hashlib.sha256()
+        for row in annotations:
+            digest.update((json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
+        prov["annotations_sha256"] = digest.hexdigest()
+    if "config_sha256" not in prov:
+        prov["config_sha256"] = hashlib.sha256(
+            json.dumps(rules, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+    prov.setdefault("input_sha256", None)
+    prov.setdefault("annotations_sha256", None)
+    annotations_by_idx = _load_annotations(annotations)
+    annotated_mode = annotations is not None
+    if require_rubric and not annotated_mode:
+        raise ValueError("require_rubric=True requires an explicit annotations file")
+    if require_rubric and not annotations_by_idx:
+        raise ValueError("require_rubric=True requires at least one annotation")
+    unknown_annotations = sorted(set(annotations_by_idx) - set(range(len(pool))))
+    if unknown_annotations:
+        raise ValueError(f"annotations refer to unknown pool_index values: {unknown_annotations[:10]}")
+    # Validate every annotation's semantics before deterministic filters, so an
+    # invalid annotation cannot hide behind a candidate that is gated out earlier.
+    annotations_pre = {idx: _normalize_annotation(row) for idx, row in annotations_by_idx.items()}
     cfg = rules.get("examples") or {}
     exclude_benchmark = bool(cfg.get("exclude_benchmark", False))
     max_tokens = int(cfg.get("max_tokens", 32768))
@@ -221,6 +334,10 @@ def curate_pool(
     excluded: Counter[str] = Counter()
     groups: dict[str, list[tuple[int, dict[str, Any], list[str]]]] = defaultdict(list)
     seen_messages: set[str] = set()
+    normalized_annotations: dict[int, dict[str, Any]] = {}
+    rubric_rejections: list[dict[str, Any]] = []
+    annotation_checked: set[int] = set()
+    unannotated_eligible: list[int] = []
     for idx, example in enumerate(pool):
         meta = example.get("metadata") or {}
         sid = str(meta.get("session") or "")
@@ -242,7 +359,15 @@ def curate_pool(
         # Older audits marked collection benchmark rows as eval-only; under the
         # 2026-12-29 policy they are training data, so that disposition only
         # excludes non-benchmark rows (or the whole row when exclude_benchmark=True).
-        if disp in EXCLUDED_TRIAGE or (disp == "exclude_benchmark_eval_only" and not is_benchmark):
+        review_only_candidate = disp == "exclude_review_only_unless_micro_arc"
+        review_only_allowed = review_only_candidate and annotated_mode and idx in annotations_pre
+        if review_only_candidate and annotated_mode and require_rubric and idx not in annotations_pre:
+            unannotated_eligible.append(idx)
+            excluded[f"triage_{disp}"] += 1
+            continue
+        if (disp in EXCLUDED_TRIAGE and not review_only_allowed) or (
+            disp == "exclude_benchmark_eval_only" and not is_benchmark
+        ):
             excluded[f"triage_{disp}"] += 1
             continue
         model = str(meta.get("model") or "").strip().lower()
@@ -271,8 +396,59 @@ def curate_pool(
             excluded["duplicate_messages"] += 1
             continue
         seen_messages.add(msg_key)
+        if annotated_mode:
+            ann = annotations_pre.get(idx)
+            if ann is None:
+                excluded["unannotated"] += 1
+                unannotated_eligible.append(idx)
+                continue
+            annotation_checked.add(idx)
+            if ann["keep"] is False:
+                excluded["rubric_reject"] += 1
+                rubric_rejections.append({
+                    "pool_index": idx,
+                    "session": sid,
+                    "session_line": line,
+                    "decision": "annotator_reject",
+                    "reject_reason": ann["reject_reason"],
+                    "behavior_tags": ann.get("behavior_tags", []),
+                })
+                continue
+            if review_only_candidate and not ann["review_only"]:
+                excluded["rubric_review_only_required"] += 1
+                rubric_rejections.append({
+                    "pool_index": idx,
+                    "session": sid,
+                    "session_line": line,
+                    "decision": "review_only_required",
+                    "reject_reason": "triage exclude_review_only_unless_micro_arc requires review_only:true",
+                    "behavior_tags": ann["behavior_tags"],
+                })
+                continue
+            route = route_violation(
+                ann["behavior_tags"],
+                source_kind="benchmark" if is_benchmark else "real_project",
+                review_only=ann["review_only"],
+            )
+            if route:
+                excluded["rubric_route_gate"] += 1
+                rubric_rejections.append({
+                    "pool_index": idx,
+                    "session": sid,
+                    "session_line": line,
+                    "decision": "route_gate",
+                    "behavior_tags": ann["behavior_tags"],
+                    "reject_reason": f"route_violation: {route}",
+                })
+                continue
+            normalized_annotations[idx] = ann
         groups[sid].append((idx, example, tags))
 
+    if require_rubric and annotated_mode and unannotated_eligible:
+        raise ValueError(
+            "require_rubric=True requires annotations for every eligible candidate; "
+            f"missing pool_index values: {unannotated_eligible[:10]}"
+        )
     selected: list[tuple[int, dict[str, Any], str, int, list[str], int]] = []
     sessions_out: list[dict[str, Any]] = []
     capped_sessions = 0
@@ -342,13 +518,55 @@ def curate_pool(
                 "shortfall": minimum - selected_count,
             }
     selected.sort(key=lambda x: (x[3], x[0]))
-    curated = [annotate_example(x[1], benchmark=("benchmark" in x[4])) for x in selected]
+    if require_rubric and annotated_mode and not selected:
+        raise ValueError("require_rubric=True but no annotated candidates were selected")
+    annotated_selected = [x for x in selected if x[0] in normalized_annotations]
+    behavior_cov = (
+        behavior_coverage([normalized_annotations[x[0]]["behavior_tags"] for x in annotated_selected])
+        if annotated_mode
+        else {"by_tag": {}, "by_parent": {}, "shortfalls": {}}
+    )
+    primary_behavior_counts = Counter(
+        normalized_annotations[x[0]]["primary_behavior"] for x in annotated_selected
+    )
+    curated: list[dict[str, Any]] = []
+    for received in selected:
+        ex = annotate_example(received[1], benchmark=("benchmark" in received[4]))
+        ann = normalized_annotations.get(received[0])
+        if ann is not None:
+            meta = dict(ex.get("metadata") or {})
+            meta.update({
+                "rubric_version": RUBRIC_VERSION,
+                "behavior_tags": list(ann["behavior_tags"]),
+                "primary_behavior": ann["primary_behavior"],
+                "review_only": ann["review_only"],
+                "keep_reason": ann["keep_reason"],
+                "evidence_spans": list(ann["evidence_spans"]),
+            })
+            ex = {**ex, "metadata": meta}
+        curated.append(ex)
+    quota_tokens: Counter[str] = Counter()
+    quota_examples: Counter[str] = Counter()
+    for ex in curated:
+        group = str((ex.get("metadata") or {}).get("primary_quota_group") or "")
+        quota_tokens[group] += int((ex.get("metadata") or {}).get("tokens") or 0)
+        quota_examples[group] += 1
+    total_quota_tokens = sum(quota_tokens.values())
+    quota_summary = {
+        group: {
+            "examples": quota_examples[group],
+            "tokens": quota_tokens[group],
+            "token_share": round(quota_tokens[group] / total_quota_tokens, 4) if total_quota_tokens else 0.0,
+        }
+        for group in sorted(quota_tokens)
+    }
     gate_counts = selected_gate_counts(
         curated, input_lines=input_lines, benchmark_lines=benchmark, max_tokens=max_tokens,
     )
     manifest = {
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "status": status,
+        "rubric_version": RUBRIC_VERSION,
         "inputs": {
             "pool_examples": len(pool),
             "input_sessions_mapped": len(input_lines),
@@ -357,6 +575,25 @@ def curate_pool(
             "exclude_benchmark": exclude_benchmark,
             "benchmark_detection": "audit_lines_or_prompt_path",
         },
+        "rubric": {
+            "document": rubric_meta,
+            "mode": "annotated" if annotated_mode else "preview_unannotated",
+            "enforced": bool(require_rubric),
+            "annotations_supplied": len(annotations_by_idx),
+            "annotations_checked": len(annotation_checked),
+            "annotations_kept": len(normalized_annotations),
+            "annotations_selected": len(annotated_selected),
+            "annotations_rejected": len(rubric_rejections),
+            "annotations_missing_from_selected": sum(
+                1 for x in selected if x[0] not in normalized_annotations
+            ),
+            "annotations_ignored_by_deterministic_gates": len(
+                set(annotations_by_idx) - annotation_checked
+            ) if annotated_mode else 0,
+        },
+        "provenance": prov,
+        "rubric_rejections": rubric_rejections,
+        "quota_summary": quota_summary,
         "candidate_count": len(pool),
         "selected_count": len(curated),
         "excluded_counts": dict(excluded),
@@ -374,6 +611,10 @@ def curate_pool(
             "mega_min_ok": not mega_min_shortfalls,
             "mega_min_shortfall_count": len(mega_min_shortfalls),
             "mega_target_sessions_absent": sorted(mega_targets_absent),
+            "rubric_enforced": bool(require_rubric),
+            "behavior_tags_missing_selected": sum(
+                1 for ex in curated if not (ex.get("metadata") or {}).get("behavior_tags")
+            ),
         },
         "audit": {
             "benchmark_selected": gate_counts["benchmark_selected"],
@@ -387,6 +628,11 @@ def curate_pool(
             "by_primary_quota_group": dict(Counter(str((x.get("metadata") or {}).get("primary_quota_group") or "") for x in curated)),
             "by_task_tier": dict(Counter(str((x.get("metadata") or {}).get("task_tier") or "") for x in curated)),
             "by_effort": dict(Counter(str((x.get("metadata") or {}).get("effort") or "") for x in curated)),
+            "by_behavior_tag": behavior_cov["by_tag"],
+            "by_parent_behavior": behavior_cov["by_parent"],
+            "by_primary_behavior": dict(sorted(primary_behavior_counts.items())),
+            "behavior_floor_shortfalls": behavior_cov["shortfalls"],
+            "behavior_floors_applied": bool(annotated_mode),
         },
         "caps": {
             "sessions_capped": capped_sessions, "examples_dropped": capped_examples, "mega_cap_hits": mega_cap_hits,
@@ -411,13 +657,27 @@ def curate_pool(
                 "effort": (ex.get("metadata") or {}).get("effort"),
                 "task_family": (ex.get("metadata") or {}).get("task_family"),
                 "primary_quota_group": (ex.get("metadata") or {}).get("primary_quota_group"),
+                "behavior_tags": normalized_annotations.get(idx, {}).get("behavior_tags", []),
+                "primary_behavior": normalized_annotations.get(idx, {}).get("primary_behavior"),
+                "review_only": normalized_annotations.get(idx, {}).get("review_only", False),
+                "keep_reason": normalized_annotations.get(idx, {}).get("keep_reason"),
+                "evidence_spans": normalized_annotations.get(idx, {}).get("evidence_spans", []),
+                "rubric_version": RUBRIC_VERSION if idx in normalized_annotations else None,
             }
             for (idx, _orig, sid, line, tags, _), ex in zip(selected, curated)
         ],
-        "notes": [
-            "This is a deterministic filtered/tagged candidate pool, not a completed final dataset.",
-            "Stage 1/2 backfill for zero-think sessions and final quota/micro-arc curation remain compute-gated.",
-        ],
+        "notes": (
+            [
+                "Annotation-driven rubric v1.12 selection; manifest/rubric records the frozen document hash, tag coverage/floors and keep/reject decisions.",
+                "Manual audit sample and final build validation remain required before a final dataset.",
+            ]
+            if annotated_mode
+            else [
+                "This is a deterministic filtered/tagged candidate pool, not a completed final dataset.",
+                "Provide --annotations (and --require-rubric for final selection) to record rubric v1.12 behavior tags/reasons.",
+                "Stage 1/2 backfill for zero-think sessions and final quota/micro-arc curation remain compute-gated.",
+            ]
+        ),
     }
     return curated, manifest
 
@@ -429,6 +689,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--config", type=Path, required=True)
     ap.add_argument("--triage", type=Path, required=True)
     ap.add_argument("--benchmark-audit", type=Path, required=True)
+    ap.add_argument("--annotations", type=Path, help="JSONL rubric v1.12 annotations keyed by pool_index")
+    ap.add_argument("--rubric", type=Path, default=None,
+                    help="audit report containing the frozen Rubric ID (default: docs/research/2026-12-30-coder-behavior-target-audit.md)")
+    ap.add_argument("--require-rubric", action="store_true",
+                    help="require annotation-driven selection with valid v1.12 tags/reasons/evidence")
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--status", default="preview_filtered_pool")
     ap.add_argument("--max-selected", type=int, default=None, help="Trim selected examples to this quota, respecting mega_min_examples")
@@ -445,10 +710,29 @@ def main(argv: list[str] | None = None) -> int:
     if bench_obj is None or not isinstance(bench_sessions, list):
         raise SystemExit(f"benchmark audit not found or malformed: {args.benchmark_audit}")
     bench_lines = {int(x["line"]) for x in bench_sessions}
-    curated, manifest = curate_pool(
-        pool, input_lines=input_lines, rules=rules, triage_rows=triage,
-        benchmark_lines=bench_lines, status=args.status, max_selected=args.max_selected,
-    )
+    try:
+        rubric_meta = load_rubric_document(args.rubric)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(str(exc))
+    try:
+        annotations = _read_jsonl(args.annotations) if args.annotations else None
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"annotations not found: {args.annotations}: {exc}")
+    provenance = {
+        "pool_sha256": _file_sha256(args.pool),
+        "input_sha256": _file_sha256(args.input),
+        "config_sha256": _file_sha256(args.config),
+        "annotations_sha256": _file_sha256(args.annotations) if args.annotations else None,
+    }
+    try:
+        curated, manifest = curate_pool(
+            pool, input_lines=input_lines, rules=rules, triage_rows=triage,
+            benchmark_lines=bench_lines, status=args.status, max_selected=args.max_selected,
+            annotations=annotations, require_rubric=args.require_rubric, rubric_meta=rubric_meta,
+            provenance=provenance,
+        )
+    except ValueError as exc:
+        raise SystemExit(str(exc))
     args.out_dir.mkdir(parents=True, exist_ok=True)
     (args.out_dir / "curated_v5_2.jsonl").write_text(
         "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in curated), encoding="utf-8", newline="\n",

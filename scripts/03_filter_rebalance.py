@@ -50,6 +50,12 @@ from scripts.v5_distill.extractor import (
     is_benchmark_messages as _is_benchmark_messages,
 )
 from scripts.v5_distill.adaptive_tier import detect_benchmark_pack, infer_effort
+from scripts.v5_distill.rubric_v1_12 import (
+    RUBRIC_VERSION,
+    load_rubric_document,
+    normalize_behavior_tags,
+    validate_primary_behavior,
+)
 
 _spec = importlib.util.spec_from_file_location("redact_normalize", ROOT / "scripts" / "02_redact_normalize.py")
 norm = importlib.util.module_from_spec(_spec)
@@ -1696,6 +1702,67 @@ def describe_code(root: Path = ROOT) -> dict[str, Any]:
         return {"code_commit": None, "code_dirty": None}
 
 
+def resolve_rubric_version(examples: list[dict[str, Any]], explicit: str | None = None) -> tuple[str | None, list[str]]:
+    """Record the frozen rubric version from the CLI or a single selected-example version."""
+    versions = sorted({
+        str((e.get("metadata") or {}).get("rubric_version") or "").strip()
+        for e in examples
+    } - {""})
+    if explicit and str(explicit).strip():
+        chosen = str(explicit).strip()
+        if chosen != RUBRIC_VERSION:
+            raise ValueError(f"--rubric-version {chosen!r} is not {RUBRIC_VERSION!r}")
+        if versions and any(version != chosen for version in versions):
+            raise ValueError(
+                f"--rubric-version {chosen!r} conflicts with selected examples' rubric_version(s) {versions}"
+            )
+        return chosen, versions
+    if len(versions) > 1:
+        raise ValueError(f"selected examples have mixed rubric_version values: {versions}")
+    if versions and versions[0] != RUBRIC_VERSION:
+        raise ValueError(f"selected examples have unknown rubric_version {versions[0]!r}; expected {RUBRIC_VERSION!r}")
+    return (versions[0] if versions else None), versions
+
+
+def validate_rubric_metadata(examples: list[dict[str, Any]], *, expected_version: str | None = None) -> dict[str, int]:
+    """Count selected examples that do not satisfy the frozen rubric metadata contract."""
+    counts = {
+        "behavior_tags_missing_selected": 0,
+        "behavior_tags_invalid_selected": 0,
+        "primary_behavior_invalid_selected": 0,
+        "keep_reason_missing_selected": 0,
+        "evidence_spans_missing_selected": 0,
+        "rubric_version_missing_selected": 0,
+        "rubric_version_mismatch_selected": 0,
+    }
+    for example in examples:
+        meta = example.get("metadata") or {}
+        raw_tags = meta.get("behavior_tags")
+        if not raw_tags:
+            counts["behavior_tags_missing_selected"] += 1
+        else:
+            try:
+                tags = normalize_behavior_tags(raw_tags)
+            except ValueError:
+                counts["behavior_tags_invalid_selected"] += 1
+            else:
+                try:
+                    validate_primary_behavior(meta.get("primary_behavior"), tags)
+                except ValueError:
+                    counts["primary_behavior_invalid_selected"] += 1
+        if not str(meta.get("keep_reason") or "").strip():
+            counts["keep_reason_missing_selected"] += 1
+        spans = meta.get("evidence_spans")
+        if not isinstance(spans, list) or not spans or any(not isinstance(s, str) or not s.strip() for s in spans):
+            counts["evidence_spans_missing_selected"] += 1
+        version = str(meta.get("rubric_version") or "").strip()
+        if not version:
+            counts["rubric_version_missing_selected"] += 1
+        elif expected_version and version != expected_version:
+            counts["rubric_version_mismatch_selected"] += 1
+    return counts
+
+
 def qwen4_counter(folder: Path) -> Count:
     tok = chat_mask.load_tokenizer(folder)  # the files of the dataset check and of the training run
 
@@ -1758,6 +1825,10 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--examples", type=Path, action="append", default=[],
                     help="already-built examples (jsonl); each replaces the pool example it rewrites (#19)")
+    ap.add_argument("--rubric-version", default=None,
+                    help="frozen raw-selection rubric version recorded in manifest (e.g. coder-behavior-rubric-v1.12-2026-12-30)")
+    ap.add_argument("--require-rubric-metadata", action="store_true",
+                    help="fail closed unless every selected example has behavior_tags and the same rubric_version")
     args = ap.parse_args()
     rules = load_rules(args.config)
 
@@ -1794,6 +1865,30 @@ def main() -> int:
     manifest.update(turn_outcomes=turn_outcomes, available=available, trained_turns=sum(turns), untrained_turns=len(turns) - sum(turns),
                     effort=dict(Counter(e["reasoning_effort"] for e in train)),
                     rules_sha256=hashlib.sha256(args.config.read_bytes()).hexdigest(), **describe_code())
+    selected = train + val
+    try:
+        rubric_version, rubric_versions = resolve_rubric_version(selected, args.rubric_version)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
+    metadata_counts = validate_rubric_metadata(selected, expected_version=rubric_version)
+    if args.require_rubric_metadata:
+        if not rubric_version:
+            raise SystemExit("--require-rubric-metadata requires a resolved rubric version")
+        failures = {key: value for key, value in metadata_counts.items() if value}
+        if failures:
+            raise SystemExit(
+                f"--require-rubric-metadata: selected examples fail rubric checks: {failures}"
+            )
+    rubric_document = None
+    if rubric_version:
+        try:
+            rubric_document = load_rubric_document()
+        except (OSError, ValueError) as exc:
+            raise SystemExit(str(exc))
+    manifest["rubric_version"] = rubric_version
+    manifest["rubric_document"] = rubric_document
+    manifest["rubric_versions_selected"] = rubric_versions
+    manifest.update(metadata_counts)
     args.out.mkdir(parents=True, exist_ok=True)
     for name, rows in (("train", train), ("val", val)):
         with (args.out / f"{name}.jsonl").open("w", encoding="utf-8", newline="\n") as f:
