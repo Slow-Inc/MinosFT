@@ -981,6 +981,18 @@ def test_every_path_of_a_list_of_paths_is_masked(raw, want):
     assert load_norm_module().redact_text(raw)[0] == want
 
 
+def test_https_and_http_github_urls_are_not_masked_as_local_repo_paths():
+    """http(s)://github... must not match the `<drive>:/Github` repo-mask rule (#141)."""
+    mod = load_norm_module()
+    for url in ("https://github.com/Slow-Inc/MinosFT", "http://github.com/Slow-Inc/MinosFT"):
+        raw = f"see {url} and D:/Github/Slow-Inc/MinosFT"
+        cleaned, hits = mod.redact_text(raw)
+        assert url in cleaned
+        assert "D:/Github" not in cleaned
+        assert "<REPO>/Slow-Inc/MinosFT" in cleaned
+        assert hits >= 1
+
+
 def test_vietnamese_diacritics_in_thai_prose_counts_as_cross_language_leakage():
     """#98: Qwen4 leaked `khối` inside Thai prose (`198,000 เป็น khốisolid`); catch it unless asked for."""
     mod = load_norm_module()

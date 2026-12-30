@@ -78,10 +78,27 @@ FAILURE_RE = re.compile(
     re.MULTILINE | re.IGNORECASE)
 REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)  # Antigravity's wrapper
 NOTICE_RE = re.compile(
-    r"\s*(?:\[(?:SYSTEM NOTIFICATION|handback-send-enforce|Your previous response had|Usage limit reached;|Earlier usage-limit notes)|# AGENTS\.md instructions|Base directory for this skill:"
+    r"\s*(?:Your claude\.ai usage limit has reset\.|Something went wrong while you were working\.|A session-scoped Stop hook is now active with condition:|Output token limit hit\. Resume directly|\[(?:SYSTEM NOTIFICATION|handback-send-enforce|Your previous response had|Usage limit reached;|Earlier usage-limit notes)|# AGENTS\.md instructions|Base directory for this skill:"
     r"|<(?:skill>|task-notification|system-reminder|local-command|command-|bash-|environment_context|recommended_plugins"
     r"|subagent_notification|hook_prompt|in-app-browser-context|turn_aborted)|Goal check-in:|This session is being continued|Another Claude session sent a message|Stop hook feedback|\[Request interrupted"
     r"|The coordinator sent a message while you were working:|Comments on artifact URI:|Continue if you have next steps, or stop and ask for clarification|\(Re-invocation of /|/(?:compact|clear|reset|new)\b\s*$)")
+# Harness control messages that must not enter history/anchors: usage-limit and
+# auto-continue notices, and local /compact command wrappers (#141 raw-data
+# cleansing). Other NOTICE_RE entries (e.g. continuation summaries and
+# system-reminders) stay in history by design.
+HARNESS_CONTROL_NOTICE_RE = re.compile(
+    r"^\s*(?:"
+    r"Your claude\.ai usage limit has reset\..*"
+    r"|\[Earlier usage-limit notes no longer apply\..*"
+    r"|Something went wrong while you were working\. Please continue from where you left off\."
+    r"|A session-scoped Stop hook is now active with condition:.*"
+    r"|Output token limit hit\. Resume directly.*"
+    r"|<local-command-caveat>.*?</local-command-caveat>"
+    r"|<command-name>.*?</command-name>.*"
+    r"|<local-command-stdout>.*?</local-command-stdout>"
+    r")\s*$",
+    re.DOTALL,
+)
 # These run on JSON text, so a mail may stand right after an escape such as \n
 PERSONAL_RES = ((re.compile(r"(?:(?<=\\n)|(?<=\\r)|(?<=\\t)|(?<![\\\w.+-]))(?!(?:git|no-?reply)@)[\w.+-]+@(?!example\.)(?:[\w-]+\.)+"
                             r"(?:com|org|net|edu|gov|io|dev|app|ai|co|me|info|th|jp|uk|de)(?![\w-])"), "<EMAIL>"),
@@ -214,7 +231,14 @@ def _pseudonyms(session: str, rules: dict[str, Any]) -> Callable[[str], str]:
     pattern = re.compile("|".join(["<REPO>", "<WORKSPACE>", "<USER>"]
                                   + [re.escape(n) if len(n) >= UNIQUE_NAME_CHARS else
                                      rf"(?:(?<![A-Za-z0-9])|(?<=\\[bnrt])){re.escape(n)}(?![A-Za-z0-9])" for n in names]), re.IGNORECASE)
-    return lambda text: pattern.sub(lambda m: lookup[m[0].lower()], text)
+    def rename(text: str) -> str:
+        # Repair legacy pre-fix URL corruption before replacing <REPO>: the old
+        # GITHUB_REPO_PATH_RE matched the `s:` inside `https://github...` and
+        # produced `http<REPO>.com`; left un-repaired it became httpC:/work.com.
+        repaired = text.replace("http<REPO>", "https://github")
+        return pattern.sub(lambda m: lookup[m[0].lower()], repaired)
+
+    return rename
 
 
 def _tool_text(text: str) -> str:
@@ -434,6 +458,14 @@ def _keep_latest_pictures(window: list[dict[str, Any]], keep: int) -> None:
 def _is_notice(text: str) -> bool:
     """A user-role message that the harness wrote: no example starts at it, and it is not what a task asks."""
     return bool(NOTICE_RE.match(text) or IMAGE_NOTICE_RE.fullmatch(text))
+
+
+def _strip_harness_control_notices(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop harness control messages from history, not only from anchor selection."""
+    return [
+        m for m in messages
+        if not (m.get("role") == "user" and HARNESS_CONTROL_NOTICE_RE.match(str(m.get("content") or "")))
+    ]
 
 
 def _request(text: str) -> str:
@@ -935,7 +967,9 @@ def build_examples(record: dict[str, Any], rules: dict[str, Any], count: Count, 
             "effort_evidence": benchmark_evidence,
         }
     keep_images = cfg.get("keep_images") or 0
-    source_msgs = _with_known_results(_one_turn_each(_portable(_with_pictures(record["messages"], keep_images), meta["source"], rules)))
+    source_msgs = _with_known_results(_one_turn_each(_portable(
+        _with_pictures(_strip_harness_control_notices(record["messages"]), keep_images), meta["source"], rules
+    )))
     source_msgs = _mark_policy_breaks(source_msgs, meta["source"], rules, meta["model"])
     if not source_msgs or meta.get("training_use") == "language_only" and (
             len(_request(source_msgs[0]["content"])) < cfg["min_anchor_chars"] or any(FLATTERY_RE.search(m["content"]) for m in source_msgs[1:])):
