@@ -5,6 +5,18 @@
 > `DONE-archive-period.md` and leave a redirect line here.
 
 ---
+## v5.2 behavior gap register + raw-collection stop decision (2026-12-30, #112/#119/#151)
+
+**Why:** developer stopped further raw collection and asked us to manage the existing raw data, prioritize Full Stack SWE / B1–B44 over language, accept the language shortfall, and record how much still has to be added per criterion. Quality/density over volume is the rule.
+
+**What was recorded:**
+- **Decisions:** no more raw collection; language/support closed for this pass at **591 rows / 263,390 tokens (1.89%)** — target 0.5–0.7M / 3–5% **not met, shortfall accepted** (not the main dataset goal); main focus = Full Stack SWE + B1–B44; quality-first/no padding; Opus 5.5 remains English-only fallback after primary exhaustion (not used).
+- **Current behavior selection unchanged: 563 rows / 13,698,069 tokens**; readiness audit + plan exist, but **behavior targeted fill has NOT started**; no rubric v1.13/B44/role gate/reannotation/re-curation/final build.
+- **Per-target gap table (B1–B44)** written to `docs/reports/2026-12-30-v5.2-behavior-gap-register.md` (+ computed JSON under gitignored data): formal tag floors B1–B43 pass; **B44 missing 12**; **31 targets below lower-bound primary target → +295 primary rows to lower / +421 to upper**; natural-primary basis: 29 targets, +327; 17 targets zero natural primary; B4/B43 (and B1/B22/B25) benchmark-only primary issue; 50/65 extension tags zero; micro-arcs 38 vs 240–300 (**+202**); mega 7 shortfalls; composition 563 vs 1,300–1,600.
+- **Existing-raw fill feasibility:** B44 has 156 main-agent candidate rows (needs ≥12; rubric v1.13 + role gate first); mega 1178 +9 and 1204 +13 possible, 935 +1 / 1018 +1, 784/842 at most +1 each (still 1 short each), 1101 cannot reach min (+2 short); pool ≤6k only 160 rows total → micro target likely needs new short-window extraction from existing raw and still may shortfall; extension tags need evidence annotation/de-scope, not new raw.
+- **Next order:** rubric v1.13 + B44 + role gate → targeted fill from existing raw (mega/B44/zero-natural targets) → evidence annotation including extension subtags → reannotation/re-curation → manual audit → final build; record all residual shortfalls. No API/GPU/server/training. Docs: gap register, plan, ledger, README, Obsidian; full suite **704 passed, 1 skipped**.
+
+---
 ## v5.2 report-style language primary expansion — 91 rows / 92,916 tokens (2026-12-30, #151/#112)
 
 **Why:** developer prioritised dataset quality over volume and authorised Opus 5.5 only after primary models are exhausted; primary report-style expansion was the next step after the 30-row pilot.
