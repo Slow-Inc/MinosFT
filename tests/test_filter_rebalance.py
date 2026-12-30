@@ -1173,6 +1173,11 @@ def test_encrypted_fernet_blobs_in_calls_are_context_only(rules):
 @pytest.mark.parametrize("notice", [
     "The coordinator sent a message while you were working: finish the audit now",
     "[Usage limit reached; try again later]",
+    "Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.",
+    "Something went wrong while you were working. Please continue from where you left off.",
+    "A session-scoped Stop hook is now active with condition: finish the audit",
+    "Output token limit hit. Resume directly — no apology, no recap of what you were doing.",
+    "[Earlier usage-limit notes no longer apply. Continue working normally. Don't mention this to the user.]",
     "Comments on artifact URI: file:///C:/Users/dev/plan.md\n<USER_REQUEST>\n</USER_REQUEST>",
     "Continue if you have next steps, or stop and ask for clarification.",
     "/compact",
@@ -1184,6 +1189,50 @@ def test_new_harness_notices_and_slash_commands_are_not_requests(rules, notice):
     rules["examples"]["max_tokens"] = 300
     examples = build(record(user(notice), call(1), result(1), user("now write the release notes"), say("notes", "p")), rules)
     assert [e["messages"][0]["content"] for e in examples] == ["now write the release notes"]
+
+
+def test_usage_limit_notice_is_stripped_from_history(rules):
+    """A reset/auto-continue anchor must not remain as a history witness (#141)."""
+    rules["examples"]["max_tokens"] = 300
+    notice = "Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete."
+    examples = build(record(user("fix the parser"), call(1), result(1), user(notice), call(2), result(2), say("fixed", "p")), rules)
+    assert examples
+    dumped = json.dumps(examples, ensure_ascii=False)
+    assert "usage limit has reset" not in dumped
+
+
+@pytest.mark.parametrize("notice", [
+    "A session-scoped Stop hook is now active with condition: finish the audit",
+    "Output token limit hit. Resume directly — no apology, no recap of what you were doing.",
+])
+def test_stop_hook_and_token_limit_notices_are_stripped_from_history(rules, notice):
+    """Harness control anchors must not remain as history witnesses (#141)."""
+    rules["examples"]["max_tokens"] = 300
+    examples = build(record(user(notice), call(1), result(1), user("now write the release notes"), say("notes", "p")), rules)
+    assert examples
+    dumped = json.dumps(examples, ensure_ascii=False)
+    assert notice[:40] not in dumped
+
+
+def test_local_command_control_messages_are_stripped_from_history(rules):
+    rules["examples"]["max_tokens"] = 300
+    messages = (
+        user("fix the parser"), call(1), result(1),
+        user("<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request.</local-command-caveat>"),
+        user("<command-name>/compact</command-name> <command-message>compact</command-message> <command-args></command-args>"),
+        user("<local-command-stdout>Compacted</local-command-stdout>"),
+        call(2), result(2), say("fixed", "p"),
+    )
+    examples = build(record(*messages), rules)
+    assert examples
+    dumped = json.dumps(examples, ensure_ascii=False)
+    assert "local-command" not in dumped and "/compact" not in dumped
+
+
+def test_legacy_http_repo_url_placeholder_is_repaired(rules):
+    rename = fr._pseudonyms("session", rules)
+    assert rename("see http<REPO>.com/Slow-Inc/MinosFT") == "see https://github.com/Slow-Inc/MinosFT"
+    assert rename("see http<REPO>.githubassets.com/a") == "see https://github.githubassets.com/a"
 
 
 @pytest.mark.parametrize("prompt, source", [

@@ -138,14 +138,14 @@ OPAQUE_VALUE_RE = re.compile(rf"(?:Bearer\s+)?(?:{_OPAQUE_VALUE}|(?={_DOTTED}*[0
 # Stop before escaped newline/tab sequences (\r, \n, \t) or quotes/whitespace so adjacent paths are never swallowed.
 _PATH_TAIL = r"(?:(?:\\+(?!(?:r\\n|[rnt](?![A-Za-z0-9_])|[\"']))|/)[^\s\"'`<>|\\]+)*"
 WIN_USER_PATH_RE = re.compile(
-    r"(?:[A-Za-z]:|(?<![A-Za-z0-9.])/[A-Za-z])[\\/]+Users[\\/]+[^\\/\s\"'`<>|:]+(" + _PATH_TAIL + r")",
+    r"(?:(?<!http)(?<!htt)[A-Za-z]:|(?<![A-Za-z0-9.])/[A-Za-z])[\\/]+Users[\\/]+[^\\/\s\"'`<>|:]+(" + _PATH_TAIL + r")",
     re.IGNORECASE,
 )
 POSIX_USER_PATH_RE = re.compile(
     r"(?<![A-Za-z0-9.])(?<!<WORKSPACE>)/(?:Users|home)/[^/\s\"'`<>|:\\]+((?:/[^\s\"'`<>|:\\]+)*)"  # not the rest of a masked path
 )
 GITHUB_REPO_PATH_RE = re.compile(
-    r"(?:[A-Za-z]:|(?<![A-Za-z0-9.])/[A-Za-z])[\\/]+Github(" + _PATH_TAIL + r")",
+    r"(?:(?<!http)(?<!htt)[A-Za-z]:|(?<![A-Za-z0-9.])/[A-Za-z])[\\/]+Github(" + _PATH_TAIL + r")",
     re.IGNORECASE,
 )
 VIRTUAL_LAN_IP_RE = re.compile(

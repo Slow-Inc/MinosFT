@@ -5,6 +5,22 @@
 > `DONE-archive-period.md` and leave a redirect line here.
 
 ---
+## v5.2 raw cleansing: URL redaction + harness control notices fixed; round1 selection/queue cleansed (2026-12-30, #141)
+
+**Why:** developer asked to audit raw data after Gemini found a URL-redaction bug and usage-limit notice anchors; follow-up direction was to focus on behavior, not harness-specific tool names (do not gate/drop rows because one target harness lacks a tool).
+
+**What was done:**
+- Source fixes with tests: `02_redact_normalize.py` no longer masks `https://github...` as a drive path; `03_filter_rebalance.py` adds reset/auto-continue/stop-hook/token-limit patterns to `NOTICE_RE`, strips harness control messages from example history via `HARNESS_CONTROL_NOTICE_RE`, and repairs legacy `http<REPO>` URLs in `_pseudonyms`. Full suite **667 passed, 1 skipped**.
+- Cleansed round1 into new paths (baseline untouched): **600 → 563 rows**, **14,687,783 → 13,698,069 tokens**; 409 real + 154 benchmark; SWE 77.24% / Taste 22.76%. **37 harness control-anchor rows cut** (989,714 tokens: reset/something-wrong 11, Stop-hook state 24, token-limit resume 2); 4 rows kept with notices stripped in place (152, 521, 522, 567); URL corruption repaired in **204 selected rows (34 train=True)** without cutting them; pool 1,297 URL rows / 5,718 URL strings and 220 control-message rows / 338 messages cleaned; annotations 48 URL spans repaired, 192 spans reindexed, 26 notice-derived task spans corrected, 4 primaries rebalanced; coverage floors {}, 42/43 targets ≥3 primary (B28=2); extension tags B5.ci 69 / B10.deps 95 / B38.external_docs 149 (floors met); `mega_min_ok=false` shortfall 7.
+- Behavior-first harness policy applied: **93 worker `SubagentHandback` rows retained and labelled worker lane** (81 train rows / 86 train calls; 2,312,047 tokens; 69 sessions) via `worker_handback_lane.json`, **not B44 main**; main-agent delegation rows remain 0. **`AskUserQuestion` retained as B28 behavior** (4 train rows / 7 train calls; 17 rows / 22 calls overall). No strict single-harness tool-catalog gate added. Retained context anchors observed: Chrome tool doc 6 rows / 160,247 tokens, Workflow authoring reference 3 / 92,573, AFK goal resume 8 / 129,374 (flagged for rubric v1.13).
+- Rebuilt cleansed Stage 1 queue for **284 zero-think rows** (104 sessions; 7,345,887 tokens): **4,392 turns**, 384 turns with images, 0 unresolved; CPU blindness **4,392/4,392 passed, 0 blocked** (6 workers); estimated Stage 1 cost **~$13.22**. Legacy `full_normalized_v8_2.jsonl` was left unchanged (392 rows / 7,133 `http<REPO>` placeholders remain; 03 repairs at build time and computes session IDs before pseudonym repair; 02 fixed for future rebuilds).
+- Plan §2.12/§4.5 updated with the harness/tool behavior policy; report at `docs/reports/2026-12-30-v5.2-raw-cleansing.md`; cleansed artifacts under `data/analysis/audit_2026-12-28/v5_2/rubric_selected_round1_cleansed/`, `annotations_round1_cleaned.jsonl`, `annotation_summary_cleaned.json`, `data/interim/guided_thinking_v5/v5_2/pool_cleaned.jsonl`, `data/interim/guided_thinking_v5/v5_2_selected_round1_cleansed/` (gitignored data).
+
+**Validation:** full pytest **667 passed, 1 skipped**; strict `curate_v5_2.py --require-rubric` exit 0 (`annotations_checked=1628`, kept 563, rejected 1,065, missing 0, ignored 0, all hard gates clean); queue mapping 4,392 turns, 0 unresolved; CPU parallel blindness 4,392/4,392 pass, 0 blocked; `git diff --check` clean. No API, GPU, server, training or `.env` access.
+
+**Next:** §4.5 B44/rubric v1.13 gate remains open — audit addendum, role gate/worker-lane policy, reannotation/re-curation with replacement candidates for the 37 cut control-anchor rows (mostly B30/B21), manual audit sample, held-out fixtures/leakage audit, then explicit server approval.
+
+---
 ## v5.2 plan adds B44 Subagent usage + pre-server gate (2026-12-30, #141/#121)
 
 **Why:** developer directed adding subagent usage to the plan, with a Subagent section before opening the server; the overlap check also found worker-only SubagentHandback rows and no main-agent delegation in selected round1.
