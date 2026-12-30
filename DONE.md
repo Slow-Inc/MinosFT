@@ -5,6 +5,20 @@
 > `DONE-archive-period.md` and leave a redirect line here.
 
 ---
+## v5.2 language/support round 1 — 500-row slice + raw supply survey + target decision (2026-12-30, #151/#112/#119)
+
+**Why:** developer asked when Gemini 4 language data would fill the empty language/support slice, confirmed the teacher set (Fable 5.2 + Opus 5.6 + Gemini 4), and authorised targeted fill plus other-model fallback (e.g. Opus 5.5) if supply was short.
+
+**What was done:**
+- Surveyed raw/normalized/generated prose: `~/.claude/projects` 1,252 files (~5.65 GB); existing v5 language/trivial **1,212 rows / 295,515 tool-free tokens** (legacy metadata 491,153 included 195,638 tokens of tool schemas on 152 rows); new Gemini 4 collector **247 rows / 67,277 tokens** (v1 239 + v2 8 new); Opus 5.6 pure tool-free prose **11 sessions / 11,926 tokens** (7 prompts already in behavior selection → excluded; 4 selected / 5,477); Opus 5.6 trivial 111 / 27,615; Fable 5.2 **0 usable** (0 pure sessions; raw text-only mostly tool-session status); Opus 5.5 English fallback **0 clean self-contained direct pairs** (Thai disallowed); Gemini 4 Antigravity 215 Thai direct pairs (164 regex-screened / 112,635 tokens) reserve-only, context/safety review needed.
+- Built deterministic round-1 slice: **500 rows / 170,474 tokens** (`language` 350 / 130,474; `trivial` 150 / 40,000; Thai 200 / English 300; Gemini 4 385 rows / 137,382 tokens; Opus 5.6 115 / 33,092; Fable 5.2 0; Opus 5.5 0). All rows `tools: []`, `reasoning_effort: off`, zero tool calls, unique prompts; 500/500 encode back to 170,474 tokens; 0 CJK/control/URL/placeholder/personal-secret hits; 0 prompt overlap with behavior selection. Selected sha256 `09c1f31f139e5dee0e88d2cc1ce6f9f7c0b1124c5aa4a4cbcb6c40ab9bfa8d96`; manifest sha256 `e642a8d1032c8aafb4773a21e50857a6a5ade65bd22b269e7577bfcb911cb30f`; artifacts under gitignored `data/analysis/audit_2026-12-28/v5_2/language_support_round1/`.
+- **Target decision:** rows met (500), tokens **not** met (170,474 vs 0.5–0.7M; 1.23% of current 13.70M behavior base; 329,526 short of lower bound). Full clean primary supply is only 1,463 rows / 368,269 tokens (2.62%); hitting 0.5M needs looser rows or longer approved prose. No padding with tool-session reports/context-bound Q&A.
+- **Audit finding:** 7 Opus 5.6 tool-free creative-prose rows already sit in cleansed behavior selection as `slice=reasoning` (B32/B33); excluded from language, flagged for rubric v1.13 re-triage.
+- Docs: new report `docs/reports/2026-12-30-v5.2-language-support-slice.md`; plan update (teacher policy + language round-1 deviation); ledger; Obsidian memory; issue #151. Sonnet 5.5 recorded as approved **supplemental behavior fill-only** Claude teacher (not language); worker/brief lane remains proposed pending confirmation. No code/data/API/GPU/server/training change in tracked files; full suite **704 passed, 1 skipped**.
+
+**Next:** developer decision on token target (accept 500-row/170k shortfall, expand rows, generate longer approved prose, or review Antigravity reserve); re-triage 7 prose rows; continue §4.5 rubric v1.13/B44 + role gate + reannotation/re-curation before server/training.
+
+---
 ## v5.2 selection readiness audit — B1–B44 alignment and gap register (2026-12-30, #112/#119/#141)
 
 **Why:** developer asked how ready the selected raw data is to enter the pipeline and whether it aligns with the 40+ behavior headings.
