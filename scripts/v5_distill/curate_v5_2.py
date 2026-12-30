@@ -4,7 +4,9 @@ Without annotations this emits the preview candidate pool. With ``--annotations`
 (and ``--require-rubric`` for final selection) the annotation file drives one-pass
 rubric v1.12 selection, adding behavior tags, primary behavior, keep/reject reasons,
 evidence spans and review-only lanes to the manifest and selected examples.
-The funnel filters/tags; it does not fabricate or rewrite content.
+Use ``--annotation-template PATH`` to export a blank JSONL worksheet for every
+eligible candidate (post-deterministic-gates, including review-only-triage and
+cap-dropped candidates). The funnel filters/tags; it does not fabricate or rewrite content.
 """
 from __future__ import annotations
 
@@ -43,6 +45,7 @@ EXCLUDED_TRIAGE = {
     "exclude_review_only_unless_micro_arc",
     "exclude_noise_or_AFK",
 }
+NON_REVIEW_EXCLUDED_TRIAGE = EXCLUDED_TRIAGE - {"exclude_review_only_unless_micro_arc"}
 TEST_RE = re.compile(
     r"\b(?:pytest|unittest|vitest|jest|ctest|cargo test|go test|npm (?:run )?test|pnpm (?:run )?test|"
     r"bun (?:run )?test|node --test|shellcheck|tsc|eslint|ruff|mypy|pyright|biome|prettier|msbuild|"
@@ -286,6 +289,7 @@ def curate_pool(
     require_rubric: bool = False,
     rubric_meta: dict[str, str] | None = None,
     provenance: dict[str, Any] | None = None,
+    annotation_template_out: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Filter/tag a candidate pool deterministically; returns examples and a curation manifest."""
     if triage_rows is None or benchmark_lines is None:
@@ -360,12 +364,9 @@ def curate_pool(
         # 2026-12-29 policy they are training data, so that disposition only
         # excludes non-benchmark rows (or the whole row when exclude_benchmark=True).
         review_only_candidate = disp == "exclude_review_only_unless_micro_arc"
-        review_only_allowed = review_only_candidate and annotated_mode and idx in annotations_pre
-        if review_only_candidate and annotated_mode and require_rubric and idx not in annotations_pre:
-            unannotated_eligible.append(idx)
-            excluded[f"triage_{disp}"] += 1
-            continue
-        if (disp in EXCLUDED_TRIAGE and not review_only_allowed) or (
+        # Review-only triage is decided after deterministic gates: only a
+        # candidate that survives those gates can enter a labelled micro-arc.
+        if disp in NON_REVIEW_EXCLUDED_TRIAGE or (
             disp == "exclude_benchmark_eval_only" and not is_benchmark
         ):
             excluded[f"triage_{disp}"] += 1
@@ -394,6 +395,31 @@ def curate_pool(
         msg_key = hashlib.sha256(json.dumps(example.get("messages") or [], sort_keys=True).encode()).hexdigest()
         if msg_key in seen_messages:
             excluded["duplicate_messages"] += 1
+            continue
+        if annotation_template_out is not None:
+            annotation_template_out.append({
+                "pool_index": idx,
+                "session": sid,
+                "session_line": line,
+                "tokens": tokens,
+                "slice": slice_name,
+                "content_tags": tags,
+                "model": str(meta.get("model") or ""),
+                "source": str(meta.get("source") or ""),
+                "benchmark": is_benchmark,
+                "review_only_triage": review_only_candidate,
+                "keep": None,
+                "behavior_tags": [],
+                "primary_behavior": "",
+                "keep_reason": "",
+                "reject_reason": "",
+                "evidence_spans": [],
+                "review_only": review_only_candidate,
+            })
+        if review_only_candidate and not (annotated_mode and idx in annotations_pre):
+            if annotated_mode and require_rubric:
+                unannotated_eligible.append(idx)
+            excluded[f"triage_{disp}"] += 1
             continue
         seen_messages.add(msg_key)
         if annotated_mode:
@@ -678,6 +704,7 @@ def curate_pool(
                 "Stage 1/2 backfill for zero-think sessions and final quota/micro-arc curation remain compute-gated.",
             ]
         ),
+        "template_eligible_count": len(annotation_template_out) if annotation_template_out is not None else None,
     }
     return curated, manifest
 
@@ -694,6 +721,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="audit report containing the frozen Rubric ID (default: docs/research/2026-12-30-coder-behavior-target-audit.md)")
     ap.add_argument("--require-rubric", action="store_true",
                     help="require annotation-driven selection with valid v1.12 tags/reasons/evidence")
+    ap.add_argument("--annotation-template", type=Path,
+                    help="write a blank JSONL worksheet for every eligible candidate (including review-only/capped candidates)")
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--status", default="preview_filtered_pool")
     ap.add_argument("--max-selected", type=int, default=None, help="Trim selected examples to this quota, respecting mega_min_examples")
@@ -724,12 +753,13 @@ def main(argv: list[str] | None = None) -> int:
         "config_sha256": _file_sha256(args.config),
         "annotations_sha256": _file_sha256(args.annotations) if args.annotations else None,
     }
+    template_rows: list[dict[str, Any]] | None = [] if args.annotation_template else None
     try:
         curated, manifest = curate_pool(
             pool, input_lines=input_lines, rules=rules, triage_rows=triage,
             benchmark_lines=bench_lines, status=args.status, max_selected=args.max_selected,
             annotations=annotations, require_rubric=args.require_rubric, rubric_meta=rubric_meta,
-            provenance=provenance,
+            provenance=provenance, annotation_template_out=template_rows,
         )
     except ValueError as exc:
         raise SystemExit(str(exc))
@@ -738,9 +768,16 @@ def main(argv: list[str] | None = None) -> int:
         "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in curated), encoding="utf-8", newline="\n",
     )
     (args.out_dir / "curation.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
+    if args.annotation_template and template_rows is not None:
+        args.annotation_template.parent.mkdir(parents=True, exist_ok=True)
+        args.annotation_template.write_text(
+            "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in template_rows),
+            encoding="utf-8", newline="\n",
+        )
     print(json.dumps({"status": manifest["status"], "candidate_count": manifest["candidate_count"],
                       "selected_count": manifest["selected_count"], "excluded_counts": manifest["excluded_counts"],
-                      "audit": manifest["audit"], "gates": manifest["gates"]}, ensure_ascii=False, indent=1))
+                      "audit": manifest["audit"], "gates": manifest["gates"],
+                      "template_eligible_count": manifest.get("template_eligible_count")}, ensure_ascii=False, indent=1))
     return 0
 
 

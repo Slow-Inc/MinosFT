@@ -5,6 +5,22 @@
 > `DONE-archive-period.md` and leave a redirect line here.
 
 ---
+## Selection-ready clean candidate pool + annotation worksheet (2026-12-30, #141/#119)
+
+**Why:** developer asked to make the pipeline ready to start selecting raw data after freeing D: space.
+
+**What was done:**
+- Added `curate_v5_2.py --annotation-template PATH` (commit `624f25c`): blank JSONL worksheet for every eligible candidate after deterministic gates, including review-only-triage and cap-dropped rows; template rows include `reject_reason`; review-only triage is decided after deterministic gates and message dedup is recorded only after that gate. Tests cover template rows, dedup regression, keep/reject completion and cap-dropped rows.
+- Clean-commit full build from `624f25c`: 8 byte-balanced single-worker `03` chunks, all exit 0, `code_dirty=false`, config sha `f3746b77...`, rubric v1.12/document sha `dcd5929b...`; merged pool 4,102 examples / 102,740,486 tokens / 521 image examples, sha256 `c499cc67...`; chunk manifests + `build_provenance.json` under `data/analysis/audit_2026-12-28/v5_2/clean_candidate_build/`.
+- Clean candidate curation: 4,102 → 1,084 selected (523 benchmark, 561 real; 5 mega-min shortfalls; pre-annotation quota 55.99/44.01); annotation template 1,628 rows (1,084 selected + 317 cap-dropped + 227 review-only; 532 benchmark); template sha `f62e548c...`; manifest sha `3f83b548...`; curated sha `84ed15d5...`; paths `data/interim/guided_thinking_v5/v5_2/{pool.jsonl,annotation_template.jsonl}` and `data/analysis/.../full_candidate_curation/`.
+- Docs: updated plan §4.2, pipeline report, ledger, DONE.
+
+**Validation:** full suite 656 passed, 1 skipped (Git Bash); chunk manifests all clean commit/config/rubric; template is a superset of all 1,084 selected pool_index values and required keys/`keep=null` verified; Standards+Spec review of template export fixed dedup/reject_reason/tests; no Stage 1/2, GPU, training or new raw collection.
+
+**Next:** fill the 1,628-row worksheet coverage-first, run `curate_v5_2.py --annotations ... --require-rubric` (all eligible candidates must be annotated), rebalance quota, manual audit, Stage 1/2 approval, held-out fixtures/leakage audit, clean final build/`check_dataset`.
+
+---
+
 ## Candidate artifacts relocated after D: disk cleanup (2026-12-30, #141/#119)
 
 **Why:** developer freed D: disk space after the candidate run; the full pool/curated files had originally been staged under `%TEMP%` because D: had only ~0.19 GB free.

@@ -274,6 +274,78 @@ def test_curate_allows_annotated_review_only_micro_arc_from_review_triage():
         )
 
 
+def test_curate_exports_annotation_template_for_all_eligible_candidates():
+    pool = [
+        _example("sidMain", "Fix parser A"),
+        _example("sidReview", "Review task"),
+        _example("sidOrch", "Orchestrate task", tool="Agent"),
+        _example("sidBench", "Benchmark task"),
+        _example("sidBig", "Too big task", tokens=40000),
+    ]
+    triage = [{"line": 20, "disposition": "exclude_review_only_unless_micro_arc"}]
+    template: list[dict] = []
+    curated, manifest = curate_pool(
+        pool,
+        input_lines={"sidMain": 10, "sidReview": 20, "sidOrch": 30, "sidBench": 40, "sidBig": 50},
+        rules=_rules(), triage_rows=triage, benchmark_lines={40}, annotation_template_out=template,
+    )
+    assert {row["session"] for row in template} == {"sidMain", "sidReview", "sidBench"}
+    assert manifest["template_eligible_count"] == 3
+    assert all(row["keep"] is None and row["behavior_tags"] == [] and row["primary_behavior"] == ""
+               and row["evidence_spans"] == [] for row in template)
+    review = next(row for row in template if row["session"] == "sidReview")
+    assert review["review_only_triage"] is True and review["review_only"] is True
+    assert all(row["session"] != "sidOrch" for row in template)
+    assert {x["metadata"]["session"] for x in curated} == {"sidMain", "sidBench"}
+
+
+def test_curate_review_only_triage_does_not_consume_message_dedup_for_other_candidates():
+    pool = [_example("sidReview", "Same task"), _example("sidMain", "Same task")]
+    triage = [{"line": 20, "disposition": "exclude_review_only_unless_micro_arc"}]
+    curated, manifest = curate_pool(
+        pool, input_lines={"sidReview": 20, "sidMain": 10}, rules=_rules(),
+        triage_rows=triage, benchmark_lines=set(),
+    )
+    assert {x["metadata"]["session"] for x in curated} == {"sidMain"}
+    assert manifest["excluded_counts"].get("duplicate_messages", 0) == 0
+    assert manifest["excluded_counts"]["triage_exclude_review_only_unless_micro_arc"] == 1
+
+
+def test_curate_template_rows_can_be_completed_for_keep_and_reject():
+    pool = [_example("sidA", "Fix parser A"), _example("sidB", "Fix parser B")]
+    template: list[dict] = []
+    curate_pool(
+        pool, input_lines={"sidA": 10, "sidB": 20}, rules=_rules(), triage_rows=[],
+        benchmark_lines=set(), annotation_template_out=template,
+    )
+    assert all("reject_reason" in row for row in template)
+    for row in template:
+        if row["pool_index"] == 0:
+            row.update({"keep": True, "behavior_tags": ["B17"], "primary_behavior": "B17",
+                        "keep_reason": "kept", "evidence_spans": ["msg1"]})
+        else:
+            row.update({"keep": False, "reject_reason": "not useful"})
+    curated, manifest = curate_pool(
+        pool, input_lines={"sidA": 10, "sidB": 20}, rules=_rules(), triage_rows=[],
+        benchmark_lines=set(), annotations=template, require_rubric=True,
+    )
+    assert {x["metadata"]["session"] for x in curated} == {"sidA"}
+    assert manifest["excluded_counts"]["rubric_reject"] == 1
+
+
+def test_curate_template_includes_candidates_dropped_by_session_cap():
+    pool = [_example("sidA", "Fix parser A1"), _example("sidA", "Fix parser A2")]
+    template: list[dict] = []
+    rules = {"examples": {"max_tokens": 32768, "max_examples_per_session": 1}}
+    curated, manifest = curate_pool(
+        pool, input_lines={"sidA": 10}, rules=rules, triage_rows=[],
+        benchmark_lines=set(), annotation_template_out=template,
+    )
+    assert len(template) == 2 and manifest["template_eligible_count"] == 2
+    assert manifest["selected_count"] == len(curated) == 1
+    assert manifest["excluded_counts"]["over_session_limit"] == 1
+
+
 def test_curate_cli_with_annotations_writes_rubric_fields(tmp_path: Path):
     rec = {"messages": _messages("Fix parser.py"), "metadata": {"source": "claude", "model": "m"}}
     sid = compute_session_id(rec["messages"])
@@ -289,12 +361,16 @@ def test_curate_cli_with_annotations_writes_rubric_fields(tmp_path: Path):
     bench.write_text(json.dumps({"v8_2": {"sessions": []}}), encoding="utf-8")
     ann = tmp_path / "annotations.jsonl"
     ann.write_text(json.dumps(_annotation(0, ["B17.stop_loss"], "B17")) + "\n", encoding="utf-8")
+    template = tmp_path / "annotation_template.jsonl"
     out = tmp_path / "curated"
     assert main(["--pool", str(pool), "--input", str(inp), "--config", str(cfg),
                  "--triage", str(triage), "--benchmark-audit", str(bench), "--annotations", str(ann),
-                 "--require-rubric", "--out-dir", str(out)]) == 0
+                 "--annotation-template", str(template), "--require-rubric", "--out-dir", str(out)]) == 0
     manifest = json.loads((out / "curation.json").read_text(encoding="utf-8"))
     rows = [json.loads(l) for l in (out / "curated_v5_2.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    template_rows = [json.loads(l) for l in template.read_text(encoding="utf-8").splitlines() if l.strip()]
     assert manifest["rubric_version"] == RUBRIC_VERSION and manifest["rubric"]["enforced"] is True
     assert len(rows) == 1 and rows[0]["metadata"]["behavior_tags"] == ["B17.stop_loss"]
     assert rows[0]["metadata"]["primary_behavior"] == "B17"
+    assert len(template_rows) == 1 and template_rows[0]["keep"] is None
+    assert manifest["template_eligible_count"] == 1
