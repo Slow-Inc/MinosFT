@@ -1027,24 +1027,88 @@ def test_a_context_only_announcement_keeps_the_joined_turn_untaught(rules):
     assert [m["content"] for m in taught(build(rec, rules))] == ["done"]
 
 
-def test_the_manifest_holds_the_outcomes_per_model(rules, tmp_path, monkeypatch):
+def _run_03_in_process(monkeypatch, rules, log, tmp_path, extra_args=(), expect_ok=True):
     class InProcess:
         def __init__(self, _workers, initializer, initargs):
             initializer(*initargs)
         __enter__, __exit__ = (lambda self: self), (lambda self, *_: None)
         map = staticmethod(lambda fn, rows, chunksize: map(fn, rows))
 
-    log = tmp_path / "in.jsonl"
-    log.write_text(json.dumps(record(user(), call(0), result(0), say("done", "ok") | {"model": "claude-fable-5-2"})) + "\n", encoding="utf-8")
     for name, value in (("ProcessPoolExecutor", InProcess), ("_rules", lambda _: rules), ("load_rules", lambda _: rules), ("qwen4_counter", lambda _: count)):
         monkeypatch.setattr(fr, name, value)
-    monkeypatch.setattr("sys.argv", ["03", str(log), "--tokenizer", str(tmp_path), "--out", str(tmp_path / "out")])
+    monkeypatch.setattr("sys.argv", ["03", str(log), "--tokenizer", str(tmp_path), "--out", str(tmp_path / "out"), *extra_args])
+    if not expect_ok:
+        fr.main()
+        return None
     assert fr.main() == 0
-    manifest = json.loads((tmp_path / "out" / "manifest.json").read_text(encoding="utf-8"))
+    return json.loads((tmp_path / "out" / "manifest.json").read_text(encoding="utf-8"))
+
+
+def _write_one_03_log(tmp_path):
+    log = tmp_path / "in.jsonl"
+    log.write_text(json.dumps(record(user(), call(0), result(0), say("done", "ok") | {"model": "claude-fable-5-2"})) + "\n", encoding="utf-8")
+    return log
+
+
+def test_the_manifest_holds_the_outcomes_per_model(rules, tmp_path, monkeypatch):
+    manifest = _run_03_in_process(monkeypatch, rules, _write_one_03_log(tmp_path), tmp_path)
     assert manifest["turn_outcomes"] == {"m": {"taught": 1}, "claude-fable-5-2": {"taught": 1}}
     # #99: which code built the set, and whether that code was as committed
     head = subprocess.run(["git", "-C", str(fr.ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     assert manifest["code_commit"] == head and len(head) == 40 and manifest["code_dirty"] in (True, False)
+
+
+def test_v5_2_manifest_records_requested_rubric_version(rules, tmp_path, monkeypatch):
+    manifest = _run_03_in_process(
+        monkeypatch, rules, _write_one_03_log(tmp_path), tmp_path,
+        extra_args=("--rubric-version", "coder-behavior-rubric-v1.12-2026-12-30"),
+    )
+    assert manifest["rubric_version"] == "coder-behavior-rubric-v1.12-2026-12-30"
+    assert manifest["rubric_document"]["sha256"] and len(manifest["rubric_document"]["sha256"]) == 64
+    assert manifest["behavior_tags_missing_selected"] == 1
+
+
+def test_v5_2_require_rubric_metadata_fails_closed_without_tags_or_version(rules, tmp_path, monkeypatch):
+    with pytest.raises(SystemExit):
+        _run_03_in_process(
+            monkeypatch, rules, _write_one_03_log(tmp_path), tmp_path,
+            extra_args=("--rubric-version", "coder-behavior-rubric-v1.12-2026-12-30", "--require-rubric-metadata"),
+            expect_ok=False,
+        )
+
+
+def test_v5_2_resolve_rubric_version_prefers_explicit_and_derives_a_single_selected_version():
+    one = [{"metadata": {"rubric_version": "coder-behavior-rubric-v1.12-2026-12-30"}}]
+    assert fr.resolve_rubric_version(one) == ("coder-behavior-rubric-v1.12-2026-12-30", ["coder-behavior-rubric-v1.12-2026-12-30"])
+    assert fr.resolve_rubric_version(one, "coder-behavior-rubric-v1.12-2026-12-30") == (
+        "coder-behavior-rubric-v1.12-2026-12-30", ["coder-behavior-rubric-v1.12-2026-12-30"])
+    with pytest.raises(ValueError):
+        fr.resolve_rubric_version(one, "explicit-version")
+    with pytest.raises(ValueError):
+        fr.resolve_rubric_version([], "unknown-version")
+    assert fr.resolve_rubric_version([{"metadata": {}}]) == (None, [])
+    mixed = [{"metadata": {"rubric_version": "a"}}, {"metadata": {"rubric_version": "b"}}]
+    with pytest.raises(ValueError):
+        fr.resolve_rubric_version(mixed)
+
+
+def test_v5_2_validate_rubric_metadata_counts_invalid_or_missing_fields():
+    good = {"metadata": {
+        "behavior_tags": ["B17"], "primary_behavior": "B17", "keep_reason": "r",
+        "evidence_spans": ["msg1"], "rubric_version": fr.RUBRIC_VERSION,
+    }}
+    invalid_tags = {"metadata": {"behavior_tags": ["B44"], "primary_behavior": "B17"}}
+    wrong_primary = {"metadata": {
+        "behavior_tags": ["B17"], "primary_behavior": "B20", "keep_reason": "r",
+        "evidence_spans": ["msg1"], "rubric_version": "old-version",
+    }}
+    counts = fr.validate_rubric_metadata([good, invalid_tags, wrong_primary], expected_version=fr.RUBRIC_VERSION)
+    assert counts["behavior_tags_invalid_selected"] == 1
+    assert counts["primary_behavior_invalid_selected"] == 1
+    assert counts["keep_reason_missing_selected"] == 1
+    assert counts["evidence_spans_missing_selected"] == 1
+    assert counts["rubric_version_missing_selected"] == 1
+    assert counts["rubric_version_mismatch_selected"] == 1
 
 
 def test_only_a_changed_file_of_the_code_that_builds_a_set_makes_it_dirty(tmp_path):

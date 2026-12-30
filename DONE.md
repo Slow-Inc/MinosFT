@@ -6,6 +6,27 @@
 
 ---
 
+## v5.2 raw-selection pipeline aligned with rubric v1.12 (2026-12-30, #141/#119)
+
+**Why:** developer asked to start and align the whole v5.2 raw-selection pipeline with the plan's raw-selection requirements after the readiness review found stale benchmark policy artifacts, no rubric behavior-tag/annotation layer, stale previews, and pending Stage 1/2.
+
+**What was done:**
+- Added `scripts/v5_distill/rubric_v1_12.py`: frozen `coder-behavior-rubric-v1.12-2026-12-30` constants, `B1`–`B43` + 65 extension tags, coverage floors, tag/primary validation, benchmark/review-only route checks and rubric document fingerprint.
+- `scripts/v5_distill/curate_v5_2.py`: preview path preserved; added `--annotations`, `--require-rubric`, `--rubric`; annotated selection writes per-example `behavior_tags`/`primary_behavior`/`review_only`/`rubric_version`, manifest rubric document sha256, coverage by tag/parent/primary, floor shortfalls, quota summary, `rubric_rejections` and route/rejection counts; missing/invalid/duplicate annotations fail closed.
+- `scripts/03_filter_rebalance.py`: `--rubric-version` recorded in build manifest plus `rubric_versions_selected` and `behavior_tags_missing_selected`.
+- Added `tests/test_v5_2_raw_selection_rubric.py` and 03 manifest/version tests; red→green. Full suite **652 passed, 1 skipped** (Git Bash); `git diff --check` clean; config sha unchanged.
+- Refreshed gitignored `benchmark_audit.json` and `source_list.json` to the 2026-12-29 policy (benchmark logs are training data when tagged; held-out = new external suites); noted the zero-think probe ran under the old exclusion policy and must be reassessed.
+- Full candidate run: 1,211-session `v8_2` input built as 8 byte-balanced single-worker chunks (all exit 0) → **4,102 unique pool examples**, **102,740,486 tokens**, **521 image examples**; unannotated candidate curation **4,102 → 1,084 selected**, including **523 benchmark-tagged** and **561 real-project**. Candidate quota is 55.99% `swe_behavior` / 44.01% `taste_frontend_3d` tokens (pre-annotation, not final); 5 mega-min supply shortfalls; **1,084/1,084 selected still lack behavior tags** pending manual annotations.
+- Candidate manifest copy: `data/analysis/audit_2026-12-28/v5_2/full_candidate_curation/curation.json`. D: had only ~0.19 GB free, so full pool (345.3 MB) and curated file (81.2 MB) stay under `%TEMP%\minosft-v5_2_chunks\`; free/relocate before the final build.
+- Updated v5.2 plan §4.1/§4.2 interfaces, README status, and added `docs/reports/2026-12-30-v5.2-raw-selection-pipeline.md`.
+- Review fixes (Standards + Spec): removed personal temp paths; validate annotation semantics upfront (fail closed even on gated-out candidates), reject non-integer/duplicate/unknown `pool_index`; `--require-rubric` now requires an annotation for every eligible candidate (partial files fail closed); annotated review-only triage rows reach labelled `B37.review`/checks micro-arcs; benchmark route gate covers B30/B35/B39 and bans B21.compact/B40.resource/B41.verify_ops; `03` validates known/consistent rubric versions, records rubric document/hash and `--require-rubric-metadata` enforces behavior_tags + per-example version; malformed annotation JSON caught; external rubric path stored as filename; shared 03 test helper; full tag-catalog parity test against audit §4. Scrutinize fixes: kept curated examples carry `keep_reason`/`evidence_spans` in metadata; manifest records pool/input/config/annotation provenance hashes; strict `--require-rubric` fails on unannotated review-only triage candidates; `03 --require-rubric-metadata` validates tags/primary/reason/evidence/version and records rubric document/hash.
+
+**Validation:** CPU-only; full suite 652 passed, 1 skipped; 03 chunk runs all exit 0; candidate curation gates 0 empty-thinking/over-32,768/duplicate/orchestration; config sha `f3746b77...`; no Stage 1/2, GPU, training, or new raw collection.
+
+**Known limits:** candidate set is unannotated and not final; final selection still needs coverage-first manual annotations, quota rebalance (benchmark/taste share), manual audit sample, Stage 1/2 for selected zero-think turns (developer approval), held-out fixtures/leakage audit, disk cleanup, and a clean-commit/config final build with `--rubric-version` and `check_dataset --forbid-empty-thinking`.
+
+---
+
 ## Behavior guardrail extensions after Claude-first check — rubric v1.12 (2026-12-30, #112/#119)
 
 **Why:** developer proposed four additional behavior guardrails and asked to check whether Claude already has them before adding: (1) stop-loss/anti-thrashing after 2–3 failed hypotheses or permission/environment/ambiguity blocks; (2) anti-reward-hacking (no test weakening/skip/xfail/fake green) and minimal diff (no incidental format/rename/refactor); (3) workspace hygiene (final `git status`/`git diff`, remove debug logs/temp scripts/screenshots/scratch); (4) evidence-based pushback when a user premise is wrong (verify first, correct briefly with `file:line`, no sycophancy).
