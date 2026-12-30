@@ -5,6 +5,20 @@
 > `DONE-archive-period.md` and leave a redirect line here.
 
 ---
+## v5.2 plan adds B44 Subagent usage + pre-server gate (2026-12-30, #141/#121)
+
+**Why:** developer directed adding subagent usage to the plan, with a Subagent section before opening the server; the overlap check also found worker-only SubagentHandback rows and no main-agent delegation in selected round1.
+
+**What was done:**
+- Updated `docs/superpowers/plans/2026-12-29-v5.2-behavioral-sft-plan.md`: added **B44 Subagent usage & delegation** (target row + §2.12), a **§4.5 Subagent usage lane — pre-server gate**, and updated §2.3/§2.5/§4.2/§4.4/§6.2/DoD for B44/worker-handback routing. Main-agent delegation/brief/handback-verification/integration is now in scope; worker-only `SubagentHandback` rows remain worker lane and are not B44 main positives.
+- Recorded the current gap: round1 (v1.12) selected 600 has **0 Agent/SendMessage/Workflow calls** and **93 rows / 69 sessions / 2.31M tokens** worker-only `SubagentHandback`; no B44 main-agent examples yet. Plan §4.5 requires rubric v1.13/audit addendum + role gate + reannotation/re-curation + queue/CPU checks before any Stage 1 API / Stage 2 GPU server opens.
+- No rubric code, annotations, selection, queues or pipeline behavior changed; no API/GPU/server/training called.
+
+**Validation:** docs-only; full suite 656 passed, 1 skipped; `git diff --check` clean; plan headings order §2.12 Subagent → §4.5 Subagent pre-server gate → Phase 3 → §4.5 server-gate reference.
+
+**Next:** implement the §4.5 gate (rubric v1.13/B44 + role classifier + SubagentHandback exclusion + reannotation/re-curation + B44 selection/queue/CPU verify) before opening the server.
+
+---
 ## v5.2 raw selection round 1 — 600 selected, Stage 1 queue ready (2026-12-30, #141/#119)
 
 **Why:** developer asked to run the raw selection end-to-end through the step where a server must be opened.
@@ -21,7 +35,7 @@
 
 **Caveats:** annotation tags are evidence-rule-generated, not a manual row-by-row review; the plan's manual audit sample (30–50 thinking turns + 10 mega windows + 5 images) and tag-precision review remain required before final dataset/training. One non-Claude preview row suggests a follow-up source gate in preview/curation. Stage 1 cost estimate exceeds the earlier envelope; developer budget approval is required.
 
-**Next:** open/authorize the teacher API (Stage 1, `--stage1-only`) for the 4,554-turn queue; then export Stage 2 batch and open the GPU host; apply accepted rewrites, re-run `03`/curate, complete manual audit + held-out/leakage checks, and final `check_dataset --forbid-empty-thinking`.
+**Next (superseded by the B44 pre-server gate above):** open/authorize the teacher API (Stage 1, `--stage1-only`) for the 4,554-turn queue; then export Stage 2 batch and open the GPU host; apply accepted rewrites, re-run `03`/curate, complete manual audit + held-out/leakage checks, and final `check_dataset --forbid-empty-thinking`.
 
 ---
 ## Selection-ready clean candidate pool + annotation worksheet (2026-12-30, #141/#119)
