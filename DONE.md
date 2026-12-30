@@ -5,6 +5,20 @@
 > `DONE-archive-period.md` and leave a redirect line here.
 
 ---
+## v5.2 report-style language pilot — 30 Opus 5.6/Fable 5.2 final reports (2026-12-30, #151/#112)
+
+**Why:** developer clarified that the language/support slice is for language and frontier-style report writing, does not need tool calls, and asked to use Opus 5.6 / Fable 5.2 benchmark final task reports — starting with a 20–30 row pilot before expanding.
+
+**What was done:**
+- Extracted 178 final-report candidates from normalized Opus 5.6 (128) + Fable 5.2 (50) tool sessions with text-only final reports; classified 145 as benchmark-report classes (Fable build 48, Opus frontend 63, Opus SWE 16, Opus creative 18) and excluded 33 reasoning-answer/short/meta/internal rows.
+- Built pilot **30 rows / 33,010 tokens** in `data/analysis/audit_2026-12-28/v5_2/language_support_report_style_pilot/` (selected sha256 `6bcbffe27da0f1e8aeb546cfd4df3ae4c2ebd1994621d3509f5883c724133666`; manifest sha256 `4ae6c8efd91f8a666bc1f76f20adf4f3cfe81e4f0da50d9ad80a2f0a3b5bfeb3`). Composition: Opus 5.6 20 rows / 20,394 tokens; Fable 5.2 10 / 12,616; 25 English / 5 Thai; report kinds: Fable benchmark build 10, Opus frontend 8, Opus SWE 4, Opus creative deliverable 8.
+- Method: **completion reports (22)** use a reporting-task prompt with curated verified notes + original final report unchanged; **creative deliverables (8)** use the original self-contained creative prompt + original deliverable. Explicitly avoided pairing the original build prompt with a completion report (tools removed) to prevent teaching fake completion.
+- QA: 30 unique prompts; 0 overlap with round-1 language slice or cleansed behavior selection; `tools: []`, `reasoning_effort: off`, zero tool calls; assistant targets unchanged; all fact numbers grounded in source reports and English fact word-grounding ≥0.60; 0 CJK/control/personal-secret/private-URL; 6 public-URL rows and 20 redacted-placeholder rows recorded. QA sheet under gitignored `data/analysis/audit_2026-12-28/v5_2/language_support_work/report_style_pilot_qa.md`.
+- Docs: new report `docs/reports/2026-12-30-v5.2-report-style-language-pilot.md`; updated language report, plan, ledger, README and Obsidian memory. Language/support now **530 rows / 203,484 tokens** (1.46% of current behavior base); token target 0.5–0.7M remains open; expansion to remaining ~115 eligible candidates is next. No API/GPU/server/training; data artifacts gitignored.
+
+**Next:** review pilot prompts/QA; expand the same method to remaining eligible benchmark final reports; filter overlaps/private URLs/CJK/short rows; combine with round 1 and re-measure token share; continue §4.5 rubric v1.13/B44.
+
+---
 ## v5.2 language/support round 1 — 500-row slice + raw supply survey + target decision (2026-12-30, #151/#112/#119)
 
 **Why:** developer asked when Gemini 4 language data would fill the empty language/support slice, confirmed the teacher set (Fable 5.2 + Opus 5.6 + Gemini 4), and authorised targeted fill plus other-model fallback (e.g. Opus 5.5) if supply was short.
