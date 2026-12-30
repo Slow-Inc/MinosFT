@@ -5,6 +5,21 @@
 > `DONE-archive-period.md` and leave a redirect line here.
 
 ---
+## v5.2 real-SWE targeted-fill round 2 — 656 rows / 16,414,757 tokens (2026-12-30, #151/#112/#119)
+
+**Why:** developer widened the source to all local Claude logs and asked to fill B25 and other benchmark-heavy/missing SWE targets from real project logs, because real SWE has many hidden bugs/gaps and long-horizon work; quality first, no padding; no new raw/API/GPU/server/training.
+
+**What was done (CPU/data-only):**
+- **Candidate selection:** `data/analysis/audit_2026-12-28/v5_2/real_swe_fill_round2/curated_v5_2_real_swe_fill2.jsonl` — **656 rows / 16,414,757 tokens** (sha256 `2e905796035df2b896a2b2a528c67802cf3f67b4a8051c3a598f8c38f34ed542`; manifest `394355c2f9a41f1d083ca93fc6a15b5c65de62ee24bc1bc1f160ae682ad43d6d`) = round-1 base 609 / 15,036,613 (all 609 rows byte-identical) + **47 new real-project Claude windows / 1,378,144 tokens**.
+- **New rows:** B25 12 / 341,309; B4 5 / 156,275; B6 5 / 157,405; B7 5 / 117,452; B9 5 / 154,161; B10 5 / 146,396; B18 3 / 92,349; B20 3 / 95,525; B41 4 / 117,272.
+- **B25 closed from real logs:** **15 primary = 12 new real + 3 legacy benchmark** (11 main + 1 worker_handback; 0 new benchmark; 5 sessions / 4 project labels; natural B25 still 0). Each new row has curated discovery → red-test/fix → verification evidence; caveats recorded (3 legacy benchmark, 1 worker, 1 control-start, 7 windows end before merge/closing report). **B25 and B4 are no longer benchmark-only.**
+- **Coverage:** all 44 parent lower bounds met; **9 targets raised to upper** (B25/B4/B6/B7/B9/B10/B18/B20/B41); **28 targets remain below upper (105 gap)**; benchmark-only left **B43**; **B33 remains benchmark-heavy (2 real / 13 benchmark)**; 49/70 extension tags zero; micro-arcs 38; mega 784/842 1 short, 1101 2 short. All 47 new target primaries are evidence-gated targeted assignments, not natural primaries.
+- **QA:** 0 duplicates, 0 >32k, 0 empty thinking; tag floors pass; routes pass; B44 13/18 main-only real, B28 12/12 trainable; overlap max base 0.2613 / new-new 0.5568, 0 pairs >0.6; max session share **5.79% < 6%** (mega cap exception documented in 6 sessions); 4 Narze workflow-harness rows flagged (B6×3, B9×1); 1 control-start (4069); SWE/Taste 79.25% / 20.75%; models Opus 5.5 353/9.73M, Opus 5.6 192/4.42M, Fable 5.2 59/1.24M, Sonnet 5.5 52/1.02M.
+- **Residual/pending:** full manual semantic audit, queue rebuild/dedupe, CPU blindness, held-out/leakage, final `03` build + `check_dataset`, server/training approval; language/support unchanged 591/263,390; no new raw/API/GPU/server/training; full suite **709 passed, 1 skipped**.
+
+**Report:** [2026-12-30-v5.2-real-swe-targeted-fill-round2.md](docs/reports/2026-12-30-v5.2-real-swe-targeted-fill-round2.md); gap register updated; artifacts gitignored, builder untracked. Refs #151, #112, #119.
+
+---
 ## v5.2 targeted-fill round 1 + rubric v1.13/B44 — 609 rows / 15,036,613 tokens (2026-12-30, #151/#112/#119)
 
 **Why:** developer authorised filling only the missing behavior spots from existing raw, with quality/density over volume; raw collection is stopped and language/support is closed.
