@@ -5,6 +5,21 @@
 > `DONE-archive-period.md` and leave a redirect line here.
 
 ---
+## v5.2 report-style language primary expansion — 91 rows / 92,916 tokens (2026-12-30, #151/#112)
+
+**Why:** developer prioritised dataset quality over volume and authorised Opus 5.5 only after primary models are exhausted; primary report-style expansion was the next step after the 30-row pilot.
+
+**What was done:**
+- Expanded the pilot to **91 rows / 92,916 tool-free tokens** in `data/analysis/audit_2026-12-28/v5_2/language_support_report_style_round1/` (selected sha256 `e94ecd5bce799b7dd454ae9c60627d0b5cd46cb22f3efaff89482fa6ea524fa0`; manifest sha256 `e9efa04dae9ac9e06f973cac4a61ea3f44c7d4bdd7afb15e5ec0483333370f41`). Pilot 30 + expansion 61 (60 auto-curated completion reports + 1 creative deliverable); Opus 5.6 56 rows / 53,146 tokens, Fable 5.2 35 / 39,770; 76 English / 15 Thai; Fable build 35, Opus frontend 39, Opus SWE 8, Opus creative 9; token min/median/max 442 / 945 / 2,161.
+- Auto-curated completion rows used factual notes extracted from the source report and gates: report ≥700 chars, ≥4 facts, ≥3 evidence facts, ≥1 strong evidence fact, all fact numbers present in source, English word-grounding ≥0.65, no malformed/placeholder fragments. Targets remain original final reports unchanged; no original build prompt + completion report pairing.
+- Primary report-style benchmark report pool (145 classes from 178 candidates) is now processed: 91 included; 54 benchmark-class candidates excluded (prompt overlap 14, final-report overlap 10, unsafe/meta 20, <700 chars 1, no strong evidence 3, <4 facts 6); 33 non-benchmark classes excluded. No primary normalized benchmark final report remains unprocessed.
+- QA passed: 91 unique prompts; 0 overlap with round-1 language or cleansed behavior selection; `tools: []`, off, zero tool calls; targets unchanged; numeric/word grounding passed; 0 CJK/control/private URL/personal secret; 9 public-URL rows; 75 redacted-placeholder rows recorded.
+- Language/support total now **591 rows / 263,390 tokens = 1.89%** of the current 13.70M behavior base. Remaining primary general reserve 963 rows / 197,795 tokens (all → 1,554 rows / 461,185 tokens = 3.26%, still <0.5M; reserve is short, median 130 tokens, so not bulk-added). Gemini 4 Antigravity 164 screened /112,635 tokens require manual review. **Opus 5.5 not used:** authorized only after primary exhaustion; clean English final-report supply is thin (17 reports ≥500 chars; ~10–22k tokens; 97 short; Thai disallowed).
+- Docs: new report `docs/reports/2026-12-30-v5.2-report-style-language-round1.md`; updated pilot pointer, language report, plan, ledger, README and Obsidian memory. No API/GPU/server/training; full suite **704 passed, 1 skipped**.
+
+**Next:** quality-gated selection from primary prose reserve and/or a new Gemini 4 Chat Web report/technical prose wave for the quality-preserving route to 0.5–0.7M; Opus 5.5 English only as a thin fallback after primary is genuinely exhausted; continue §4.5 rubric v1.13/B44.
+
+---
 ## v5.2 report-style language pilot — 30 Opus 5.6/Fable 5.2 final reports (2026-12-30, #151/#112)
 
 **Why:** developer clarified that the language/support slice is for language and frontier-style report writing, does not need tool calls, and asked to use Opus 5.6 / Fable 5.2 benchmark final task reports — starting with a 20–30 row pilot before expanding.
