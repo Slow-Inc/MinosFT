@@ -305,9 +305,10 @@ def test_v5_2_curation_gate_counts_are_computed_from_selected_examples():
     over = _example("sidOver", "Over token task", tokens=40000)
     empty = _example("sidEmpty", "Empty thinking task", think="")
     orchestration = _example("sidOrch", "Orchestration task", tool="Agent")
+    broken = _example("sidBroken", "See httpC:/work.com/Slow-Inc/MinosFT")
     dup_a = _example("sidDup", "Duplicate task")
     dup_b = json.loads(json.dumps(dup_a))
-    selected = [good, benchmark, over, empty, orchestration, dup_a, dup_b]
+    selected = [good, benchmark, over, empty, orchestration, broken, dup_a, dup_b]
     input_lines = {x["metadata"]["session"]: i for i, x in enumerate(selected, start=1)}
     counts = selected_gate_counts(
         selected,
@@ -321,7 +322,15 @@ def test_v5_2_curation_gate_counts_are_computed_from_selected_examples():
         "over_token_limit_selected": 1,
         "duplicate_messages_selected": 1,
         "orchestration_selected": 1,
+        "malformed_url_selected": 1,
     }
+
+
+def test_v5_2_curation_fails_closed_on_malformed_url_fragments():
+    pool = [_example("sidBroken", "See httpC:/work.com/Slow-Inc/MinosFT")]
+    rules = {"examples": {"max_tokens": 32768, "max_examples_per_session": 10}}
+    with pytest.raises(ValueError, match="malformed URL"):
+        curate_pool(pool, input_lines={"sidBroken": 10}, rules=rules, triage_rows=[], benchmark_lines=set())
 
 
 def test_v5_2_curation_reports_mega_min_supply_shortfalls():

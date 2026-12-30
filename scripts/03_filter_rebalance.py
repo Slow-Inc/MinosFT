@@ -50,6 +50,7 @@ from scripts.v5_distill.extractor import (
     is_benchmark_messages as _is_benchmark_messages,
 )
 from scripts.v5_distill.adaptive_tier import detect_benchmark_pack, infer_effort
+from scripts.v5_distill.gates import BROKEN_URL_FRAGMENT_RE, REPO_PATH_ROOTS
 from scripts.v5_distill.rubric_v1_12 import (
     RUBRIC_VERSION,
     load_rubric_document,
@@ -89,8 +90,8 @@ NOTICE_RE = re.compile(
 HARNESS_CONTROL_NOTICE_RE = re.compile(
     r"^\s*(?:"
     r"Your claude\.ai usage limit has reset\..*"
-    r"|\[Earlier usage-limit notes no longer apply\..*"
-    r"|Something went wrong while you were working\. Please continue from where you left off\."
+    r"|\[Earlier usage-limit notes no longer apply\b.*"
+    r"|Something went wrong while you were working\..*"
     r"|A session-scoped Stop hook is now active with condition:.*"
     r"|Output token limit hit\. Resume directly.*"
     r"|<local-command-caveat>.*?</local-command-caveat>"
@@ -113,7 +114,7 @@ PROGRESS_LINE_RE = re.compile(r"^(?:Still \w+ing|Writing)\b(?:(?![.!?][ \t])[^\n
 STAMP_RE = re.compile(r"(?:(?:Created|Completed) At: \S+\s*\n)+")  # Antigravity puts it above every tool result
 BLOCK_JOIN_RE = re.compile(r"""['"]\}, \{'type': 'input_text', 'text': ['"]""")
 # The redactor's path masks are not something a model should learn to type, so they become ordinary paths
-ROOTS = ("C:/work", "D:/projects", "C:/dev", "E:/src")
+ROOTS = REPO_PATH_ROOTS
 UNIQUE_NAME_CHARS = 10  # a private name of this length cannot be part of an ordinary word
 PEOPLE = ("acme-labs", "northwind-dev", "kestrel-io", "bluefin-apps", "harborline", "tessera-hq")
 JSON_TYPES = {bool: "boolean", int: "integer", float: "number", str: "string", list: "array", dict: "object"}
@@ -235,7 +236,7 @@ def _pseudonyms(session: str, rules: dict[str, Any]) -> Callable[[str], str]:
         # Repair legacy pre-fix URL corruption before replacing <REPO>: the old
         # GITHUB_REPO_PATH_RE matched the `s:` inside `https://github...` and
         # produced `http<REPO>.com`; left un-repaired it became httpC:/work.com.
-        repaired = text.replace("http<REPO>", "https://github")
+        repaired = BROKEN_URL_FRAGMENT_RE.sub("https://github", text)
         return pattern.sub(lambda m: lookup[m[0].lower()], repaired)
 
     return rename

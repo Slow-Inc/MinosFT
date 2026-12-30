@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 from train.chat_mask import IGNORE, encode, load_tokenizer, picture_faults
+from scripts.v5_distill.gates import broken_url_fragments
 
 HEAD = 384  # --shell-head of the training run
 
@@ -48,6 +49,8 @@ def main() -> None:
         lengths, trained, pictures, pads = [], [], 0, 0
         for n, line in enumerate(path.open(encoding="utf-8")):
             e = json.loads(line)
+            broken = broken_url_fragments(json.dumps(e, ensure_ascii=False))
+            assert not broken, (path.name, n, "broken URL fragment", broken[:5])
             if forbid_empty:
                 empty = empty_thinking_turns(e)
                 assert not empty, (path.name, n, "empty thinking in context", empty)

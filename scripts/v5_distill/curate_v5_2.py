@@ -28,6 +28,7 @@ if str(ROOT) not in sys.path:
 
 from scripts.v5_distill.adaptive_tier import annotate_example
 from scripts.v5_distill.extractor import compute_session_id, is_benchmark_messages
+from scripts.v5_distill.gates import broken_url_fragments
 from scripts.v5_distill.rubric_v1_12 import (
     RUBRIC_VERSION,
     behavior_coverage,
@@ -248,6 +249,7 @@ def selected_gate_counts(
         "over_token_limit_selected": 0,
         "duplicate_messages_selected": 0,
         "orchestration_selected": 0,
+        "malformed_url_selected": 0,
     }
     seen: set[str] = set()
     for example in selected_examples:
@@ -269,6 +271,8 @@ def selected_gate_counts(
             counts["empty_thinking_selected"] += 1
         if "orchestration" in tag_example(example):
             counts["orchestration_selected"] += 1
+        if broken_url_fragments(_example_text(example)):
+            counts["malformed_url_selected"] += 1
         key = hashlib.sha256(json.dumps(example.get("messages") or [], sort_keys=True).encode()).hexdigest()
         if key in seen:
             counts["duplicate_messages_selected"] += 1
@@ -589,6 +593,11 @@ def curate_pool(
     gate_counts = selected_gate_counts(
         curated, input_lines=input_lines, benchmark_lines=benchmark, max_tokens=max_tokens,
     )
+    if gate_counts["malformed_url_selected"]:
+        raise ValueError(
+            f"malformed URL fragments in {gate_counts['malformed_url_selected']} selected examples; "
+            "repair 02 URL redaction/03 legacy placeholders before curation (#148)"
+        )
     manifest = {
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "status": status,
@@ -629,6 +638,7 @@ def curate_pool(
             "over_token_limit_selected": gate_counts["over_token_limit_selected"],
             "duplicate_messages_selected": gate_counts["duplicate_messages_selected"],
             "orchestration_selected": gate_counts["orchestration_selected"],
+            "malformed_url_selected": gate_counts["malformed_url_selected"],
             "max_examples_per_session_default": default_cap,
             "mega_sessions_configured": len(mega),
             "mega_quota_max": max_selected,
