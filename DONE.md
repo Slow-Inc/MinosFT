@@ -5,6 +5,25 @@
 > `DONE-archive-period.md` and leave a redirect line here.
 
 ---
+## v5.2 raw selection round 1 — 600 selected, Stage 1 queue ready (2026-12-30, #141/#119)
+
+**Why:** developer asked to run the raw selection end-to-end through the step where a server must be opened.
+
+**What was done:**
+- Filled all **1,628** worksheet rows with evidence-based annotations (`annotations_round1.jsonl`; sha256 `481e0d022a441526339f1cd7623bd69ff80909026b8663888a4923bcf7b32e6c`); strict `curate_v5_2.py --annotations ... --require-rubric` passed and selected **600 examples / 14,687,783 tokens**: 446 real-project + 154 benchmark; 479 SWE / 11,569,658 tokens (78.77%) and 121 Taste / 3,118,125 tokens (21.23%); 100% Claude sources (Opus 5.5 297, Opus 5.6 188, Fable 5.2 61, Sonnet 5.5 54).
+- Rejected 1,028 worksheet rows: benchmark taste outside quota subset 369; cap-dropped 317; review-only triage 227; selected read-only review tasks 114; one non-Claude `antigravity`/Gemini row that leaked into the candidate preview 1. No review micro-arcs were kept.
+- Coverage: zero floor shortfalls; all B1–B43 parents covered; 42 have >=3 primary examples (B28 has 2); extension floors met (B5.ci 94, B10.deps 98, B38.external_docs 149); 2,938 evidence spans validated against selected messages; benchmark route and strict gates clean.
+- Built the selected-only Stage 1 queue for **295 zero-think rows** (104 sessions; 7,666,538 tokens): **4,554 train-assistant turns** mapped to exact normalized `(session_line, msg_index)` (4,526 by tool-call IDs; 24 exact content; 3 unique in range; 1 similarity; 0 unresolved); `queue.jsonl` sha256 `00b67c15bf4f9cb8b74a0f5b9b1b514e4b8de077826d698f02d8a9cced791426`; 415 turns include images; estimated Stage 1 cost **~$13.71** at prior measured $0.00301/turn (median-rate ~$12.98), above the earlier ~$6–10 envelope.
+- CPU-only `verify_blindness_on_queue` run on 100% of queue turns: **4,554/4,554 passed, 0 blocked** (0 API calls); result recorded in `queue_manifest.json` / `blindness_verify.json`. No API, GPU, server, training or `.env` access.
+- Report: `docs/reports/2026-12-30-v5.2-selection-round1.md`; artifacts under `data/analysis/audit_2026-12-28/v5_2/rubric_selected_round1/` and `data/interim/guided_thinking_v5/v5_2_selected_round1/` (all gitignored data).
+
+**Validation:** strict curate exit 0; `rubric.mode=annotated`, `enforced=true`, annotations 1,628 checked / 600 selected / 1,028 rejected, missing 0; empty-thinking / over-limit / duplicate / orchestration gates 0; quota 78.77/21.23; coverage shortfalls {}; all selected metadata has behavior tags/primary/reason/evidence. Docs-only record commit; no code/config change.
+
+**Caveats:** annotation tags are evidence-rule-generated, not a manual row-by-row review; the plan's manual audit sample (30–50 thinking turns + 10 mega windows + 5 images) and tag-precision review remain required before final dataset/training. One non-Claude preview row suggests a follow-up source gate in preview/curation. Stage 1 cost estimate exceeds the earlier envelope; developer budget approval is required.
+
+**Next:** open/authorize the teacher API (Stage 1, `--stage1-only`) for the 4,554-turn queue; then export Stage 2 batch and open the GPU host; apply accepted rewrites, re-run `03`/curate, complete manual audit + held-out/leakage checks, and final `check_dataset --forbid-empty-thinking`.
+
+---
 ## Selection-ready clean candidate pool + annotation worksheet (2026-12-30, #141/#119)
 
 **Why:** developer asked to make the pipeline ready to start selecting raw data after freeing D: space.
