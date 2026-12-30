@@ -60,6 +60,18 @@ FENCED_CODE_RE = re.compile(r"```")
 
 # Single special tokens of the Qwen4 chat template: taught inside thinking they end or break a turn (03 marks such a turn `template_tag`)
 TEMPLATE_TAG_RE = re.compile(r"</?(?:think|tool_call|tool_response)>|<\|[^|>\s]{1,40}\|>")
+# Broken URL fragments from the pre-#141/#148 02 redactor: legacy placeholders
+# (`http<REPO>`, `ttp<REPO>`) or truncated/full root expansion (`httpC:/work.com`,
+# `tpD:/projects.com`). A selected/built dataset must contain none (#148).
+# `03_filter_rebalance._pseudonyms` repairs these exact matches in place.
+REPO_PATH_ROOTS = ("C:/work", "D:/projects", "C:/dev", "E:/src")
+_REPO_PATH_ROOT_PATTERN = "|".join(re.escape(root) for root in REPO_PATH_ROOTS)
+BROKEN_URL_FRAGMENT_RE = re.compile(
+    r"(?i:https?)<REPO>"
+    r"|(?:(?<![A-Za-z0-9])|(?<=\\[rnt]))(?:htt|ttp|tp|p)<REPO>"
+    rf"|(?i:https?)(?:{_REPO_PATH_ROOT_PATTERN})"
+    rf"|(?:(?<![A-Za-z0-9])|(?<=\\[rnt]))(?:htt|ttp|tp|p)(?:{_REPO_PATH_ROOT_PATTERN})",
+)
 # What only the Stage 2 prompt says: its `###` headings and the wording of its retry part. Measured 2026-12-28: no accepted
 # rewrite of 2,068 matches, and 7 of the 2,614 second attempts do. "the draft" alone is left out: 13 accepted rewrites use it.
 PROMPT_SCAFFOLD_RE = re.compile(
@@ -73,6 +85,12 @@ TOO_SHORT_FLOOR_CAP = 180
 ROUTINE_ACTION_MAX_CHARS: dict[str, int] = {"inspect": 700, "command": 2500}
 BULLET_LINE_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(.+)$")
 DISMISSAL_BULLET_RE = re.compile(r"\?\s*(?:No|Yes|Maybe|Skip|Nope|Not really)\.?\s*$", re.IGNORECASE)
+
+
+def broken_url_fragments(text: str) -> list[str]:
+    """Return malformed GitHub URL fragments that must not survive into training data (#148)."""
+    return BROKEN_URL_FRAGMENT_RE.findall(text or "")
+
 
 # Script detectors for context-aware non-EN / CJK self-review
 SCRIPT_RES: dict[str, re.Pattern[str]] = {

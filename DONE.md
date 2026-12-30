@@ -5,6 +5,24 @@
 > `DONE-archive-period.md` and leave a redirect line here.
 
 ---
+## v5.2 raw cleansing follow-up: all URL schemes, truncated fragments, tracked URL gate (2026-12-30, #148/#141)
+
+**Why:** after PR #147 merged, the developer asked to follow `/t4-dev-workflow` and merge. Review found the scheme guard only covered `http`/`https`/`htt`, truncated legacy URL fragments and two notice punctuation variants were still missed, and round1 cleansed artifacts needed regeneration plus a durable fail-closed check.
+
+**What was done:**
+- Created bilingual issue [#148](https://github.com/Slow-Inc/MinosFT/issues/148) (`bug`, `data-pipeline`, `Major`, `ready-for-agent`; native sub-issue of PRD #112) with the change-site survey and acceptance criteria.
+- `scripts/02_redact_normalize.py`: replaced scheme-name lookbehinds with a token-boundary drive guard so every standard multi-letter URL scheme (`http`, `https`, `ssh`, `git`, `ftp`, `file`, uppercase) survives; `_PATH_TAIL` now stops before an escaped `\r`/`\n`/`\t` followed by a drive-letter colon so two drive paths separated by lone escapes are both masked while `\test`/`\etc`/`\new` folders remain one path; `C://Github` still masks.
+- `scripts/03_filter_rebalance.py`: `BROKEN_URL_FRAGMENT_RE` (one shared `gates.py` vocabulary imported by `03`) repairs `http<REPO>`, partial placeholders (`htt`/`ttp`/`tp`/`p` + `<REPO>`) and legacy/full or truncated root fragments (`httpD:/projects.com`, `tpD:/projects.com`, `ttpC:/work.com`, …) before placeholder substitution; `HARNESS_CONTROL_NOTICE_RE` covers `Something went wrong while you were working.` prefix and `[Earlier usage-limit notes no longer apply` with `.` or `;`.
+- `scripts/v5_distill/gates.py` + `curate_v5_2.py` + `train/check_dataset.py`: added `BROKEN_URL_FRAGMENT_RE` / `broken_url_fragments`, a fail-closed `malformed_url_selected` gate in curation (manifest records it) and a pre-training assertion in `check_dataset`; tests in `tests/test_check_dataset.py`, `tests/test_v5_2_curation.py`, `tests/test_redact_normalize.py`, `tests/test_filter_rebalance.py`.
+- Re-cleansed round1 artifacts: `pool_cleaned.jsonl` (1,297 rows / 5,721 fragments repaired), annotations (48 URL spans), curated 563 rows / 13,698,069 tokens / Taste 22.76%, queue 4,392 turns / blindness 4,392/4,392. Tracked gate: baseline selected 204 rows / 789 fragments → cleansed selection and pool **0**; normalized unchanged at 392 rows / 7,134 fragments (7,133 `http<REPO>` + 1 `ttp<REPO>`; 03 repairs both at build time).
+- T4 workflow: TDD red→green (8 failing tests before the fix); `/code-review` Standards + Spec subagents found no hard violations and their actionable findings were fixed (mid-history notice tests, tracked partial-scheme validation, tracked root repair, duplicate test folding, `C://` compatibility); `/scrutinize` and `/security-review` completed; T4 gates recorded in the commit/PR. Full suite: **704 passed, 1 skipped** (Git Bash).
+- Docs: `docs/reports/2026-12-30-v5.2-raw-cleansing.md` refreshed with follow-up details and final hashes; issue #141 acceptance checklist updated/closed with evidence; baseline artifacts untouched.
+
+**Validation:** full suite **704 passed, 1 skipped**; strict `curate_v5_2.py --require-rubric` exit 0 with `candidate_count=4102`, `selected_count=563`, `malformed_url_selected=0`, annotations 1,628 checked / 563 kept / 1,065 rejected, floors `{}`, 42/43 targets ≥3 primary (B28=2); queue 4,392 turns / 0 unresolved; CPU blindness **4,392/4,392 passed, 0 blocked**; tracked `broken_url_fragments` scan of cleansed selection/pool returns 0; no API/GPU/server/training.
+
+**Next:** the §4.5 B44/rubric v1.13 pre-server gate remains open (rubric v1.13/audit addendum, role gate/label policy, reannotation/re-curation incl. replacement candidates for the 37 cut control-anchor rows, manual audit sample, held-out fixtures/leakage audit, explicit server approval). One unselected pool row has a pre-existing `(?P<repo>` placeholder-collision observation recorded in the ledger for follow-up.
+
+---
 ## v5.2 raw cleansing: URL redaction + harness control notices fixed; round1 selection/queue cleansed (2026-12-30, #141)
 
 **Why:** developer asked to audit raw data after Gemini found a URL-redaction bug and usage-limit notice anchors; follow-up direction was to focus on behavior, not harness-specific tool names (do not gate/drop rows because one target harness lacks a tool).

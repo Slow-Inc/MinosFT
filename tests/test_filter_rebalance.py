@@ -1191,27 +1191,20 @@ def test_new_harness_notices_and_slash_commands_are_not_requests(rules, notice):
     assert [e["messages"][0]["content"] for e in examples] == ["now write the release notes"]
 
 
-def test_usage_limit_notice_is_stripped_from_history(rules):
-    """A reset/auto-continue anchor must not remain as a history witness (#141)."""
+@pytest.mark.parametrize("notice", [
+    "Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.",
+    "A session-scoped Stop hook is now active with condition: finish the audit",
+    "Output token limit hit. Resume directly — no apology, no recap of what you were doing.",
+    "Something went wrong while you were working. Please try again.",
+    "[Earlier usage-limit notes no longer apply; continue normally.]",
+])
+def test_control_notice_mid_history_is_stripped_from_history(rules, notice):
+    """A control message inside history must not remain as a history witness (#141, #148)."""
     rules["examples"]["max_tokens"] = 300
-    notice = "Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete."
     examples = build(record(user("fix the parser"), call(1), result(1), user(notice), call(2), result(2), say("fixed", "p")), rules)
     assert examples
     dumped = json.dumps(examples, ensure_ascii=False)
-    assert "usage limit has reset" not in dumped
-
-
-@pytest.mark.parametrize("notice", [
-    "A session-scoped Stop hook is now active with condition: finish the audit",
-    "Output token limit hit. Resume directly — no apology, no recap of what you were doing.",
-])
-def test_stop_hook_and_token_limit_notices_are_stripped_from_history(rules, notice):
-    """Harness control anchors must not remain as history witnesses (#141)."""
-    rules["examples"]["max_tokens"] = 300
-    examples = build(record(user(notice), call(1), result(1), user("now write the release notes"), say("notes", "p")), rules)
-    assert examples
-    dumped = json.dumps(examples, ensure_ascii=False)
-    assert notice[:40] not in dumped
+    assert notice[:35] not in dumped
 
 
 def test_local_command_control_messages_are_stripped_from_history(rules):
@@ -1229,10 +1222,33 @@ def test_local_command_control_messages_are_stripped_from_history(rules):
     assert "local-command" not in dumped and "/compact" not in dumped
 
 
-def test_legacy_http_repo_url_placeholder_is_repaired(rules):
+def test_legacy_corrupted_url_fragments_are_repaired(rules):
     rename = fr._pseudonyms("session", rules)
     assert rename("see http<REPO>.com/Slow-Inc/MinosFT") == "see https://github.com/Slow-Inc/MinosFT"
     assert rename("see http<REPO>.githubassets.com/a") == "see https://github.githubassets.com/a"
+    assert rename("see ttp<REPO>.com/Slow-Inc/MinosFT") == "see https://github.com/Slow-Inc/MinosFT"
+    assert rename("see tp<REPO>.com/x") == "see https://github.com/x"
+    assert rename("see p<REPO>.com/x") == "see https://github.com/x"
+    assert rename("see ttp<REPO>.githubassets.com/a") == "see https://github.githubassets.com/a"
+    assert rename("see httpD:/projects.com/Slow-Inc/MinosFT") == "see https://github.com/Slow-Inc/MinosFT"
+    assert rename("see tpD:/projects.com/x") == "see https://github.com/x"
+    assert rename("see ttpC:/work.com/x") == "see https://github.com/x"
+    assert rename("see D:/projects/workspace/file.py") == "see D:/projects/workspace/file.py"
+
+
+@pytest.mark.parametrize("notice", [
+    "A session-scoped Stop hook is now active with condition: finish the audit",
+    "Output token limit hit. Resume directly — no apology, no recap of what you were doing.",
+    "Something went wrong while you were working. Please try again.",
+    "[Earlier usage-limit notes no longer apply; continue normally.]",
+])
+def test_harness_control_notices_are_stripped_from_history(rules, notice):
+    """Harness control anchors and punctuation variants must not stay as history witnesses (#141, #148)."""
+    rules["examples"]["max_tokens"] = 300
+    examples = build(record(user(notice), call(1), result(1), user("now write the release notes"), say("notes", "p")), rules)
+    assert examples
+    dumped = json.dumps(examples, ensure_ascii=False)
+    assert notice[:35] not in dumped
 
 
 @pytest.mark.parametrize("prompt, source", [

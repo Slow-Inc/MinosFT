@@ -975,22 +975,50 @@ def test_redacts_msys_git_bash_paths_and_virtual_lan_ips():
     ("ls /home/alice/home/index.html /Users/alice/Users/list.txt", "ls <WORKSPACE>/home/index.html <WORKSPACE>/Users/list.txt"),  # one path, not two
     ("echo ok >/home/alice/out.txt", "echo ok ><WORKSPACE>/out.txt"),
     (r"sed s/old/D:\/Github\/acme-shop\/wt/ a.py; ls C:\/Users\/alice\/wt", "sed s/old/<REPO>/acme-shop/wt/ a.py; ls <WORKSPACE>/wt"),  # separators escaped for sed
+    ("cd C://Github/acme-shop && ls", "cd <REPO>/acme-shop && ls"),  # a doubled slash is still a drive path, not a scheme
 ])
+
+
 def test_every_path_of_a_list_of_paths_is_masked(raw, want):
     """A path joined to the one before it by `;`, `:`, `#` or `,` was written out again as the tail of the first (#98)."""
     assert load_norm_module().redact_text(raw)[0] == want
 
 
-def test_https_and_http_github_urls_are_not_masked_as_local_repo_paths():
-    """http(s)://github... must not match the `<drive>:/Github` repo-mask rule (#141)."""
+@pytest.mark.parametrize("scheme", ["http", "https", "ssh", "git", "ftp", "file", "HTTPS", "SSH"])
+def test_url_schemes_are_not_masked_as_local_repo_paths(scheme):
+    """A URL scheme must not be read as a drive letter (#141, #148)."""
     mod = load_norm_module()
-    for url in ("https://github.com/Slow-Inc/MinosFT", "http://github.com/Slow-Inc/MinosFT"):
-        raw = f"see {url} and D:/Github/Slow-Inc/MinosFT"
-        cleaned, hits = mod.redact_text(raw)
-        assert url in cleaned
-        assert "D:/Github" not in cleaned
-        assert "<REPO>/Slow-Inc/MinosFT" in cleaned
-        assert hits >= 1
+    url = f"{scheme}://github.com/Slow-Inc/MinosFT"
+    cleaned, hits = mod.redact_text(f"see {url} and D:/Github/Slow-Inc/MinosFT")
+    assert url in cleaned
+    assert "D:/Github" not in cleaned
+    assert "<REPO>/Slow-Inc/MinosFT" in cleaned
+    assert hits >= 1
+
+
+@pytest.mark.parametrize("raw, expected, expected_hits", [
+    (r"D:\Github\first\r\nD:\Github\second", r"<REPO>/first\r\n<REPO>/second", 2),
+    (r"D:\Github\first\rD:\Github\second", r"<REPO>/first\r<REPO>/second", 2),
+    (r"D:\Github\first\nD:\Github\second", r"<REPO>/first\n<REPO>/second", 2),
+    (r"D:\Github\first\tD:\Github\second", r"<REPO>/first\t<REPO>/second", 2),
+    (r"C:\Users\a\first.py\tC:\Users\a\second.py", r"<WORKSPACE>/first.py\t<WORKSPACE>/second.py", 2),
+    (r"x\tD:\Github\second", r"x\t<REPO>/second", 1),
+    (r"x\nD:\Github\second", r"x\n<REPO>/second", 1),
+])
+def test_escaped_newline_or_tab_before_adjacent_repo_paths_is_still_masked(raw, expected, expected_hits):
+    """The URL-scheme guard must not regress repo paths after escaped newline/tab sequences (#148)."""
+    mod = load_norm_module()
+    cleaned, hits = mod.redact_text(raw)
+    assert cleaned == expected
+    assert hits == expected_hits
+
+
+def test_folders_starting_with_escape_letters_are_still_one_path():
+    """A path segment like `\\test` must not be cut at its leading `\\t` (#148)."""
+    mod = load_norm_module()
+    cleaned, hits = mod.redact_text(r"C:\Github\test\etc\new\file.py")
+    assert cleaned == "<REPO>/test/etc/new/file.py"
+    assert hits == 1
 
 
 def test_vietnamese_diacritics_in_thai_prose_counts_as_cross_language_leakage():
