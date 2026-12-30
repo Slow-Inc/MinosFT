@@ -5,6 +5,20 @@
 > `DONE-archive-period.md` and leave a redirect line here.
 
 ---
+## v5.2 selection readiness audit — B1–B44 alignment and gap register (2026-12-30, #112/#119/#141)
+
+**Why:** developer asked how ready the selected raw data is to enter the pipeline and whether it aligns with the 40+ behavior headings.
+
+**What was done:**
+- Read-only audit of the cleansed round1 selection (**563 rows / 13,698,069 tokens**) against rubric v1.12 (B1–B43 + 65 extension tags), planned B44, plan §2–§4 composition/model/role rules, and the pipeline gates. Report: `docs/reports/2026-12-30-v5.2-selection-readiness-audit.md`; reproducible audit script/JSON under gitignored `data/analysis/audit_2026-12-28/v5_2/`.
+- Formal gates pass: strict `curate_v5_2.py --require-rubric` exit 0, floors `{}`, quotas 77.24% SWE / 22.76% Taste, URL/control gates clean, 4,392-turn queue with blindness 4,392/4,392 passed and ~$13.22 Stage 1 estimate.
+- Gaps found: **B44 = 0** and no rubric v1.13/role gate; **52 Sonnet 5.5 rows / 1,018,716 tokens / 26 sessions** outside the declared Opus 5.6 / Fable 5.2 / Opus 5.5 teacher set; **93 SubagentHandback worker rows** retained + **66 brief/worker-style prompt rows** (20 overlap) needing role classification; natural-primary replay showed **61/563 primaries are coverage-first reassignments**, **17/43 targets have zero natural primaries**, **5 targets have benchmark-only primaries** (B1/B4/B22/B25/B43); **50/65 extension tags are zero**; B32 is tagged on 563/563 rows (mean 15.3 tags/example); composition is short of plan targets (**563 vs 1,300–1,600 rows**, 0 language/support rows, 38 rows ≤6k tokens vs 240–300 micro-arc target, 7 mega-min shortfalls, Strata 21 vs 30–40, OrionFX 7 vs 20).
+- Readiness verdict: **ready for the next CPU steps (reannotation/re-curation/rebalance); NOT ready to open the Stage 1 API server, Stage 2 GPU or training, and not ready to serve as the final v5.2 dataset.** Remaining blockers include §4.5 B44/rubric v1.13, role gate, manual audit sample, queue dedupe vs prior queues, held-out/leakage audit, final clean `03` build + `check_dataset --forbid-empty-thinking`, and explicit server approval.
+- No code/data change by this audit; docs-only commit. Full suite **704 passed, 1 skipped** (Git Bash).
+
+**Next:** developer decisions on (1) Sonnet 5.5 allowlist keep/remove, (2) worker/brief lane policy, (3) whether 563 is interim or must meet plan totals; then rubric v1.13/B44 + role gate + reannotation/re-curation + manual audit + composition fill + queue dedupe + budget/server approval.
+
+---
 ## v5.2 raw cleansing follow-up: all URL schemes, truncated fragments, tracked URL gate (2026-12-30, #148/#141)
 
 **Why:** after PR #147 merged, the developer asked to follow `/t4-dev-workflow` and merge. Review found the scheme guard only covered `http`/`https`/`htt`, truncated legacy URL fragments and two notice punctuation variants were still missed, and round1 cleansed artifacts needed regeneration plus a durable fail-closed check.
