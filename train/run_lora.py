@@ -16,14 +16,18 @@ The first steps are the longest examples: run once with --max-steps 2 --verify-e
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import hashlib
 import json
 import os
-import random
+import signal
 import sys
 import time
 from collections import Counter
 from pathlib import Path
+
+if hasattr(signal, "SIGUSR1"):  # live stack dump without SYS_PTRACE on rented containers (paid-gpu-run-rules #2)
+    faulthandler.register(signal.SIGUSR1)
 
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")  # one example a step, and `offload_layers` streams on one card
 from unsloth import FastVisionModel  # must be imported before transformers
@@ -34,7 +38,7 @@ from transformers import AutoImageProcessor, Trainer, TrainerCallback, TrainingA
 from transformers.trainer_utils import get_last_checkpoint
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from chat_mask import ADAPTER_MODULES, IGNORE, adapters, encode, epochs_that_fit, load_tokenizer, offload_layers, picture_faults, picture_types  # noqa: E402
+from chat_mask import ADAPTER_MODULES, IGNORE, adapters, encode, epochs_that_fit, load_tokenizer, offload_layers, order_training_examples, picture_faults, picture_types, probe_seconds_per_token  # noqa: E402
 from torch_ops import fp32_forward, plain_linears, weighted_token_loss  # noqa: E402
 
 ap = argparse.ArgumentParser()
@@ -50,7 +54,14 @@ ap.add_argument("--train-min", type=float, default=110)
 ap.add_argument("--lr", type=float, default=1e-4)
 ap.add_argument("--rank", type=int, default=16)
 ap.add_argument("--accumulate", type=int, default=4)
+ap.add_argument("--optim", choices=["adamw_8bit", "adamw_torch", "adamw_torch_fused"], default="adamw_8bit",
+                help="`adamw_torch_fused` runs Unsloth's recommended FP32 AdamW in one fused CUDA kernel on H100; 8-bit is the v4 setting")
+ap.add_argument("--balance-lengths", action="store_true",
+                help="interleave length strata after Step 1 so every optimizer step gets a steady token budget (#120)")
+ap.add_argument("--eval-steps", type=int, default=50, help="optimizer steps between mid-run validation evaluations")
+ap.add_argument("--dataloader-workers", type=int, default=0, help="PyTorch DataLoader worker count (default 0 as in v4)")
 ap.add_argument("--save-every", type=int, default=25)
+ap.add_argument("--usd-per-hour", type=float, default=0.0, help="record the script's elapsed GPU cost in report.json")
 ap.add_argument("--max-steps", type=int, default=-1, help="for a speed and memory probe")
 ap.add_argument("--deadline-min", type=float, default=1e9, help="stop and export before this many minutes")
 ap.add_argument("--expect-ids", help="sha256 printed by check_dataset for the first training example")
@@ -74,6 +85,8 @@ T0 = time.time()
 
 def save(**new) -> None:
     report.update(new, minutes=round((time.time() - T0) / 60, 1))
+    if args.usd_per_hour:
+        report["script_usd"] = round((time.time() - T0) / 3600 * args.usd_per_hour, 2)
     (args.out / "report.json").write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")
     print("REPORT", json.dumps(new, ensure_ascii=False)[:600], flush=True)
 
@@ -138,9 +151,7 @@ for expected, with_picture in ((args.expect_ids, False), (args.expect_picture_id
 
 
 def weighted(data: list[dict]) -> list[dict]:
-    random.Random(3407).shuffle(data)
-    longest = sorted(data, key=lambda r: -len(r["input_ids"]))[: args.accumulate]
-    return longest + [r for r in data if not any(r is x for x in longest)]
+    return order_training_examples(data, args.accumulate, seed=3407, balance_lengths=args.balance_lengths)
 
 
 train = weighted(rows(args.data, args.context_thinking, reason_weight=args.reason_weight, act_weight=args.act_weight))
@@ -242,8 +253,9 @@ trainer = InOrder(
         output_dir=str(args.out / "state"), per_device_train_batch_size=1, per_device_eval_batch_size=1,
         gradient_accumulation_steps=args.accumulate, num_train_epochs=args.epochs, max_steps=args.max_steps,
         learning_rate=args.lr, warmup_steps=8, lr_scheduler_type="cosine", weight_decay=0.0, max_grad_norm=1.0,
-        logging_steps=1, eval_strategy="steps" if args.max_steps < 0 else "no", eval_steps=50, prediction_loss_only=True,
-        save_steps=args.save_every, save_total_limit=2, report_to="none", optim="adamw_8bit", seed=3407, bf16=True, remove_unused_columns=False,
+        logging_steps=1, eval_strategy="steps" if args.max_steps < 0 else "no", eval_steps=args.eval_steps, prediction_loss_only=True,
+        save_steps=args.save_every, save_total_limit=2, report_to="none", optim=args.optim, seed=3407, bf16=True,
+        dataloader_num_workers=args.dataloader_workers, dataloader_pin_memory=args.dataloader_workers > 0, remove_unused_columns=False,
     ),
 )
 resume = get_last_checkpoint(str(args.out / "state")) if args.resume and (args.out / "state").is_dir() else None
@@ -253,9 +265,9 @@ if args.max_steps < 0 and not resume:
     save(eval_before=eval_before, eval_thinking_before=eval_think_before)
 trainer.train(resume_from_checkpoint=resume)
 seconds = trainer.state.log_history[-1].get("train_runtime")
-if args.max_steps > 1:  # the first step also compiles, so it is left out
-    used = train[args.accumulate: args.accumulate * args.max_steps]
-    save(seconds_per_token=(step_ends[-1] - step_ends[0]) / sum(len(r["input_ids"]) for r in used))
+if args.max_steps > 2 and len(step_ends) >= 3:  # both compile steps are left out (#106)
+    save(seconds_per_token=probe_seconds_per_token(step_ends, [len(r["input_ids"]) for r in train], args.accumulate),
+         speed_from_step=3, speed_steps=len(step_ends) - 2)
 save(train_seconds=seconds, peak_gb=round(torch.cuda.max_memory_allocated() / 2**30, 2))
 if args.max_steps > 0 and args.verify_export:  # the full run evaluates: its shortest example, and its longest with pictures
     save(eval_probe=trainer.evaluate(eval_dataset=[val[0], next((r for r in reversed(val) if r["pictures"]), val[-1])])["eval_loss"])
@@ -264,7 +276,9 @@ if args.max_steps < 0 or args.verify_export:
     model.save_pretrained_gguf(str(args.out / "adapter_gguf"), tok, save_method="lora", quantization_method="f16")
     save(exported=True)
 if args.max_steps < 0:
-    eval_after = trainer.evaluate()["eval_loss"]
+    # transformers 5.27 already runs a final eval at epoch end (v4 logged step 419 twice, wasting 97s); reuse it if present
+    last_eval = next((e["eval_loss"] for e in reversed(trainer.state.log_history) if "eval_loss" in e and e.get("step") == trainer.state.global_step), None)
+    eval_after = last_eval if last_eval is not None else trainer.evaluate()["eval_loss"]
     eval_think_after = trainer.evaluate(eval_dataset=val_thinking, metric_key_prefix="eval_thinking")["eval_thinking_loss"] if val_thinking else None
     save(eval_after=eval_after, eval_thinking_after=eval_think_after)
 save(done=True)

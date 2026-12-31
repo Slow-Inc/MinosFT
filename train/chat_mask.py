@@ -6,8 +6,9 @@ turns, so that helper would also train the model to write tool output itself.
 from __future__ import annotations
 
 import math
+import random
 from collections import Counter
-from itertools import groupby
+from itertools import groupby, zip_longest
 
 IGNORE = -100
 PATCH = 32  # pixels of one picture token along each side: a vision patch of 16, merged 2 x 2
@@ -122,6 +123,75 @@ def segment_weights(labels: list[int], close_id: int, reason_weight: float = 1.0
 def epochs_that_fit(minutes: float, seconds_per_token: float, tokens: int, most: float) -> float:
     """How many epochs fit in the time, so that the learning rate schedule reaches its end before the deadline."""
     return min(most, round(60 * minutes / (seconds_per_token * tokens), 2))
+
+
+def probe_seconds_per_token(step_ends: list[float], sample_tokens: list[int], accumulate: int) -> float:
+    """Seconds a token over a probe's steps 3 onward, leaving out both compile steps (#106, #120).
+
+    `step_ends[i]` is when training step i+1 ended; each step consumes `accumulate` consecutive examples.
+    Two steps are compile and are not a speed measure; the probe must have at least three steps.
+    """
+    if len(step_ends) < 3:
+        raise ValueError(f"a speed probe needs at least 3 steps, got {len(step_ends)}")
+    used = sample_tokens[2 * accumulate: accumulate * len(step_ends)]
+    if not used:
+        raise ValueError("a speed probe has no examples after the two compile steps")
+    return (step_ends[-1] - step_ends[1]) / sum(used)
+
+
+def order_training_examples(
+    data: list[dict],
+    accumulate: int,
+    *,
+    seed: int = 3407,
+    balance_lengths: bool = False,
+) -> list[dict]:
+    """Order training rows so Step 1 exercises the true worst-case VRAM peak and optionally balances step lengths (#120).
+
+    Step 1 (`ordered[:accumulate]`) pulls up to two heaviest multimodal rows (longest picture row, then most-pictures
+    long row) and fills the rest with the longest rows overall. In v4, Step 1 was text-only (47.8 GiB) while mid-run
+    multimodal rows peaked at 76.0 GiB; exercising both in Step 1 guarantees the probe sees the true memory ceiling.
+    With `balance_lengths=True`, remaining rows are partitioned into `accumulate` length strata, shuffled inside each
+    stratum, and interleaved round-robin so every optimizer step gets a steady token budget instead of swinging 100x.
+    """
+    if not data:
+        return []
+    k = max(1, int(accumulate))
+    picked: list[dict] = []
+    picked_ids: set[int] = set()
+
+    def _take(row: dict) -> None:
+        if len(picked) < k and id(row) not in picked_ids:
+            picked.append(row)
+            picked_ids.add(id(row))
+
+    with_pics = [r for r in data if r.get("pictures")]
+    if with_pics:
+        _take(max(with_pics, key=lambda r: (len(r["input_ids"]), len(r["pictures"]))))
+        rem_pics = [r for r in with_pics if id(r) not in picked_ids]
+        if rem_pics and k >= 2:
+            _take(max(rem_pics, key=lambda r: (len(r["pictures"]), len(r["input_ids"]))))
+    for r in sorted(data, key=lambda r: -len(r["input_ids"])):
+        if len(picked) >= k:
+            break
+        _take(r)
+
+    rest = [r for r in data if id(r) not in picked_ids]
+    rng = random.Random(seed)
+    if not balance_lengths or k <= 1 or len(rest) < k:
+        rng.shuffle(rest)
+        return picked + rest
+
+    by_len = sorted(rest, key=lambda r: -len(r["input_ids"]))
+    strata: list[list[dict]] = []
+    for i in range(k):
+        lo = i * len(by_len) // k
+        hi = (i + 1) * len(by_len) // k
+        bucket = by_len[lo:hi]
+        rng.shuffle(bucket)
+        strata.append(bucket)
+    balanced = [row for group in zip_longest(*strata) for row in group if row is not None]
+    return picked + balanced
 
 
 def offload_layers(text: str) -> int | str:

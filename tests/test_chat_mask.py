@@ -44,6 +44,18 @@ def test_epochs_are_lowered_to_the_time_there_is():
     assert epochs_that_fit(minutes=50, seconds_per_token=0.001, tokens=2_000_000, most=2) == 1.5
 
 
+def test_probe_speed_leaves_out_both_compile_steps():
+    from train.chat_mask import probe_seconds_per_token
+    # five steps; step 1 ends at t=100, step 2 at t=120, then 4 seconds a step. Each step consumes two examples.
+    step_ends = [100.0, 120.0, 124.0, 128.0, 132.0]
+    tokens = [1000, 1000, 1000, 1000, 100, 100, 150, 150, 250, 250]  # steps 3..5 use the last six examples (1000 tokens)
+    assert probe_seconds_per_token(step_ends, tokens, accumulate=2) == pytest.approx(12.0 / 1000.0)
+    with pytest.raises(ValueError, match="3 steps"):
+        probe_seconds_per_token(step_ends[:2], tokens, accumulate=2)
+    with pytest.raises(ValueError, match="no examples"):
+        probe_seconds_per_token(step_ends, tokens[:4], accumulate=2)
+
+
 THINK, CLOSE = 4, 5
 
 
@@ -233,3 +245,39 @@ def test_a_turn_with_no_thinking_gives_the_thinking_loss_nothing():
     ids = turn(USER, 50) + turn(ASSISTANT, THINK, CLOSE, 60, 61) + turn(USER, 51) + turn(ASSISTANT, THINK, 70, CLOSE, 62)
     labels = focus(assistant_labels(ids, HEADER, END), CLOSE, thinking_only=True)
     assert [x for x in labels if x != IGNORE] == [THINK, 70, CLOSE]
+
+
+def test_order_training_examples_puts_heaviest_picture_and_longest_rows_in_step_one():
+    """#120: Step 1 must exercise worst-case multimodal + 32k VRAM peak (v4 had 47.8 GiB step 1 vs 76.0 GiB mid-run)."""
+    from train.chat_mask import order_training_examples
+
+    rows = [
+        {"input_ids": [0] * 32765, "pictures": []},
+        {"input_ids": [0] * 32763, "pictures": []},
+        {"input_ids": [0] * 32760, "pictures": []},
+        {"input_ids": [0] * 32710, "pictures": ["a", "b", "c", "d"]},
+        {"input_ids": [0] * 32336, "pictures": ["1", "2", "3", "4", "5", "6"]},
+        {"input_ids": [0] * 500, "pictures": []},
+        {"input_ids": [0] * 400, "pictures": []},
+        {"input_ids": [0] * 300, "pictures": []},
+    ]
+    ordered = order_training_examples(rows, accumulate=4, seed=3407, balance_lengths=False)
+    assert len(ordered) == len(rows)
+    assert {id(r) for r in ordered} == {id(r) for r in rows}
+    step1_lens_pics = {(len(r["input_ids"]), len(r["pictures"])) for r in ordered[:4]}
+    assert (32710, 4) in step1_lens_pics  # longest picture row
+    assert (32336, 6) in step1_lens_pics  # most-pictures long row
+    assert (32765, 0) in step1_lens_pics  # longest text row
+
+
+def test_order_training_examples_balance_lengths_flattens_step_token_variance():
+    """#120: length-balanced strata prevent all-short language steps and 100x token swings across optimizer steps."""
+    from train.chat_mask import order_training_examples
+
+    rows = [{"input_ids": [0] * (200 if i < 16 else 30000 if i >= 48 else 8000), "pictures": []} for i in range(64)]
+    balanced = order_training_examples(rows, accumulate=4, seed=3407, balance_lengths=True)
+    assert len(balanced) == len(rows)
+    assert {id(r) for r in balanced} == {id(r) for r in rows}
+    step_totals = [sum(len(r["input_ids"]) for r in balanced[s : s + 4]) for s in range(4, len(balanced), 4)]
+    assert min(step_totals) >= 24000  # no all-short (800-token) step
+    assert max(step_totals) <= 50000  # no all-30k (120,000-token) step after step 1
