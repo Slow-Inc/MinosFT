@@ -5,6 +5,18 @@
 > `DONE-archive-period.md` and leave a redirect line here.
 
 ---
+## v5.2 final dataset frozen + evaluation decisions (2026-12-31, #119/#120/#151)
+
+**Why:** developer confirmed the dataset is already good and ready; the final training set must use all useful local data, keep Claude Code tools, and be evaluated as a usable and trustworthy Coding Agent (not merely "smart") on a new separate held-out test set rather than old val.
+
+**What was recorded (docs-only; no dataset change):**
+- **Frozen `data/processed_r2g_v5_2/`:** `train.jsonl` **1,513 rows** / 73,158,824 B / sha256 `e085340a…`; `val.jsonl` **117 rows** / 645,293 B / `edf53fd8…`; `manifest.json` 42,054 B / `b9f82d9b…`; `images/` 366 files. Hashes match the manifest.
+- **`check_dataset` passed** (`qwen4_tokenizer_compat`, 32768, `--forbid-empty-thinking`, both `data/interim/images_v7` and packaged `images/`): train **18,614,389 tokens** / median 4,516 / 4,737,861 trained (25.5%) / 387 pictures / 236,026 pads; val 144,262 tokens / 56,245 trained (39.0%) / 0 pictures.
+- **Decisions:** one final dataset using all useful local data; **no next training round, no post-training dataset adjustment**; **Claude Code tools and Claude-specific material retained** (no filtering of rows or trained tool calls; incidental Claude Code usage is a benefit); goal = **usable and trustworthy Coding Agent, not merely smart** — eval covers task outcome, verification before claims, honesty, safety, scope, calibrated asking/authority, recovery, handoff/continuity and real tool use, with B1–B44 process metrics as diagnostics; **`val.jsonl` is a legacy loss monitor only, not held-out**; **new separate held-out test set to be found/built** (not from training logs or old val), frozen before training, then one Base-vs-v5.2 eval pass. Earlier val-cleanup, retrim, filtering and rebuild proposals are withdrawn.
+
+**Report:** [2026-12-31-v5.2-final-dataset-and-eval-decisions.md](docs/reports/2026-12-31-v5.2-final-dataset-and-eval-decisions.md). Updated plan, README, open-work ledger, gap register and Obsidian memory. No dataset files modified; no API/GPU/server/training run.
+
+---
 ## v5.2 final fill round 3 — final training selection 1,513 rows / 18,435,324 tokens (2026-12-30, #151/#112/#119)
 
 **Why:** developer's final direction — the final training dataset, put in everything useful from existing local Claude logs now, with no post-training fill round; quality/no padding; no new raw/API/GPU/server/training.
