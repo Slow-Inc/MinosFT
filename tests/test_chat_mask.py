@@ -44,6 +44,18 @@ def test_epochs_are_lowered_to_the_time_there_is():
     assert epochs_that_fit(minutes=50, seconds_per_token=0.001, tokens=2_000_000, most=2) == 1.5
 
 
+def test_probe_speed_leaves_out_both_compile_steps():
+    from train.chat_mask import probe_seconds_per_token
+    # five steps; step 1 ends at t=100, step 2 at t=120, then 4 seconds a step. Each step consumes two examples.
+    step_ends = [100.0, 120.0, 124.0, 128.0, 132.0]
+    tokens = [1000, 1000, 1000, 1000, 100, 100, 150, 150, 250, 250]  # steps 3..5 use the last six examples (1000 tokens)
+    assert probe_seconds_per_token(step_ends, tokens, accumulate=2) == pytest.approx(12.0 / 1000.0)
+    with pytest.raises(ValueError, match="3 steps"):
+        probe_seconds_per_token(step_ends[:2], tokens, accumulate=2)
+    with pytest.raises(ValueError, match="no examples"):
+        probe_seconds_per_token(step_ends, tokens[:4], accumulate=2)
+
+
 THINK, CLOSE = 4, 5
 
 
