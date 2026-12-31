@@ -245,3 +245,39 @@ def test_a_turn_with_no_thinking_gives_the_thinking_loss_nothing():
     ids = turn(USER, 50) + turn(ASSISTANT, THINK, CLOSE, 60, 61) + turn(USER, 51) + turn(ASSISTANT, THINK, 70, CLOSE, 62)
     labels = focus(assistant_labels(ids, HEADER, END), CLOSE, thinking_only=True)
     assert [x for x in labels if x != IGNORE] == [THINK, 70, CLOSE]
+
+
+def test_order_training_examples_puts_heaviest_picture_and_longest_rows_in_step_one():
+    """#120: Step 1 must exercise worst-case multimodal + 32k VRAM peak (v4 had 47.8 GiB step 1 vs 76.0 GiB mid-run)."""
+    from train.chat_mask import order_training_examples
+
+    rows = [
+        {"input_ids": [0] * 32765, "pictures": []},
+        {"input_ids": [0] * 32763, "pictures": []},
+        {"input_ids": [0] * 32760, "pictures": []},
+        {"input_ids": [0] * 32710, "pictures": ["a", "b", "c", "d"]},
+        {"input_ids": [0] * 32336, "pictures": ["1", "2", "3", "4", "5", "6"]},
+        {"input_ids": [0] * 500, "pictures": []},
+        {"input_ids": [0] * 400, "pictures": []},
+        {"input_ids": [0] * 300, "pictures": []},
+    ]
+    ordered = order_training_examples(rows, accumulate=4, seed=3407, balance_lengths=False)
+    assert len(ordered) == len(rows)
+    assert {id(r) for r in ordered} == {id(r) for r in rows}
+    step1_lens_pics = {(len(r["input_ids"]), len(r["pictures"])) for r in ordered[:4]}
+    assert (32710, 4) in step1_lens_pics  # longest picture row
+    assert (32336, 6) in step1_lens_pics  # most-pictures long row
+    assert (32765, 0) in step1_lens_pics  # longest text row
+
+
+def test_order_training_examples_balance_lengths_flattens_step_token_variance():
+    """#120: length-balanced strata prevent all-short language steps and 100x token swings across optimizer steps."""
+    from train.chat_mask import order_training_examples
+
+    rows = [{"input_ids": [0] * (200 if i < 16 else 30000 if i >= 48 else 8000), "pictures": []} for i in range(64)]
+    balanced = order_training_examples(rows, accumulate=4, seed=3407, balance_lengths=True)
+    assert len(balanced) == len(rows)
+    assert {id(r) for r in balanced} == {id(r) for r in rows}
+    step_totals = [sum(len(r["input_ids"]) for r in balanced[s : s + 4]) for s in range(4, len(balanced), 4)]
+    assert min(step_totals) >= 24000  # no all-short (800-token) step
+    assert max(step_totals) <= 50000  # no all-30k (120,000-token) step after step 1
