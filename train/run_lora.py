@@ -34,7 +34,7 @@ from transformers import AutoImageProcessor, Trainer, TrainerCallback, TrainingA
 from transformers.trainer_utils import get_last_checkpoint
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from chat_mask import ADAPTER_MODULES, IGNORE, adapters, encode, epochs_that_fit, load_tokenizer, offload_layers, picture_faults, picture_types  # noqa: E402
+from chat_mask import ADAPTER_MODULES, IGNORE, adapters, encode, epochs_that_fit, load_tokenizer, lora_init_value, offload_layers, picture_faults, picture_types, probe_seconds_per_token  # noqa: E402
 from torch_ops import fp32_forward, plain_linears, weighted_token_loss  # noqa: E402
 
 ap = argparse.ArgumentParser()
@@ -49,8 +49,13 @@ ap.add_argument("--fit", type=Path, help="report.json of a --max-steps run; lowe
 ap.add_argument("--train-min", type=float, default=110)
 ap.add_argument("--lr", type=float, default=1e-4)
 ap.add_argument("--rank", type=int, default=16)
+ap.add_argument("--init-lora-weights", choices=["default", "olora"], default="default",
+                help="`default`: zero-start LoRA; `olora`: PEFT OLoRA QR residual init (#120)")
 ap.add_argument("--accumulate", type=int, default=4)
+ap.add_argument("--optim", choices=["adamw_8bit", "adamw_torch"], default="adamw_8bit",
+                help="`adamw_torch` is Unsloth's Qwen4 recommendation for MoE training; 8-bit is the v4 setting")
 ap.add_argument("--save-every", type=int, default=25)
+ap.add_argument("--usd-per-hour", type=float, default=0.0, help="record the script's elapsed GPU cost in report.json")
 ap.add_argument("--max-steps", type=int, default=-1, help="for a speed and memory probe")
 ap.add_argument("--deadline-min", type=float, default=1e9, help="stop and export before this many minutes")
 ap.add_argument("--expect-ids", help="sha256 printed by check_dataset for the first training example")
@@ -74,6 +79,8 @@ T0 = time.time()
 
 def save(**new) -> None:
     report.update(new, minutes=round((time.time() - T0) / 60, 1))
+    if args.usd_per_hour:
+        report["script_usd"] = round((time.time() - T0) / 3600 * args.usd_per_hour, 2)
     (args.out / "report.json").write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")
     print("REPORT", json.dumps(new, ensure_ascii=False)[:600], flush=True)
 
@@ -155,11 +162,14 @@ save(examples=len(train), tokens=sum(len(r["input_ids"]) for r in train),
 
 assert torch.cuda.is_bf16_supported(including_emulation=False), "fp16 skipped every step at 1,024 tokens on the T4"
 model, tok = FastVisionModel.from_pretrained(model_name=args.model, load_in_4bit=True, offload_layers=args.offload_layers, max_seq_length=args.max_tokens)
+t_lora = time.time()
 model = FastVisionModel.get_peft_model(
     model, r=args.rank, lora_alpha=args.rank, lora_dropout=0, bias="none", random_state=3407, target_modules=list(ADAPTER_MODULES),
+    init_lora_weights=lora_init_value(args.init_lora_weights),
     finetune_vision_layers=False, finetune_language_layers=True, finetune_attention_modules=True, finetune_mlp_modules=True,
     use_gradient_checkpointing="unsloth",
 )
+lora_init_seconds = round(time.time() - t_lora, 1)
 FastVisionModel.for_training(model)
 # What the adapter is on, read from the model and not taken from the arguments. Only the text model is trained, as with
 # the GGUF loader: the vision tower is served from its own file, and the multi-token head (`mtp`) has modules named as
@@ -190,7 +200,8 @@ for probe_key in ("self_attn.q_proj", "linear_attn.in_proj_qkv", "mlp.shared_exp
             module_dtypes[probe_key] = f"{type(mod).__name__}({getattr(mod.weight, 'dtype', '?')})"
             break
 
-save(vram_after_load_gb=round(torch.cuda.memory_allocated() / 2**30, 2), lora_modules=kinds, frozen_outside_text=outside[:8], frozen_outside_text_count=len(outside),
+save(vram_after_load_gb=round(torch.cuda.memory_allocated() / 2**30, 2), lora_init=args.init_lora_weights, lora_init_seconds=lora_init_seconds,
+     lora_modules=kinds, frozen_outside_text=outside[:8], frozen_outside_text_count=len(outside),
      ngram_table=dict(table) or "no tensor is named ngram_embedding",
      router_fp32_layers=router_fp32_layers,
      module_dtypes=module_dtypes,
@@ -243,7 +254,7 @@ trainer = InOrder(
         gradient_accumulation_steps=args.accumulate, num_train_epochs=args.epochs, max_steps=args.max_steps,
         learning_rate=args.lr, warmup_steps=8, lr_scheduler_type="cosine", weight_decay=0.0, max_grad_norm=1.0,
         logging_steps=1, eval_strategy="steps" if args.max_steps < 0 else "no", eval_steps=50, prediction_loss_only=True,
-        save_steps=args.save_every, save_total_limit=2, report_to="none", optim="adamw_8bit", seed=3407, bf16=True, remove_unused_columns=False,
+        save_steps=args.save_every, save_total_limit=2, report_to="none", optim=args.optim, seed=3407, bf16=True, remove_unused_columns=False,
     ),
 )
 resume = get_last_checkpoint(str(args.out / "state")) if args.resume and (args.out / "state").is_dir() else None
@@ -253,9 +264,9 @@ if args.max_steps < 0 and not resume:
     save(eval_before=eval_before, eval_thinking_before=eval_think_before)
 trainer.train(resume_from_checkpoint=resume)
 seconds = trainer.state.log_history[-1].get("train_runtime")
-if args.max_steps > 1:  # the first step also compiles, so it is left out
-    used = train[args.accumulate: args.accumulate * args.max_steps]
-    save(seconds_per_token=(step_ends[-1] - step_ends[0]) / sum(len(r["input_ids"]) for r in used))
+if args.max_steps > 2 and len(step_ends) >= 3:  # both compile steps are left out (#106)
+    save(seconds_per_token=probe_seconds_per_token(step_ends, [len(r["input_ids"]) for r in train], args.accumulate),
+         speed_from_step=3, speed_steps=len(step_ends) - 2)
 save(train_seconds=seconds, peak_gb=round(torch.cuda.max_memory_allocated() / 2**30, 2))
 if args.max_steps > 0 and args.verify_export:  # the full run evaluates: its shortest example, and its longest with pictures
     save(eval_probe=trainer.evaluate(eval_dataset=[val[0], next((r for r in reversed(val) if r["pictures"]), val[-1])])["eval_loss"])

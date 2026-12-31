@@ -124,6 +124,29 @@ def epochs_that_fit(minutes: float, seconds_per_token: float, tokens: int, most:
     return min(most, round(60 * minutes / (seconds_per_token * tokens), 2))
 
 
+def lora_init_value(choice: str) -> bool | str:
+    """PEFT's `init_lora_weights` for `--init-lora-weights`: zero-start LoRA, or OLoRA's QR residual init (#120)."""
+    if choice == "default":
+        return True
+    if choice == "olora":
+        return "olora"
+    raise ValueError(f"init method must be 'default' or 'olora', not {choice!r}")
+
+
+def probe_seconds_per_token(step_ends: list[float], sample_tokens: list[int], accumulate: int) -> float:
+    """Seconds a token over a probe's steps 3 onward, leaving out both compile steps (#106, #120).
+
+    `step_ends[i]` is when training step i+1 ended; each step consumes `accumulate` consecutive examples.
+    Two steps are compile and are not a speed measure; the probe must have at least three steps.
+    """
+    if len(step_ends) < 3:
+        raise ValueError(f"a speed probe needs at least 3 steps, got {len(step_ends)}")
+    used = sample_tokens[2 * accumulate: accumulate * len(step_ends)]
+    if not used:
+        raise ValueError("a speed probe has no examples after the two compile steps")
+    return (step_ends[-1] - step_ends[1]) / sum(used)
+
+
 def offload_layers(text: str) -> int | str:
     """`--offload-layers`: how many decoder layers unsloth keeps in host RAM and swaps onto the card, or "auto" for its own plan."""
     if text == "auto":
